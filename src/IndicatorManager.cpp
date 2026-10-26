@@ -1,0 +1,246 @@
+#include "IndicatorManager.h"
+#include <algorithm>
+#include <cmath>
+
+namespace indicator_manager {
+
+void GenerateFakeData(AppState& state, int count) {
+    KLineSeries bars;
+    bars.reserve((size_t)count);
+    float price = 100.f;
+    unsigned seed = 12345u;
+    for (int i = 0; i < count; ++i) {
+        seed = seed * 1103515245u + 12345u;
+        float rnd = (float)((seed >> 16) & 0x7fff) / 32767.f;
+        float drift = (rnd - 0.5f) * 4.f;
+        Bar b;
+        b.time   = 1700000000LL + (int64_t)i * 86400LL;
+        b.open   = price;
+        b.close  = (price + drift > 1.f) ? price + drift : 1.f;
+        b.high   = ((b.open > b.close) ? b.open : b.close) + rnd * 1.5f;
+        b.low    = ((b.open < b.close) ? b.open : b.close) - (1.f - rnd) * 1.5f;
+        b.volume = 1000.f + rnd * 5000.f;
+        bars.push_back(b);
+        price = b.close;
+    }
+
+    state.PublishMarketData(std::move(bars));
+}
+
+void RebuildIndicator(AppState& state, ActiveIndicator& target, const MarketData& md) {
+    target.result = indicator_catalog::Result{};
+    target.bar_colors.clear();
+    if (target.catalog < 0 || md.fn_ctx.n <= 0) return;
+
+    indicator_catalog::Result result;
+    if (!indicator_catalog::Build(target.catalog, md.fn_ctx,
+                                  state.indicator_params[(size_t)target.catalog], result)) return;
+
+    // 柱状线的每根取色（按正负 或 按 K 线涨跌）
+    target.bar_colors.resize(result.lines.size());
+    for (size_t line = 0; line < result.lines.size(); ++line) {
+        if (result.styles[line] == indicator_catalog::LineStyle::Line) continue;
+        const std::vector<float>& values = result.lines[line];
+        std::vector<uint8_t>& masks = target.bar_colors[line];
+        masks.resize(values.size());
+        for (size_t i = 0; i < values.size(); ++i) {
+            bool positive;
+            if (result.styles[line] == indicator_catalog::LineStyle::BarBySign) {
+                positive = (values[i] >= 0.f);
+            } else {
+                positive = (i < md.bars.size()) ? (md.bars[i].close >= md.bars[i].open) : true;
+            }
+            masks[i] = positive ? 1 : 0;
+        }
+    }
+    target.result = std::move(result);
+}
+
+void RebuildAllIndicators(AppState& state) {
+    auto md = state.LockMarketData();
+    if (!md) return;
+    if (state.overlay.catalog >= 0)
+        RebuildIndicator(state, state.overlay, *md);
+    for (ActiveIndicator& sub : state.sub_panes)
+        if (sub.catalog >= 0)
+            RebuildIndicator(state, sub, *md);
+}
+
+void RebuildCatalog(AppState& state, int catalog) {
+    if (catalog < 0) return;
+    auto md = state.LockMarketData();
+    if (!md) return;
+    if (state.overlay.catalog == catalog) {
+        RebuildIndicator(state, state.overlay, *md);
+        return;
+    }
+    for (ActiveIndicator& sub : state.sub_panes) {
+        if (sub.catalog == catalog) {
+            RebuildIndicator(state, sub, *md);
+            return;
+        }
+    }
+}
+
+void UpdateIndicators(AppState& state) {
+    RebuildAllIndicators(state);
+}
+
+void LayoutPanes(AppState& state, int w, int h) {
+    const float gap    = 4.f;
+    const float usable = (float)h - AppState::kAxisBottom;
+    const int   sub_count = (int)state.sub_panes.size();
+
+    float main_ratio = 1.f;
+    if (sub_count == 1)      main_ratio = 0.62f;
+    else if (sub_count == 2) main_ratio = 0.52f;
+    else if (sub_count >= 3) main_ratio = 0.42f;
+
+    state.main_pane.top    = AppState::kTopBand;   // 让出顶部工具栏条带
+    state.main_pane.bottom = usable * main_ratio;
+
+    state.sub_rects.assign((size_t)sub_count, PaneRect{});
+    if (sub_count > 0) {
+        const float sub_total = usable - state.main_pane.bottom - gap * (float)sub_count;
+        const float each = sub_total / (float)sub_count;
+        float top = state.main_pane.bottom;
+        for (int i = 0; i < sub_count; ++i) {
+            state.sub_rects[(size_t)i].top    = top + gap;
+            state.sub_rects[(size_t)i].bottom = state.sub_rects[(size_t)i].top + each;
+            top = state.sub_rects[(size_t)i].bottom;
+        }
+    }
+
+    state.view().SetPlotRect(0.f, state.main_pane.top, (float)w - AppState::kAxisRight,
+                             state.main_pane.bottom);
+}
+
+void PrepareView(AppState& state) {
+    auto md = state.LockMarketData();
+    state.view().SetData(md ? &md->bars : nullptr);
+    state.view().SetViewport(state.client_w, state.client_h);
+    LayoutPanes(state, state.client_w, state.client_h);
+    state.view().ShowLastBars(120);
+    state.view().RecalcPriceRange();
+    // 光标默认在最新一根（与通达信一致），纵向取主图中间
+    const int n = (md ? (int)md->bars.size() : 0);
+    state.cursor_index = n - 1;
+    state.cursor_y     = state.main_pane.top + (state.main_pane.bottom - state.main_pane.top) * 0.5f;
+}
+
+void ActivateIndicator(AppState& state, int catalog_index) {
+    if (catalog_index < 0 || catalog_index >= indicator_catalog::Count()) return;
+
+    const indicator_catalog::Entry& entry = indicator_catalog::At(catalog_index);
+    if (entry.placement == indicator_catalog::Placement::MainOverlay) {
+        if (state.overlay.catalog != catalog_index) {
+            state.overlay.catalog = catalog_index;
+            auto md = state.LockMarketData();
+            if (md) RebuildIndicator(state, state.overlay, *md);
+        }
+    } else {
+        bool found = false;
+        for (const ActiveIndicator& sub : state.sub_panes) {
+            if (sub.catalog == catalog_index) { found = true; break; }
+        }
+        if (!found) {
+            if ((int)state.sub_panes.size() >= 3) state.sub_panes.erase(state.sub_panes.begin());
+            ActiveIndicator item;
+            item.catalog = catalog_index;
+            state.sub_panes.push_back(std::move(item));
+            auto md = state.LockMarketData();
+            if (md) RebuildIndicator(state, state.sub_panes.back(), *md);
+        }
+    }
+
+    state.param_panel_catalog = catalog_index;   // 弹出（聚焦）该指标的参数面板
+    LayoutPanes(state, state.client_w, state.client_h);
+    state.view().RecalcPriceRange();
+    UpdateWindowTitle(state);
+}
+
+void DeactivateIndicator(AppState& state, int catalog_index) {
+    if (catalog_index < 0) return;
+    if (state.overlay.catalog == catalog_index) {
+        state.overlay.catalog = -1;
+    } else {
+        for (size_t i = 0; i < state.sub_panes.size(); ++i) {
+            if (state.sub_panes[i].catalog == catalog_index) {
+                state.sub_panes.erase(state.sub_panes.begin() + (ptrdiff_t)i);
+                break;
+            }
+        }
+    }
+    if (state.param_panel_catalog == catalog_index) state.param_panel_catalog = -1;
+    LayoutPanes(state, state.client_w, state.client_h);
+    state.view().RecalcPriceRange();
+    UpdateWindowTitle(state);
+}
+
+void AdjustParam(AppState& state, int catalog_index, int pi, int dir) {
+    if (catalog_index < 0) return;
+    const std::vector<indicator_catalog::ParamSpec> schema =
+        indicator_catalog::ParamSchema(catalog_index);
+    if (pi < 0 || pi >= (int)schema.size()) return;
+
+    float v = state.indicator_params[(size_t)catalog_index][(size_t)pi]
+            + (float)dir * schema[(size_t)pi].step;
+    if (v < schema[(size_t)pi].min) v = schema[(size_t)pi].min;
+    if (v > schema[(size_t)pi].max) v = schema[(size_t)pi].max;
+    v = std::round(v / schema[(size_t)pi].step) * schema[(size_t)pi].step;   // 对齐步长
+    state.indicator_params[(size_t)catalog_index][(size_t)pi] = v;
+
+    RebuildCatalog(state, catalog_index);
+    UpdateWindowTitle(state);
+    InvalidateRect(state.hwnd, nullptr, FALSE);
+}
+
+void ApplyIndicatorList(AppState& state, const std::wstring& list) {
+    // 主图叠加保持默认（MA），只有列表里显式给了主图类指标才替换
+    state.sub_panes.clear();
+
+    size_t start = 0;
+    while (start <= list.size()) {
+        size_t comma = list.find(L',', start);
+        if (comma == std::wstring::npos) comma = list.size();
+        std::wstring token = list.substr(start, comma - start);
+        while (!token.empty() && (token.front() == L' ' || token.front() == L'\t')) token.erase(token.begin());
+        while (!token.empty() && (token.back() == L' ' || token.back() == L'\t')) token.pop_back();
+
+        const int index = indicator_catalog::FindByCode(token);
+        if (index >= 0) {
+            if (indicator_catalog::At(index).placement == indicator_catalog::Placement::MainOverlay) {
+                state.overlay.catalog = index;
+            } else if ((int)state.sub_panes.size() < 3) {
+                ActiveIndicator item;
+                item.catalog = index;
+                state.sub_panes.push_back(std::move(item));
+            }
+        }
+        if (comma >= list.size()) break;
+        start = comma + 1;
+    }
+
+    RebuildAllIndicators(state);
+    LayoutPanes(state, state.client_w, state.client_h);
+    state.view().RecalcPriceRange();
+}
+
+void UpdateWindowTitle(AppState& state) {
+    if (state.hwnd == nullptr) return;
+    std::wstring title = L"KLine Engine";
+    title += L" | 主图: ";
+    title += (state.overlay.catalog >= 0) ? indicator_catalog::At(state.overlay.catalog).code : L"无";
+    title += L" | 子图: ";
+    if (state.sub_panes.empty()) {
+        title += L"无";
+    } else {
+        for (size_t i = 0; i < state.sub_panes.size(); ++i) {
+            if (i > 0) title += L",";
+            title += indicator_catalog::At(state.sub_panes[i].catalog).code;
+        }
+    }
+    SetWindowTextW(state.hwnd, title.c_str());
+}
+
+} // namespace indicator_manager

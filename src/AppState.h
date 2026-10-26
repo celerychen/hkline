@@ -1,0 +1,171 @@
+#pragma once
+// ============================================================
+// AppState：全局状态的唯一封装类（单例）
+// ------------------------------------------------------------
+// 原 main.cpp 散落的 ~30 个文件级静态全局变量，统一收进此类：
+//   * 颜色 / 尺寸 / 菜单 ID / 周期标签等常量 -> 类内 inline static
+//   * 交互状态（视口、激活指标、键盘精灵、参数面板、光标…）-> 成员
+//   * 市场数据（bars + fn_ctx）-> 原子 shared_ptr 双缓冲（无锁）
+//
+// 多线程安全设计（为后续后台 ML 计算线程铺路）：
+//   * MarketData 用 std::atomic<std::shared_ptr<const MarketData>> 发布/订阅：
+//     后台线程算好新 bars / 指标结果后 Publish，UI 线程每帧 Lock 取只读快照。
+//     —— 渲染热路径零锁，后台写者与 UI 读者互不阻塞。
+//   * 交互状态（mtx_ 保护）当前仅 UI 线程访问；若将来后台线程需读取
+//     （例如 ML 读取"当前激活指标参数"），持 mtx_ 即可，不会数据竞争。
+// ============================================================
+#include <windows.h>
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <vector>
+#include <string>
+#include <deque>
+
+#include "KLineData.h"
+#include "ChartView.h"
+#include "Renderer.h"
+#include "DrawCommand.h"
+#include "IndicatorCatalog.h"
+#include "formula/Formula.h"
+
+namespace drawcmd { struct PaneMapping; }
+
+// 单个 pane 的矩形（像素坐标）
+struct PaneRect { float top = 0.f, bottom = 0.f; };
+
+// 已激活指标实例（主图叠加或某个子图）
+struct ActiveIndicator {
+    int catalog = -1;
+    indicator_catalog::Result result;
+    std::vector<std::vector<uint8_t>> bar_colors;   // 柱状线每根取色（1=涨/正）
+};
+
+// 工具栏按钮（绘制与命中共用，避免状态不同步）
+struct ToolbarButton { float x0 = 0.f, x1 = 0.f; int id = 0; const wchar_t* label = nullptr; };
+
+// 参数面板命中区域（绘制与命中共用）
+struct ParamButton { int pi = 0; float x0 = 0.f, x1 = 0.f, y0 = 0.f, y1 = 0.f; bool plus = false; };
+struct ParamPanelLayout {
+    bool  visible = false;
+    float x0 = 0.f, y0 = 0.f, x1 = 0.f, y1 = 0.f;
+    float close_x0 = 0.f, close_y0 = 0.f, close_x1 = 0.f, close_y1 = 0.f;
+    std::vector<ParamButton> buttons;
+};
+
+// 市场数据快照：后台/加载线程发布、UI 线程原子读取（无锁双缓冲）
+struct MarketData {
+    KLineSeries            bars;
+    formula::FnCtx         fn_ctx;
+};
+
+class AppState {
+public:
+    // Meyers 单例：首次访问时构造（Renderer 仅默认构造，不触 D3D）
+    static AppState& Get();
+
+    // ---- 主题常量（类内 inline static，消除文件级 const）----
+    static D2D1_COLOR_F Col(unsigned r, unsigned g, unsigned b, float a = 1.f);
+
+    inline static const D2D1_COLOR_F kBg      { 18.f / 255.f,  20.f / 255.f,  26.f / 255.f, 1.f };
+    inline static const D2D1_COLOR_F kGrid    { 40.f / 255.f,  44.f / 255.f,  54.f / 255.f, 1.f };
+    inline static const D2D1_COLOR_F kUp      {230.f / 255.f,  60.f / 255.f,  60.f / 255.f, 1.f };
+    inline static const D2D1_COLOR_F kDown    {  0.f / 255.f, 180.f / 255.f, 120.f / 255.f, 1.f };
+    inline static const D2D1_COLOR_F kText    {200.f / 255.f, 205.f / 255.f, 215.f / 255.f, 1.f };
+    inline static const D2D1_COLOR_F kCross   {150.f / 255.f, 150.f / 255.f, 160.f / 255.f, 1.f };
+    inline static const D2D1_COLOR_F kGold    {255.f / 255.f, 200.f / 255.f,  40.f / 255.f, 1.f };
+    inline static const D2D1_COLOR_F kPanel   { 32.f / 255.f,  36.f / 255.f,  46.f / 255.f, 0.96f };
+    inline static const D2D1_COLOR_F kPanelSel{ 60.f / 255.f,  90.f / 255.f, 140.f / 255.f, 0.96f };
+    inline static const D2D1_COLOR_F kToolbar { 26.f / 255.f,  29.f / 255.f,  38.f / 255.f, 1.f };
+    inline static const D2D1_COLOR_F kSelFill {100.f / 255.f, 160.f / 255.f, 255.f / 255.f, 0.18f };
+    inline static const D2D1_COLOR_F kSelStroke{120.f / 255.f, 180.f / 255.f, 255.f / 255.f, 0.90f };
+
+    static constexpr float kAxisRight  = 64.f;
+    static constexpr float kAxisBottom = 20.f;
+    static constexpr float kTopBand    = 30.f;
+
+    // 周期工具栏（默认日线；其余先不响应）
+    inline static const wchar_t* kPeriodLabels[9] = {
+        L"5分钟", L"15分钟", L"30分钟", L"1小时",
+        L"日线", L"周线", L"月线", L"季线", L"年线"
+    };
+    static constexpr int kPeriodCount = 9;
+    static constexpr int kPeriodDay   = 4;   // 日线默认
+
+    // 菜单命令 ID
+    static constexpr int kIdIndicatorBase = 1000;
+    static constexpr int kIdReloadData    = 2000;
+    static constexpr int kIdExportPng     = 2001;
+
+    static std::string GetExeDir();
+
+    // ---- 渲染器 ----
+    Renderer&       renderer()       { return *renderer_; }
+    const Renderer& renderer() const { return *renderer_; }
+    void            SetRenderer(Renderer* r) { renderer_ = r; }
+    Renderer&       window_renderer()       { return window_renderer_; }
+    const Renderer& window_renderer() const { return window_renderer_; }
+
+    // ---- 坐标/视口 ----
+    ChartView&       view()       { return view_; }
+    const ChartView& view() const { return view_; }
+
+    // ---- 市场数据（线程安全发布/订阅）----
+    // 接收 KLineSeries（已加载/生成的 bars），在堆对象上就地构造 fn_ctx，
+    // 使 fn_ctx.data 指向该对象自身的 bars（与 fn_ctx 同生命周期，杜绝悬空指针）。
+    void PublishMarketData(KLineSeries&& bars);
+    std::shared_ptr<const MarketData> LockMarketData() const;
+
+    // ---- 交互状态（UI 线程独占；后台线程若需读取应持 mtx_）----
+    std::mutex mtx_;
+
+    int                client_w = 1280, client_h = 720;
+    PaneRect           main_pane;
+    std::vector<PaneRect> sub_rects;          // 与 sub_panes 一一对应
+
+    bool               dragging = false;
+    int                drag_last_x = 0;
+
+    int                period = kPeriodDay;
+
+    std::vector<std::vector<float>> indicator_params;   // 每个指标的"当前参数值"（跨激活保持）
+    int                param_panel_catalog = -1;        // 参数面板聚焦的指标（<0 不显示）
+
+    int                cursor_index = -1;      // 方向键控制的键盘光标（数据索引）
+    float              cursor_y = 0.f;
+
+    std::vector<drawcmd::PaneMapping> pane_maps;         // [0]=主图, [i+1]=子图 i（布局变化时算一次）
+
+    ActiveIndicator               overlay;      // 主图叠加（均线/布林…）
+    std::vector<ActiveIndicator>  sub_panes;    // 子图列表
+
+    HWND               hwnd = nullptr;
+
+    // 键盘命令面板（通达信"键盘精灵"）
+    bool               palette_active = false;
+    std::wstring       palette_text;
+    std::vector<int>   palette_matches;
+    int                palette_sel = 0;
+
+    // 右键框选缩放
+    bool               sel_dragging = false;
+    int                sel_start_x = 0, sel_start_y = 0;
+    int                sel_cur_x = 0, sel_cur_y = 0;
+
+private:
+    AppState() = default;
+    ~AppState() = default;
+    AppState(const AppState&) = delete;
+    AppState& operator=(const AppState&) = delete;
+
+    Renderer window_renderer_;
+    Renderer* renderer_ = &window_renderer_;
+    ChartView view_;
+
+    // 市场数据快照：后台/加载线程发布、UI 线程读取。
+    // 用 mutex + shared_ptr（兼容 C++17，shared_ptr 非平凡可拷贝无法放进 std::atomic）：
+    //   Publish 加锁替换，Lock 加锁返回 shared_ptr 拷贝（增加引用计数，调用方持有期间安全）。
+    //   后台写者与 UI 读者通过此锁串行化，保证后续 ML 后台线程安全。
+    mutable std::mutex        market_mtx_;
+    std::shared_ptr<const MarketData> market_;
+};

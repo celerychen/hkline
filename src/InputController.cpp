@@ -1,0 +1,265 @@
+#include "InputController.h"
+#include "AppState.h"
+#include "IndicatorManager.h"
+#include "KeyboardWizard.h"
+#include "Painter.h"
+#include "LocalDataLoader.h"
+#include <windowsx.h>
+#include <cmath>
+
+namespace input_controller {
+
+LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    AppState& state = AppState::Get();
+
+    switch (msg) {
+    case WM_SIZE: {
+        state.client_w = LOWORD(lp);
+        state.client_h = HIWORD(lp);
+        state.renderer().Resize((UINT)state.client_w, (UINT)state.client_h);
+        if (state.client_w > 0 && state.client_h > 0) {
+            // 在 plot rect 改变前，记录当前可见根数与右边缘锚点
+            const float oldPlotW   = state.view().PlotWidth();
+            const float oldBarW    = state.view().BarWidth();
+            const float rightAnchor = state.view().XToIndex(state.view().PlotRight());
+            const int visible = (oldBarW > 1e-6f && oldPlotW > 1e-6f)
+                                   ? std::max(1, (int)std::round(oldPlotW / oldBarW))
+                                   : 0;
+            state.view().SetViewport(state.client_w, state.client_h);
+            indicator_manager::LayoutPanes(state, state.client_w, state.client_h);
+            if (visible > 0) state.view().Reflow(visible, rightAnchor);
+            state.view().RecalcPriceRange();
+        }
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    }
+
+    case WM_ERASEBKGND:
+        return 1;
+
+    case WM_CHAR: {
+        keyboard_wizard::HandleCommandChar(state, (wchar_t)wp);
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    }
+
+    case WM_KEYDOWN: {
+        if (state.palette_active) {
+            // 键盘精灵激活时：方向键只在候选列表里上下选，Esc 关闭
+            if (wp == VK_DOWN) {
+                if (state.palette_sel + 1 < (int)state.palette_matches.size()) ++state.palette_sel;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            if (wp == VK_UP) {
+                if (state.palette_sel > 0) --state.palette_sel;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            if (wp == VK_ESCAPE) {
+                state.palette_active = false;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            // 其它键交给下面的视图态处理（字母键由 WM_CHAR 处理键盘精灵输入）
+        }
+
+        // 视图态：方向键缩放 / 移动光标，与通达信一致
+        //   ↑ 放大（可见根数减少、柱变宽）  ↓ 缩小（绕屏幕中心为锚点）
+        //   ←/→ 移动十字光标：光标在视图内移动时视图不动；
+        //        仅当光标顶到视图左/右边缘、再继续同向移动时，视图才滚动一根
+        //        （左边缘→最右根移出看更早；右边缘→最左根移出看更新）
+        const float center_x = state.view().PlotLeft() + state.view().PlotWidth() * 0.5f;
+        const KLineSeries* bd = state.view().Data();
+        const int   n         = bd ? (int)bd->size() : 0;
+        switch (wp) {
+            case VK_UP:
+                state.view().ZoomAtPixel(center_x, 1.15f);
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            case VK_DOWN:
+                state.view().ZoomAtPixel(center_x, 1.f / 1.15f);
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            case VK_LEFT: {
+                if (n <= 0) break;
+                int idx = (state.cursor_index >= 0) ? state.cursor_index : state.view().LastVisibleIndex();
+                int new_idx = idx - 1;
+                if (new_idx < state.view().FirstVisibleIndex())
+                    state.view().PanByPixels(state.view().BarWidth());   // 视图左移一根，最右根移出
+                new_idx = std::max(0, std::min(new_idx, n - 1));
+                state.cursor_index = new_idx;
+                state.view().SetCrosshair(state.view().IndexToX((float)new_idx), state.cursor_y);
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            case VK_RIGHT: {
+                if (n <= 0) break;
+                int idx = (state.cursor_index >= 0) ? state.cursor_index : state.view().FirstVisibleIndex();
+                int new_idx = idx + 1;
+                if (new_idx > state.view().LastVisibleIndex())
+                    state.view().PanByPixels(-state.view().BarWidth());  // 视图右移一根，最左根移出
+                new_idx = std::max(0, std::min(new_idx, n - 1));
+                state.cursor_index = new_idx;
+                state.view().SetCrosshair(state.view().IndexToX((float)new_idx), state.cursor_y);
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            default:
+                break;  // 字母等其它键交给 DefWindowProc（键盘精灵经 WM_CHAR 处理）
+        }
+        break;
+    }
+
+    case WM_MOUSEWHEEL: {
+        POINT pt{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        ScreenToClient(hwnd, &pt);
+        int delta = GET_WHEEL_DELTA_WPARAM(wp);
+        float factor = (delta > 0) ? 1.15f : (1.f / 1.15f);
+        state.view().ZoomAtPixel((float)pt.x, factor);
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    }
+
+    case WM_LBUTTONDOWN: {
+        const int x = GET_X_LPARAM(lp);
+        const int y = GET_Y_LPARAM(lp);
+        if (y < (int)AppState::kTopBand) {                       // 命中顶部工具栏
+            const auto tbtns = painter::ComputeToolbar(state, (float)state.client_w);
+            for (const auto& b : tbtns) {
+                if (x >= (int)b.x0 && x <= (int)b.x1) {
+                    state.period = b.id;                         // 仅切换选中高亮，其余暂不响应
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    break;
+                }
+            }
+            return 0;
+        }
+
+        // 命中参数面板（关闭 / +/-）：优先于图表拖拽
+        if (state.param_panel_catalog >= 0) {
+            const ParamPanelLayout L = painter::ComputeParamPanel(state);
+            if (L.visible) {
+                if (x >= (int)L.close_x0 && x <= (int)L.close_x1 &&
+                    y >= (int)L.close_y0 && y <= (int)L.close_y1) {
+                    indicator_manager::DeactivateIndicator(state, state.param_panel_catalog);
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+                for (const auto& b : L.buttons) {
+                    if (x >= (int)b.x0 && x <= (int)b.x1 &&
+                        y >= (int)b.y0 && y <= (int)b.y1) {
+                        indicator_manager::AdjustParam(state, state.param_panel_catalog, b.pi, b.plus ? 1 : -1);
+                        return 0;
+                    }
+                }
+                if (x >= (int)L.x0 && x <= (int)L.x1 &&
+                    y >= (int)L.y0 && y <= (int)L.y1) {
+                    return 0;                          // 点面板空白处：不触发图表拖拽
+                }
+            }
+        }
+
+        state.dragging = true;
+        state.drag_last_x = x;
+        SetCapture(hwnd);
+        return 0;
+    }
+
+    case WM_LBUTTONUP:
+        state.dragging = false;
+        ReleaseCapture();
+        return 0;
+
+    case WM_RBUTTONDOWN:
+        state.sel_dragging = true;
+        state.sel_start_x = state.sel_cur_x = GET_X_LPARAM(lp);
+        state.sel_start_y = state.sel_cur_y = GET_Y_LPARAM(lp);
+        SetCapture(hwnd);
+        return 0;
+
+    case WM_RBUTTONUP:
+        if (state.sel_dragging) {
+            state.sel_dragging = false;
+            const int x1 = state.sel_start_x;
+            const int x2 = state.sel_cur_x;
+            const int dx_sel = x2 - x1;
+            if (dx_sel > 8 || dx_sel < -8) {
+                float i0 = state.view().XToIndex((float)((x1 < x2) ? x1 : x2));
+                float i1 = state.view().XToIndex((float)((x1 < x2) ? x2 : x1));
+                state.view().ZoomToIndexRange(i0, i1);
+            }
+            ReleaseCapture();
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        return 0;
+
+    case WM_MOUSEMOVE: {
+        const int x = GET_X_LPARAM(lp);
+        const int y = GET_Y_LPARAM(lp);
+        if (state.sel_dragging) {
+            state.sel_cur_x = x;
+            state.sel_cur_y = y;
+        } else if (state.dragging) {
+            const int dx = x - state.drag_last_x;
+            state.drag_last_x = x;
+            state.view().PanByPixels((float)dx);
+        } else if (y >= (int)AppState::kTopBand) {
+            state.view().SetCrosshair((float)x, (float)y);
+            // 同步键盘光标位置（数据索引 + 纵向像素）
+            const KLineSeries* bd = state.view().Data();
+            const int n = bd ? (int)bd->size() : 0;
+            if (n > 0) {
+                state.cursor_index = std::max(0, std::min(n - 1,
+                    (int)std::lround(state.view().XToIndex((float)x))));
+                state.cursor_y = (float)y;
+            }
+        }
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    }
+
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        BeginPaint(hwnd, &ps);
+        state.renderer().Begin();
+        painter::DrawChart(state);
+        state.renderer().End();
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+
+    case WM_COMMAND: {
+        const int id = (int)LOWORD(wp);
+        if (id >= AppState::kIdIndicatorBase &&
+            id < AppState::kIdIndicatorBase + indicator_catalog::Count()) {
+            // 指标菜单：把选中的指标画到主图叠加或子图
+            indicator_manager::ActivateIndicator(state, id - AppState::kIdIndicatorBase);
+            InvalidateRect(hwnd, nullptr, FALSE);
+        } else if (id == AppState::kIdReloadData) {
+            std::string csvPath = AppState::GetExeDir() + "\\data\\sh000001_daily.csv";
+            KLineSeries bars;
+            if (LoadBaostockCsv(csvPath, bars)) {
+                state.PublishMarketData(std::move(bars));
+                indicator_manager::UpdateIndicators(state);
+                indicator_manager::PrepareView(state);
+                InvalidateRect(hwnd, nullptr, FALSE);
+            } else {
+                MessageBoxA(hwnd, "重新加载数据失败", "Data", MB_ICONWARNING);
+            }
+        } else if (id == AppState::kIdExportPng) {
+            std::wstring png = std::wstring(AppState::GetExeDir().begin(),
+                                            AppState::GetExeDir().end()) + L"\\export.png";
+            painter::DumpFrame(state, png);
+        }
+        return 0;
+    }
+
+    case WM_DESTROY:
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProc(hwnd, msg, wp, lp);
+}
+
+} // namespace input_controller
