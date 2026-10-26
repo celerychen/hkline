@@ -44,7 +44,7 @@ static const FnEntry kRegistry[] = {
     {"LLVBARS",  stats::LLVBARS,  2, 2},
     {"HOD",      stats::HOD,      2, 2},
     {"LOD",      stats::LOD,      2, 2},
-    {"CONST",    stats::CONST,    1, 1},
+    {"CONST",    stats::CONSTLAST, 1, 1},
     {"AVEDEV",   stats::AVEDEV,   2, 2},
     {"BETA",     stats::BETA,     2, 2},
     {"DEVSQ",    stats::DEVSQ,    2, 2},

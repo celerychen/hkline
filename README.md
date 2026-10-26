@@ -134,3 +134,53 @@ build_formula_test.bat     # 公式库自测，67 项断言全通过
 build_formula_bench.bat    # 性能对比程序
 ```
 
+
+## 绘图指令中间层 + P3 绘图函数（已完成）
+
+渲染不再由 `main.cpp` 直接调渲染原语，而是**构建绘图指令 → 回放**：
+
+```cpp
+// 一条指令 = 条件 + 图元 + 几何 + 样式 + 归属/次序
+drawcmd::DrawCommand cmd;
+cmd.prim = drawcmd::Prim::BarV;
+cmd.mask = 放量条件掩码;           // 每根 1 字节
+cmd.values.y1 = volumes;           // 几何用数据坐标（索引 + 数值）
+cmd.style.color = 金色;
+```
+
+| 文件 | 内容 |
+|---|---|
+| `src/DrawCommand.h/.cpp` | 指令结构、`PaneMapping`（数据坐标→像素）、执行器 `Execute` |
+| `src/formula/DrawFunctions.h/.cpp` | 绘图函数注册表：`STICKLINE` / `DRAWTEXT` / `DRAWICON` |
+
+**为什么值得这么做**：渲染引擎不认识"涨停""放量"这些业务概念。
+新效果 = 一条新指令（条件 + 样式 + z），不用改引擎。当前 VOL 面板的金色放量柱就是这么加的：
+
+```cpp
+// 条件：V > 1.1 × MA(V,20)  →  STICKLINE(放量, 0, V, 6, 0) + COLORGOLD
+formula::drawfn::LookupDraw("STICKLINE")->emit(args, call, 5, commands);
+```
+
+一帧的指令总数约 25 条，**与 K 线根数解耦**（不是每根一条）。
+
+## 离屏渲染与截图回归（`--dump`）
+
+```
+kline.exe --dump shots/frame.png
+```
+
+离屏渲染一帧，同时导出：
+- `frame.png` —— 人看
+- `frame.png.raw` —— BGRA 原始像素，供 `_tools/compare_shots.py` 逐像素比对
+
+用途：**任何渲染改动都能证明"画面到底变没变"**，而不是靠肉眼。本次迁移的验证结果：
+
+| 改动 | 与基准图差异 |
+|---|---|
+| 指标切到 `formula` 库 | **0 像素** |
+| 绘制切到指令中间层 | **0 像素** |
+| 加 STICKLINE 金色放量柱 | 10843 像素，全部落在 VOL 面板（符合预期） |
+
+```
+python _tools/compare_shots.py shots/baseline.png.raw shots/p3.png.raw
+```

@@ -1,47 +1,165 @@
 #include "Renderer.h"
 #include <algorithm>
+#include <cstdio>
+
+// ============================================================
+// 初始化
+// ============================================================
+bool Renderer::CreateDeviceResources() {
+    if (FAILED(target_->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White), &brush_)))
+        return false;
+
+    if (!dwrite_) {
+        if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                       reinterpret_cast<IUnknown**>(&dwrite_))))
+            return false;
+    }
+    if (!textFormat_) {
+        dwrite_->CreateTextFormat(L"Consolas", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+                                  DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                  12.f, L"zh-cn", &textFormat_);
+    }
+    return true;
+}
 
 bool Renderer::Init(HWND hwnd) {
     hwnd_ = hwnd;
-    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &factory_)))
+    if (!factory_ && FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &factory_)))
         return false;
 
     RECT rc{};
     GetClientRect(hwnd, &rc);
-    D2D1_SIZE_U size = D2D1::SizeU((UINT32)(rc.right - rc.left), (UINT32)(rc.bottom - rc.top));
+    width_  = (UINT)(rc.right - rc.left);
+    height_ = (UINT)(rc.bottom - rc.top);
+
     if (FAILED(factory_->CreateHwndRenderTarget(
             D2D1::RenderTargetProperties(),
-            D2D1::HwndRenderTargetProperties(hwnd, size),
-            &target_)))
+            D2D1::HwndRenderTargetProperties(hwnd, D2D1::SizeU(width_, height_)),
+            &hwnd_target_)))
         return false;
 
-    if (FAILED(target_->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White), &brush_)))
+    target_ = hwnd_target_;
+    target_->AddRef();                       // 统一由 target_ 持有一次引用
+    return CreateDeviceResources();
+}
+
+bool Renderer::InitOffscreen(UINT width, UINT height) {
+    if (!factory_ && FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &factory_)))
         return false;
 
-    if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-                                   reinterpret_cast<IUnknown**>(&dwrite_))))
+    if (!wic_factory_ &&
+        FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(&wic_factory_))))
         return false;
 
-    dwrite_->CreateTextFormat(L"Consolas", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
-                              DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-                              12.f, L"zh-cn", &textFormat_);
-    return true;
+    width_  = width;
+    height_ = height;
+
+    if (FAILED(wic_factory_->CreateBitmap(width, height, GUID_WICPixelFormat32bppPBGRA,
+                                          WICBitmapCacheOnLoad, &wic_bitmap_)))
+        return false;
+
+    const D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_DEFAULT,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        96.f, 96.f);
+
+    if (FAILED(factory_->CreateWicBitmapRenderTarget(wic_bitmap_, props, &target_)))
+        return false;
+
+    return CreateDeviceResources();
 }
 
 void Renderer::Shutdown() {
-    if (textFormat_) { textFormat_->Release(); textFormat_ = nullptr; }
-    if (dwrite_)     { dwrite_->Release();     dwrite_ = nullptr; }
-    if (brush_)      { brush_->Release();      brush_ = nullptr; }
-    if (target_)     { target_->Release();     target_ = nullptr; }
-    if (factory_)    { factory_->Release();    factory_ = nullptr; }
+    if (textFormat_)  { textFormat_->Release();  textFormat_  = nullptr; }
+    if (dwrite_)      { dwrite_->Release();      dwrite_      = nullptr; }
+    if (brush_)       { brush_->Release();       brush_       = nullptr; }
+    if (target_)      { target_->Release();      target_      = nullptr; }
+    if (hwnd_target_) { hwnd_target_->Release(); hwnd_target_ = nullptr; }
+    if (wic_bitmap_)  { wic_bitmap_->Release();  wic_bitmap_  = nullptr; }
+    if (wic_factory_) { wic_factory_->Release(); wic_factory_ = nullptr; }
+    if (factory_)     { factory_->Release();     factory_     = nullptr; }
 }
 
 void Renderer::Resize(UINT width, UINT height) {
-    if (target_) target_->Resize(D2D1::SizeU(width, height));
+    width_  = width;
+    height_ = height;
+    if (hwnd_target_) hwnd_target_->Resize(D2D1::SizeU(width, height));
 }
 
+// ============================================================
+// 离屏导出
+// ============================================================
+bool Renderer::SaveRawBgra(const wchar_t* path) {
+    if (!wic_bitmap_) return false;
+
+    const UINT stride = width_ * 4;
+    std::vector<BYTE> pixels((size_t)stride * height_);
+    const WICRect rc{ 0, 0, (INT)width_, (INT)height_ };
+    if (FAILED(wic_bitmap_->CopyPixels(&rc, stride, (UINT)pixels.size(), pixels.data())))
+        return false;
+
+    FILE* fp = nullptr;
+    if (_wfopen_s(&fp, path, L"wb") != 0 || fp == nullptr) return false;
+    const size_t written = fwrite(pixels.data(), 1, pixels.size(), fp);
+    fclose(fp);
+    return written == pixels.size();
+}
+
+bool Renderer::SaveToPng(const wchar_t* path) {
+    if (!wic_bitmap_ || !wic_factory_) return false;
+
+    IWICBitmapEncoder* encoder = nullptr;
+    IWICStream* stream = nullptr;
+    IWICBitmapFrameEncode* frame = nullptr;
+    bool ok = false;
+
+    do {
+        if (FAILED(wic_factory_->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder)))
+            break;
+        if (FAILED(wic_factory_->CreateStream(&stream)))
+            break;
+        if (FAILED(stream->InitializeFromFilename(path, GENERIC_WRITE)))
+            break;
+        if (FAILED(encoder->Initialize(stream, WICBitmapEncoderNoCache)))
+            break;
+        if (FAILED(encoder->CreateNewFrame(&frame, nullptr)))
+            break;
+        if (FAILED(frame->Initialize(nullptr)))
+            break;
+
+        WICPixelFormatGUID format = GUID_WICPixelFormat32bppPBGRA;
+        if (FAILED(frame->SetPixelFormat(&format)))
+            break;
+        if (FAILED(frame->WriteSource(wic_bitmap_, nullptr)))
+            break;
+        if (FAILED(frame->Commit()))
+            break;
+        if (FAILED(encoder->Commit()))
+            break;
+        ok = true;
+    } while (false);
+
+    if (frame)   frame->Release();
+    if (stream)  stream->Release();
+    if (encoder) encoder->Release();
+    return ok;
+}
+
+// ============================================================
+// 绘制原语
+// ============================================================
 void Renderer::Begin() { if (target_) target_->BeginDraw(); }
-void Renderer::End()   { if (target_) target_->EndDraw(); }
+
+void Renderer::End() {
+    if (!target_) return;
+    const HRESULT hr = target_->EndDraw();
+    // 窗口模式下设备丢失：丢弃设备相关资源，下次 WM_PAINT 重建
+    if (hr == (HRESULT)D2DERR_RECREATE_TARGET && hwnd_target_) {
+        if (brush_) { brush_->Release(); brush_ = nullptr; }
+        CreateDeviceResources();
+    }
+}
 
 void Renderer::SetBrush(D2D1_COLOR_F color) {
     if (brush_) brush_->SetColor(color);
@@ -87,6 +205,12 @@ void Renderer::DrawKLine(float cx, float yOpen, float yClose, float yHigh, float
     }
 }
 
+void Renderer::FillCircle(float cx, float cy, float radius, D2D1_COLOR_F color) {
+    if (!target_ || !brush_) return;
+    SetBrush(color);
+    target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), radius, radius), brush_);
+}
+
 void Renderer::DrawPolyline(const std::vector<D2D1_POINT_2F>& pts, D2D1_COLOR_F color, float sw) {
     if (!target_ || !brush_ || pts.size() < 2) return;
     SetBrush(color);
@@ -95,7 +219,7 @@ void Renderer::DrawPolyline(const std::vector<D2D1_POINT_2F>& pts, D2D1_COLOR_F 
 }
 
 void Renderer::DrawTextAt(float x, float y, const wchar_t* text, D2D1_COLOR_F color) {
-    if (!target_ || !brush_ || !textFormat_) return;
+    if (!target_ || !brush_ || !textFormat_ || text == nullptr) return;
     SetBrush(color);
     target_->DrawText(text, (UINT32)wcslen(text), textFormat_,
                       D2D1::RectF(x, y, x + 640.f, y + 18.f), brush_);

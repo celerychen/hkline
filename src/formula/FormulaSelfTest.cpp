@@ -3,6 +3,9 @@
 #include <cmath>
 #include <vector>
 #include "Formula.h"
+#include "DrawFunctions.h"
+#include "DrawCommand.h"
+#include "Renderer.h"
 
 using namespace formula;
 
@@ -253,6 +256,96 @@ int main() {
 
         const Series cci = ind::CCI(ctx, 14.f);
         Check("CCI[19] 有效", IsValid(cci[19]) ? 1.f : 0.f, 1.f);
+    }
+
+    std::printf("== P3 绘图函数（产出 DrawCommand 而非 Series）==\n");
+    {
+        Check("DrawRegistrySize=3", (float)drawfn::DrawRegistrySize(), 3.f);
+        Check("LookupDraw(STICKLINE)!=null", drawfn::LookupDraw("STICKLINE") ? 1.f : 0.f, 1.f);
+        Check("LookupDraw(DRAWTEXT)!=null",  drawfn::LookupDraw("DRAWTEXT")  ? 1.f : 0.f, 1.f);
+        Check("LookupDraw(DRAWICON)!=null",  drawfn::LookupDraw("DRAWICON")  ? 1.f : 0.f, 1.f);
+        Check("LookupDraw(NOTEXIST)=null",   drawfn::LookupDraw("NOTEXIST")  ? 1.f : 0.f, 0.f);
+
+        // 条件：i >= 10 成立
+        Series flag;
+        flag.Alloc(ctx.n);
+        for (int i = 0; i < ctx.n; ++i) flag[i] = (i >= 10) ? 1.f : 0.f;
+
+        std::vector<std::vector<uint8_t>> mask_scratch;
+        std::vector<std::vector<float>>   float_scratch;
+
+        drawfn::DrawArgs args;
+        args.fn            = &ctx;
+        args.pane          = 0;
+        args.z             = drawcmd::Z_OVERLAY;
+        args.color         = D2D1::ColorF(D2D1::ColorF::Gold);
+        args.label         = L"B";
+        args.mask_scratch  = &mask_scratch;
+        args.float_scratch = &float_scratch;
+
+        // ---- STICKLINE(cond, close, 0, 8, 0) ----
+        std::vector<drawcmd::DrawCommand> stick_commands;
+        Arg stick_args[5] = { Arg::S(&flag), Arg::S(&close), Arg::C(0.f), Arg::C(8.f), Arg::C(0.f) };
+        drawfn::LookupDraw("STICKLINE")->emit(args, stick_args, 5, stick_commands);
+
+        Check("STICKLINE 产出 1 条指令", (float)stick_commands.size(), 1.f);
+        if (!stick_commands.empty()) {
+            const drawcmd::DrawCommand& command = stick_commands[0];
+            Check("STICKLINE prim=BarV", (float)(command.prim == drawcmd::Prim::BarV), 1.f);
+            Check("STICKLINE mask[9]=0（条件前）", (float)command.mask[9], 0.f);
+            Check("STICKLINE mask[10]=1（条件后）", (float)command.mask[10], 1.f);
+            Check("STICKLINE bar_ratio=0.8", command.style.bar_ratio, 0.8f);
+            Check("STICKLINE hollow=0（实心）", command.style.hollow ? 1.f : 0.f, 0.f);
+            Check("STICKLINE 序列零拷贝", (command.values.y1 == close.v.data()) ? 1.f : 0.f, 1.f);
+            Check("STICKLINE 常量已物化", command.values.y2 ? 1.f : 0.f, 1.f);
+        }
+
+        // ---- STICKLINE 空心（EMPTY=1）----
+        std::vector<drawcmd::DrawCommand> hollow_commands;
+        Arg hollow_args[5] = { Arg::S(&flag), Arg::S(&close), Arg::C(0.f), Arg::C(3.f), Arg::C(1.f) };
+        drawfn::LookupDraw("STICKLINE")->emit(args, hollow_args, 5, hollow_commands);
+        Check("STICKLINE EMPTY=1 空心", hollow_commands.empty() ? 0.f : (hollow_commands[0].style.hollow ? 1.f : 0.f), 1.f);
+        Check("STICKLINE WIDTH=3 → ratio 0.3", hollow_commands.empty() ? -1.f : hollow_commands[0].style.bar_ratio, 0.3f);
+
+        // ---- DRAWTEXT(cond, close, "B") ----
+        std::vector<drawcmd::DrawCommand> text_commands;
+        Arg text_args[2] = { Arg::S(&flag), Arg::S(&close) };
+        drawfn::LookupDraw("DRAWTEXT")->emit(args, text_args, 2, text_commands);
+        Check("DRAWTEXT 产出 1 条指令", (float)text_commands.size(), 1.f);
+        if (!text_commands.empty()) {
+            const drawcmd::DrawCommand& command = text_commands[0];
+            Check("DRAWTEXT prim=TextXY", (float)(command.prim == drawcmd::Prim::TextXY), 1.f);
+            Check("DRAWTEXT 文案来自 label", (command.text != nullptr && std::wcscmp(command.text, L"B") == 0) ? 1.f : 0.f, 1.f);
+            Check("DRAWTEXT 相对偏移 -14", command.text_y, -14.f);
+        }
+
+        // ---- DRAWICON(cond, close, 2) ----
+        std::vector<drawcmd::DrawCommand> icon_commands;
+        Arg icon_args[3] = { Arg::S(&flag), Arg::S(&close), Arg::C(2.f) };
+        drawfn::LookupDraw("DRAWICON")->emit(args, icon_args, 3, icon_commands);
+        Check("DRAWICON 产出 1 条指令", (float)icon_commands.size(), 1.f);
+        if (!icon_commands.empty()) {
+            Check("DRAWICON prim=Dot", (float)(icon_commands[0].prim == drawcmd::Prim::Dot), 1.f);
+            Check("DRAWICON TYPE=2 → radius 4.5", icon_commands[0].style.radius, 4.5f);
+        }
+
+        // ---- 执行器冒烟测试（未初始化的 Renderer 所有原语空转，只验逻辑不崩）----
+        drawcmd::PaneMapping panes[1];
+        panes[0].x_origin    = 0.f;
+        panes[0].bar_spacing = 8.f;
+        panes[0].top         = 0.f;
+        panes[0].bottom      = 200.f;
+        panes[0].vmin        = 0.f;
+        panes[0].vmax        = 25.f;
+        panes[0].view        = nullptr;
+
+        Renderer noop_renderer;
+        std::vector<drawcmd::DrawCommand> all_commands;
+        all_commands.insert(all_commands.end(), stick_commands.begin(), stick_commands.end());
+        all_commands.insert(all_commands.end(), text_commands.begin(), text_commands.end());
+        all_commands.insert(all_commands.end(), icon_commands.begin(), icon_commands.end());
+        drawcmd::Execute(noop_renderer, all_commands, panes, 1, 0, ctx.n - 1);
+        Check("Execute 空目标不崩", 1.f, 1.f);
     }
 
     std::printf("== 注册表 ==\n");

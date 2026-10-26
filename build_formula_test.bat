@@ -18,8 +18,10 @@ cl /nologo /std:c++17 /EHsc /O2 /W3 /utf-8 /DNOMINMAX /I src ^
    /Fo:obj_formula\ ^
    src\formula\FormulaCore.cpp src\formula\FnMaMath.cpp src\formula\FnStat.cpp ^
    src\formula\FnRef.cpp src\formula\FnLogic.cpp src\formula\FnIndicator.cpp ^
+   src\formula\DrawFunctions.cpp src\DrawCommand.cpp src\ChartView.cpp src\Renderer.cpp ^
    src\Indicator.cpp src\formula\FormulaSelfTest.cpp ^
-   /Fe:formula_test.exe
+   /Fe:formula_test.exe ^
+   /link d2d1.lib dwrite.lib windowscodecs.lib ole32.lib user32.lib gdi32.lib
 
 set RC=%errorlevel%
 popd

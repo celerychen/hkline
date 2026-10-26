@@ -74,7 +74,7 @@ void LLVBARS(const FnCtx& ctx, const Arg* a, int argc, float* out, int n) {
 void HOD(const FnCtx& ctx, const Arg* a, int argc, float* out, int n) { HHVBARS(ctx, a, argc, out, n); }
 void LOD(const FnCtx& ctx, const Arg* a, int argc, float* out, int n) { LLVBARS(ctx, a, argc, out, n); }
 
-void CONST(const FnCtx& ctx, const Arg* a, int, float* out, int n) {
+void CONSTLAST(const FnCtx& ctx, const Arg* a, int, float* out, int n) {
     float last = NaNf();
     for (int i = 0; i < n; ++i) { float x = ctx.At(a[0], i); if (IsValid(x)) last = x; }
     for (int i = 0; i < n; ++i) out[i] = last;

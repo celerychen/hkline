@@ -130,7 +130,7 @@ void HHVBARS(const FnCtx&, const Arg*, int, float*, int);    // 最高值距今
 void LLVBARS(const FnCtx&, const Arg*, int, float*, int);    // 最低值距今
 void HOD(const FnCtx&, const Arg*, int, float*, int);        // 同 HHVBARS
 void LOD(const FnCtx&, const Arg*, int, float*, int);        // 同 LLVBARS
-void CONST(const FnCtx&, const Arg*, int, float*, int);      // 取最后一根
+void CONSTLAST(const FnCtx&, const Arg*, int, float*, int);      // 取最后一根
 void AVEDEV(const FnCtx&, const Arg*, int, float*, int);     // 平均绝对偏差
 void BETA(const FnCtx&, const Arg*, int, float*, int);       // 贝塔
 void DEVSQ(const FnCtx&, const Arg*, int, float*, int);      // 偏差平方和
