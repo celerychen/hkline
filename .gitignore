@@ -16,3 +16,6 @@ decompiled/
 # tool logs / runtime caches
 _tools/*.log
 tdx_chart
+
+# 离屏截图回归的原始像素（体积大，可由 --dump 重新生成）
+*.raw
