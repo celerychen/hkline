@@ -46,11 +46,20 @@ struct ToolbarButton { float x0 = 0.f, x1 = 0.f; int id = 0; const wchar_t* labe
 
 // 参数面板命中区域（绘制与命中共用）
 struct ParamButton { int pi = 0; float x0 = 0.f, x1 = 0.f, y0 = 0.f, y1 = 0.f; bool plus = false; };
+// 参数面板一行的控件：可直接填写的输入框 + 删除该条均线的按钮
+struct ParamRowRects {
+    float input_x0 = 0.f, input_y0 = 0.f, input_x1 = 0.f, input_y1 = 0.f;
+    float del_x0 = 0.f,   del_y0 = 0.f,   del_x1 = 0.f,   del_y1 = 0.f;
+    bool  has_del = false;
+};
 struct ParamPanelLayout {
     bool  visible = false;
     float x0 = 0.f, y0 = 0.f, x1 = 0.f, y1 = 0.f;
     float close_x0 = 0.f, close_y0 = 0.f, close_x1 = 0.f, close_y1 = 0.f;
-    std::vector<ParamButton> buttons;
+    std::vector<ParamButton>   buttons;    // 每行的 +/- 快速微调
+    std::vector<ParamRowRects> rows;       // 每行的输入框 / 删除按钮
+    float add_x0 = 0.f, add_y0 = 0.f, add_x1 = 0.f, add_y1 = 0.f;
+    bool  has_add = false;                 // "添加均线"按钮（仅条数可变的指标）
 };
 
 // 市场数据快照：后台/加载线程发布、UI 线程原子读取（无锁双缓冲）
@@ -133,6 +142,11 @@ public:
     std::vector<std::vector<float>> indicator_params;   // 每个指标的"当前参数值"（跨激活保持）
     int                param_panel_catalog = -1;        // 参数面板聚焦的指标（<0 不显示）
     int                context_catalog = -1;            // 右键菜单当前针对的指标（<0 无）
+
+    // 参数输入框的编辑态（用户可直接键入数值）
+    int                param_edit_row = -1;             // 正在编辑的参数行（-1 无）
+    int                param_edit_catalog = -1;         // 编辑属于哪个指标
+    std::wstring       param_edit_text;                 // 输入框文本缓冲
 
     int                cursor_index = -1;      // 方向键控制的键盘光标（数据索引）
     float              cursor_y = 0.f;

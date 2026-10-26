@@ -65,8 +65,14 @@ int               FindByCode(const std::wstring& text);   // 精确匹配（忽�
 // 模糊匹配：code 包含 text（忽略大小写），返回匹配到的目录索引
 std::vector<int>  Search(const std::wstring& text);
 
-// 指标的参数表（无参数返回空 vector，如 VOL/OBV）
+// 指标的参数表（无参数返回空 vector，如 OBV）
 std::vector<ParamSpec> ParamSchema(int index);
+// 参数个数是否可由用户增删（MA / EMA / VOL 这类"N 条均线"指标为 true）
+bool                   ParamCountEditable(int index);
+// 参数个数上限（可变长指标为 6；其余等于 schema 条数）
+int                    ParamMaxCount(int index);
+// 取第 i 个参数的 spec；可变长指标超出静态定义时按模板生成（M4/M5/M6）
+ParamSpec              ParamSpecAt(int index, int i);
 // 把当前参数值拼成标题，如 L"MA(5,10,20)"；无参数则返回 code
 std::wstring           ParamTitle(int index, const std::vector<float>& params);
 

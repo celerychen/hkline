@@ -14,10 +14,15 @@ void EnsureParams(AppState& state) {
     }
     for (int i = 0; i < n; ++i) {
         const auto schema = indicator_catalog::ParamSchema(i);
-        if (state.indicator_params[(size_t)i].size() != schema.size()) {
-            state.indicator_params[(size_t)i].clear();
-            for (const auto& s : schema) state.indicator_params[(size_t)i].push_back(s.def);
+        std::vector<float>& cur = state.indicator_params[(size_t)i];
+        // 可变长指标（MA/EMA/VOL）：用户增删后的条数要保留，不强制回到默认条数
+        if (indicator_catalog::ParamCountEditable(i) && !cur.empty() &&
+            cur.size() <= (size_t)indicator_catalog::ParamMaxCount(i)) {
+            continue;
         }
+        if (cur.size() == schema.size()) continue;
+        cur.clear();
+        for (const auto& s : schema) cur.push_back(s.def);
     }
 }
 
@@ -183,6 +188,7 @@ void ActivateIndicator(AppState& state, int catalog_index) {
     }
 
     state.param_panel_catalog = catalog_index;   // 弹出（聚焦）该指标的参数面板
+    ResetParamEdit(state);                       // 切换指标时退出上一个输入框的编辑态
     LayoutPanes(state, state.client_w, state.client_h);
     state.view().RecalcPriceRange();
     UpdateWindowTitle(state);
@@ -207,7 +213,10 @@ void DeactivateIndicator(AppState& state, int catalog_index) {
             }
         }
     }
-    if (state.param_panel_catalog == catalog_index) state.param_panel_catalog = -1;
+    if (state.param_panel_catalog == catalog_index) {
+        state.param_panel_catalog = -1;
+        ResetParamEdit(state);
+    }
     LayoutPanes(state, state.client_w, state.client_h);
     state.view().RecalcPriceRange();
     UpdateWindowTitle(state);
@@ -217,20 +226,62 @@ void DeactivateIndicator(AppState& state, int catalog_index) {
 void AdjustParam(AppState& state, int catalog_index, int pi, int dir) {
     if (catalog_index < 0) return;
     EnsureParams(state);
-    const std::vector<indicator_catalog::ParamSpec> schema =
-        indicator_catalog::ParamSchema(catalog_index);
-    if (pi < 0 || pi >= (int)schema.size()) return;
+    std::vector<float>& params = state.indicator_params[(size_t)catalog_index];
+    if (pi < 0 || pi >= (int)params.size()) return;
 
-    float v = state.indicator_params[(size_t)catalog_index][(size_t)pi]
-            + (float)dir * schema[(size_t)pi].step;
-    if (v < schema[(size_t)pi].min) v = schema[(size_t)pi].min;
-    if (v > schema[(size_t)pi].max) v = schema[(size_t)pi].max;
-    v = std::round(v / schema[(size_t)pi].step) * schema[(size_t)pi].step;   // 对齐步长
-    state.indicator_params[(size_t)catalog_index][(size_t)pi] = v;
+    const indicator_catalog::ParamSpec spec =
+        indicator_catalog::ParamSpecAt(catalog_index, pi);   // 支持用户新增出来的参数行
+    float v = params[(size_t)pi] + (float)dir * spec.step;
+    if (v < spec.min) v = spec.min;
+    if (v > spec.max) v = spec.max;
+    v = std::round(v / spec.step) * spec.step;   // 对齐步长
+    params[(size_t)pi] = v;
 
     RebuildCatalog(state, catalog_index);
     UpdateWindowTitle(state);
     InvalidateRect(state.hwnd, nullptr, FALSE);
+}
+
+// 新增一条均线参数（仅 MA/EMA/VOL 这类条数可变的指标）
+void AddParam(AppState& state, int catalog_index) {
+    if (catalog_index < 0 || !indicator_catalog::ParamCountEditable(catalog_index)) return;
+    EnsureParams(state);
+    std::vector<float>& params = state.indicator_params[(size_t)catalog_index];
+    if ((int)params.size() >= indicator_catalog::ParamMaxCount(catalog_index)) return;
+
+    const indicator_catalog::ParamSpec spec =
+        indicator_catalog::ParamSpecAt(catalog_index, (int)params.size());
+    float v = params.empty() ? spec.def : params.back() + spec.step * 5.f;
+    if (v < spec.min) v = spec.min;
+    if (v > spec.max) v = spec.max;
+    params.push_back(v);
+
+    ResetParamEdit(state);
+    RebuildCatalog(state, catalog_index);
+    UpdateWindowTitle(state);
+    InvalidateRect(state.hwnd, nullptr, FALSE);
+}
+
+// 删除一条均线参数（至少保留一条）
+void RemoveParam(AppState& state, int catalog_index, int pi) {
+    if (catalog_index < 0 || !indicator_catalog::ParamCountEditable(catalog_index)) return;
+    std::vector<float>& params = state.indicator_params[(size_t)catalog_index];
+    if (pi < 0 || pi >= (int)params.size()) return;
+    if (params.size() <= 1) return;
+
+    params.erase(params.begin() + pi);
+
+    ResetParamEdit(state);
+    RebuildCatalog(state, catalog_index);
+    UpdateWindowTitle(state);
+    InvalidateRect(state.hwnd, nullptr, FALSE);
+}
+
+// 退出参数输入框的编辑态（切换指标 / 增删条数时调用）
+void ResetParamEdit(AppState& state) {
+    state.param_edit_row = -1;
+    state.param_edit_catalog = -1;
+    state.param_edit_text.clear();
 }
 
 void ApplyIndicatorList(AppState& state, const std::wstring& list) {

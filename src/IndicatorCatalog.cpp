@@ -129,23 +129,46 @@ std::wstring Upper(const std::wstring& text) {
 }
 
 // ---------------- 各指标的计算（参数化）----------------
+// 可变长均线类指标（MA/EMA/VOL）的配色：按参数顺序依次取用，超出则循环
+static const D2D1_COLOR_F kMaPalette[]  = { kYellow, kCyan, kPurple,
+                                            Col(255,140,90), Col(140,250,180), Col(210,215,230) };
+static const D2D1_COLOR_F kEmaPalette[] = { kOrange, kPink, Col(140,250,180),
+                                            Col(210,215,230), kPurple, Col(255,140,90) };
+static const D2D1_COLOR_F kVolPalette[] = { kWhite, kYellow, kPurple,
+                                            Col(140,250,180), Col(255,140,90), Col(210,215,230) };
+template <size_t N>
+static D2D1_COLOR_F PaletteAt(const D2D1_COLOR_F (&pal)[N], size_t i) { return pal[i % N]; }
+
+// 把参数值列表拼成 "5,10,20"（支持用户增删后的可变条数）
+static std::wstring FmtParams(const std::vector<float>& p) {
+    std::wstring s;
+    for (size_t i = 0; i < p.size(); ++i) { if (i) s += L"," ; s += FmtParam(p[i]); }
+    return s;
+}
+
 bool BuildMA(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
     const formula::Series close = MakeSeries(ctx, 'C');
     std::vector<float> line;
-    RunMA(ctx, close, AsInt(p[0]), line); AddLine(out, line, kYellow);
-    RunMA(ctx, close, AsInt(p[1]), line); AddLine(out, line, kCyan);
-    RunMA(ctx, close, AsInt(p[2]), line); AddLine(out, line, kPurple);
-    out.title = L"MA(" + FmtParam(p[0]) + L"," + FmtParam(p[1]) + L"," + FmtParam(p[2]) + L")";
+    // 均线条数由用户增删决定（默认 3 条）；p 为空时回退默认
+    const std::vector<float> pv = p.empty() ? std::vector<float>{ 5.f, 10.f, 20.f } : p;
+    for (size_t i = 0; i < pv.size(); ++i) {
+        RunMA(ctx, close, AsInt(pv[i]), line);
+        AddLine(out, line, PaletteAt(kMaPalette, i));
+    }
+    out.title = L"MA(" + FmtParams(pv) + L")";
     return true;
 }
 
 bool BuildEMA(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
     const formula::Series close = MakeSeries(ctx, 'C');
     std::vector<float> line;
-    // EMA 换一套色系（橙/粉）；不用绿色，避免与 K 线的绿色混淆
-    RunEMA(ctx, close, AsInt(p[0]), line); AddLine(out, line, kOrange);
-    RunEMA(ctx, close, AsInt(p[1]), line); AddLine(out, line, kPink);
-    out.title = L"EMA(" + FmtParam(p[0]) + L"," + FmtParam(p[1]) + L")";
+    // EMA 换一套色系（橙/粉…）；不用绿色，避免与 K 线绿混淆；条数可变
+    const std::vector<float> pv = p.empty() ? std::vector<float>{ 12.f, 26.f } : p;
+    for (size_t i = 0; i < pv.size(); ++i) {
+        RunEMA(ctx, close, AsInt(pv[i]), line);
+        AddLine(out, line, PaletteAt(kEmaPalette, i));
+    }
+    out.title = L"EMA(" + FmtParams(pv) + L")";
     return true;
 }
 
@@ -165,10 +188,13 @@ bool BuildVOL(const formula::FnCtx& ctx, const std::vector<float>& p, Result& ou
     AddLine(out, volume.v, kCyan, LineStyle::BarByUpDown);
     // 成交均量线：用与均线相同的参数（M1/M2/M3 周期），叠加到成交量子图
     std::vector<float> line;
-    RunMA(ctx, volume, AsInt(p[0]), line); AddLine(out, line, kWhite);
-    RunMA(ctx, volume, AsInt(p[1]), line); AddLine(out, line, kYellow);
-    RunMA(ctx, volume, AsInt(p[2]), line); AddLine(out, line, kPurple);
-    out.title = L"VOL(" + FmtParam(p[0]) + L"," + FmtParam(p[1]) + L"," + FmtParam(p[2]) + L")";
+    // 均量线条数由用户增删决定（默认 3 条）
+    const std::vector<float> pv = p.empty() ? std::vector<float>{ 5.f, 10.f, 20.f } : p;
+    for (size_t i = 0; i < pv.size(); ++i) {
+        RunMA(ctx, volume, AsInt(pv[i]), line);
+        AddLine(out, line, PaletteAt(kVolPalette, i));
+    }
+    out.title = L"VOL(" + FmtParams(pv) + L")";
     out.from_zero = true;          // 量程从 0 起
     out.baseline = 0.f;
     return true;
@@ -326,15 +352,40 @@ std::vector<ParamSpec> ParamSchema(int index) {
     return storage;
 }
 
+bool ParamCountEditable(int index) {
+    // MA(0) / EMA(1) / VOL(3)：本质都是"N 条均线"，条数由用户增删
+    return index == 0 || index == 1 || index == 3;
+}
+
+int ParamMaxCount(int index) {
+    if (!ParamCountEditable(index)) return (int)ParamSchema(index).size();
+    return 6;
+}
+
+ParamSpec ParamSpecAt(int index, int i) {
+    static const wchar_t* kNames[] = { L"M1", L"M2", L"M3", L"M4", L"M5", L"M6" };
+    std::vector<ParamSpec> schema;
+    SchemaOf(index, schema);
+    if (schema.empty()) return ParamSpec{ L"", 0.f, 0.f, 0.f, 0.f };
+    if (i >= 0 && i < (int)schema.size()) return schema[(size_t)i];
+    // 超出静态定义的部分（用户新增的均线）：按模板生成名称与取值范围
+    const ParamSpec& tpl = schema.back();
+    const wchar_t* nm = (i >= 0 && i < 6) ? kNames[i] : L"M?";
+    return ParamSpec{ nm, tpl.min, tpl.max, tpl.step, tpl.def };
+}
+
 std::wstring ParamTitle(int index, const std::vector<float>& params) {
     const Entry& e = At(index);
     std::vector<ParamSpec> schema;
     SchemaOf(index, schema);
     if (schema.empty()) return std::wstring(e.code);
+    // 条数以用户当前参数个数为准（MA/EMA/VOL 可增删均线条数）
+    const size_t count = params.empty() ? schema.size()
+                       : (std::max)(schema.size(), params.size());
     std::wstring s = std::wstring(e.code) + L"(";
-    for (size_t i = 0; i < schema.size(); ++i) {
+    for (size_t i = 0; i < count; ++i) {
         if (i) s += L",";
-        s += (i < params.size()) ? FmtParam(params[(size_t)i]) : FmtParam(schema[i].def);
+        s += (i < params.size()) ? FmtParam(params[i]) : FmtParam(schema[i].def);
     }
     s += L")";
     return s;
