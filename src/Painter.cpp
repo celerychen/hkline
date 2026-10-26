@@ -203,6 +203,63 @@ ParamPanelLayout ComputeParamPanel(AppState& state) {
 }
 
 // ============================================================
+// 命中测试：判断点击位置落在哪个指标上（供指标右键菜单使用）
+//   * 优先按像素距离命中最近的指标线（阈值 kHitPx）
+//   * 未命中任何线则回退到"点击所在 pane 的主指标"
+//     （与通达信一致：右键点窗口 = 操作该窗口的指标）
+// ============================================================
+int HitTestIndicator(AppState& state, float x, float y) {
+    if (y < AppState::kTopBand) return -1;                 // 工具栏区域不参与
+
+    const ChartView& view = state.view();
+    const int index = (int)std::lround(view.XToIndex(x));
+    if (index < 0) return -1;
+    if (!state.LockMarketData()) return -1;
+
+    constexpr float kHitPx = 6.f;               // 命中阈值（像素）
+    float best_dist = 1e30f;
+    int   best_catalog = -1;
+
+    // ---- 主图：叠加指标线沿价格轴绘制 ----
+    if (state.overlay.catalog >= 0 &&
+        y >= state.main_pane.top && y <= state.main_pane.bottom) {
+        for (const std::vector<float>& line : state.overlay.result.lines) {
+            if (index >= (int)line.size()) continue;
+            const float v = line[(size_t)index];
+            if (!IsValid(v)) continue;
+            const float d = std::fabs(view.PriceToY(v) - y);
+            if (d <= kHitPx && d < best_dist) { best_dist = d; best_catalog = state.overlay.catalog; }
+        }
+    }
+
+    // ---- 子图：各 pane 有自己的数值映射 ----
+    for (size_t s = 0; s < state.sub_panes.size(); ++s) {
+        if (y < state.sub_rects[s].top || y > state.sub_rects[s].bottom) continue;
+        const ActiveIndicator& item = state.sub_panes[s];
+        if (item.catalog < 0) continue;
+        if (state.pane_maps.size() <= s + 1) continue;
+        const drawcmd::PaneMapping& mapping = state.pane_maps[s + 1];
+        for (const std::vector<float>& line : item.result.lines) {
+            if (index >= (int)line.size()) continue;
+            const float v = line[(size_t)index];
+            if (!IsValid(v)) continue;
+            const float d = std::fabs(mapping.ValueToY(v) - y);
+            if (d <= kHitPx && d < best_dist) { best_dist = d; best_catalog = item.catalog; }
+        }
+    }
+
+    if (best_catalog >= 0) return best_catalog;            // 命中了某条线
+
+    // ---- 未命中任何线：回退到所在 pane 的主指标 ----
+    if (y >= state.main_pane.top && y <= state.main_pane.bottom) return state.overlay.catalog;
+    for (size_t s = 0; s < state.sub_panes.size(); ++s) {
+        if (y >= state.sub_rects[s].top && y <= state.sub_rects[s].bottom)
+            return state.sub_panes[s].catalog;
+    }
+    return -1;
+}
+
+// ============================================================
 // 构建一帧的绘图命令流
 // ============================================================
 static void BuildFrame(AppState& state, const MarketData& md,

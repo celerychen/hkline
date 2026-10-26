@@ -96,6 +96,8 @@ public:
     static constexpr int kIdIndicatorBase = 1000;
     static constexpr int kIdReloadData    = 2000;
     static constexpr int kIdExportPng     = 2001;
+    static constexpr int kIdModifyParam   = 2002;   // 指标右键菜单：修改指标参数
+    static constexpr int kIdDeleteIndicator = 2003; // 指标右键菜单：删除指标
 
     static std::string GetExeDir();
 
@@ -130,6 +132,7 @@ public:
 
     std::vector<std::vector<float>> indicator_params;   // 每个指标的"当前参数值"（跨激活保持）
     int                param_panel_catalog = -1;        // 参数面板聚焦的指标（<0 不显示）
+    int                context_catalog = -1;            // 右键菜单当前针对的指标（<0 无）
 
     int                cursor_index = -1;      // 方向键控制的键盘光标（数据索引）
     float              cursor_y = 0.f;

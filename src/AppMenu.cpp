@@ -37,4 +37,24 @@ HMENU Build(AppState& state, HINSTANCE hInst, HWND hwnd) {
     return hMenu;
 }
 
+bool ShowIndicatorContextMenu(AppState& state, HWND hwnd, int catalog, int x, int y) {
+    if (catalog < 0 || hwnd == nullptr) return false;
+    indicator_manager::EnsureParams(state);
+
+    HMENU h = CreatePopupMenu();
+    // 顶部：当前指标及参数（禁用项，仅提示）
+    const std::wstring title =
+        indicator_catalog::ParamTitle(catalog, state.indicator_params[(size_t)catalog]);
+    AppendMenuW(h, MF_STRING | MF_DISABLED | MF_GRAYED, 0, title.c_str());
+    AppendMenuW(h, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(h, MF_STRING, AppState::kIdModifyParam,     L"修改指标参数");
+    AppendMenuW(h, MF_STRING, AppState::kIdDeleteIndicator, L"删除指标");
+
+    POINT pt{ (LONG)x, (LONG)y };
+    ClientToScreen(hwnd, &pt);
+    TrackPopupMenu(h, TPM_LEFTALIGN | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, nullptr);
+    DestroyMenu(h);
+    return true;
+}
+
 } // namespace app_menu

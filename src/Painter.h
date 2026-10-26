@@ -17,6 +17,10 @@ void DrawChart(AppState& state);
 std::vector<ToolbarButton> ComputeToolbar(AppState& state, float w);
 ParamPanelLayout          ComputeParamPanel(AppState& state);
 
+// 命中测试：返回点击位置命中的指标（目录索引）；未命中返回 -1
+//   优先按像素距离命中最近的指标线；未命中任何线则回退到点击所在 pane 的主指标
+int HitTestIndicator(AppState& state, float x, float y);
+
 // 离屏渲染导出 PNG/RAW（命令行 --dump 与菜单"导出PNG"共用）
 int DumpFrame(AppState& state, const std::wstring& png_path);
 

@@ -3,6 +3,7 @@
 #include "IndicatorManager.h"
 #include "KeyboardWizard.h"
 #include "Painter.h"
+#include "AppMenu.h"
 #include "LocalDataLoader.h"
 #include <windowsx.h>
 #include <cmath>
@@ -178,21 +179,33 @@ LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         SetCapture(hwnd);
         return 0;
 
-    case WM_RBUTTONUP:
+    case WM_RBUTTONUP: {
+        const int x = GET_X_LPARAM(lp);
+        const int y = GET_Y_LPARAM(lp);
         if (state.sel_dragging) {
             state.sel_dragging = false;
             const int x1 = state.sel_start_x;
             const int x2 = state.sel_cur_x;
             const int dx_sel = x2 - x1;
             if (dx_sel > 8 || dx_sel < -8) {
+                // 右键拖动：框选缩放
                 float i0 = state.view().XToIndex((float)((x1 < x2) ? x1 : x2));
                 float i1 = state.view().XToIndex((float)((x1 < x2) ? x2 : x1));
                 state.view().ZoomToIndexRange(i0, i1);
+                ReleaseCapture();
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
             }
+            // 右键短按（未拖动）视为点击：弹出指标上下文菜单
             ReleaseCapture();
-            InvalidateRect(hwnd, nullptr, FALSE);
+            const int catalog = painter::HitTestIndicator(state, (float)x, (float)y);
+            state.context_catalog = catalog;
+            app_menu::ShowIndicatorContextMenu(state, hwnd, catalog, x, y);
+            return 0;
         }
+        ReleaseCapture();
         return 0;
+    }
 
     case WM_MOUSEMOVE: {
         const int x = GET_X_LPARAM(lp);
@@ -246,6 +259,18 @@ LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 InvalidateRect(hwnd, nullptr, FALSE);
             } else {
                 MessageBoxA(hwnd, "重新加载数据失败", "Data", MB_ICONWARNING);
+            }
+        } else if (id == AppState::kIdModifyParam) {
+            // 右键菜单：修改指标参数（聚焦该指标的参数面板）
+            if (state.context_catalog >= 0) {
+                indicator_manager::ActivateIndicator(state, state.context_catalog);
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+        } else if (id == AppState::kIdDeleteIndicator) {
+            // 右键菜单：删除指标
+            if (state.context_catalog >= 0) {
+                indicator_manager::DeactivateIndicator(state, state.context_catalog);
+                InvalidateRect(hwnd, nullptr, FALSE);
             }
         } else if (id == AppState::kIdExportPng) {
             std::wstring png = std::wstring(AppState::GetExeDir().begin(),

@@ -12,4 +12,7 @@ namespace app_menu {
 // 创建菜单并挂到窗口；返回主菜单句柄
 HMENU Build(AppState& state, HINSTANCE hInst, HWND hwnd);
 
+// 在指标上右键：弹出"修改指标参数 / 删除指标"上下文菜单（顶部显示当前指标及参数）
+bool ShowIndicatorContextMenu(AppState& state, HWND hwnd, int catalog, int x, int y);
+
 } // namespace app_menu
