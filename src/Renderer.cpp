@@ -191,11 +191,14 @@ void Renderer::DrawKLine(float cx, float yOpen, float yClose, float yHigh, float
     bool isUp = (yClose <= yOpen);          // Y 反向：收盘价高 => Y 更小
     D2D1_COLOR_F col = isUp ? upColor : downColor;
 
-    DrawLine(cx, yHigh, cx, yLow, col, 1.f);
-
     float top = std::min(yOpen, yClose);
     float bot = std::max(yOpen, yClose);
     if (bot - top < 1.f) bot = top + 1.f;
+
+    // 影线分两段画：实体上方(yHigh..top) 与 实体下方(bot..yLow)。
+    // 若整条贯穿画(yHigh..yLow)，阳线为空心矩形时，内部会透出一条竖线（与通达信不一致）。
+    DrawLine(cx, yHigh, cx, top, col, 1.f);
+    DrawLine(cx, bot, cx, yLow, col, 1.f);
 
     float half = std::max(0.5f, barWidth * 0.5f - 1.f);
     if (isUp && hollowUp) {
