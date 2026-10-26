@@ -29,8 +29,6 @@ static KLineSeries          g_bars;
 
 // 指标统一走 formula 库（P1/P2）
 static formula::FnCtx       g_fn_ctx;
-static formula::Series      g_volume_series;   // 成交量（STICKLINE 演示用）
-static formula::Series      g_vol_spike;       // 放量条件序列（V > 1.1×MA(V,20)）
 
 static int g_clientW = 1280;
 static int g_clientH = 720;
@@ -162,21 +160,6 @@ static void RebuildAllIndicators() {
 static void UpdateIndicators() {
     g_fn_ctx = formula::FnCtx{ &g_bars, (int)g_bars.size() };
     if (g_fn_ctx.n <= 0) return;
-
-    // 成交量 + 放量条件（STICKLINE 叠加演示用）
-    g_volume_series.Alloc(g_fn_ctx.n);
-    for (int i = 0; i < g_fn_ctx.n; ++i) g_volume_series[i] = g_fn_ctx.Volume(i);
-
-    formula::Series volume_ma;
-    volume_ma.Alloc(g_fn_ctx.n);
-    formula::Arg ma_args[2] = { formula::Arg::S(&g_volume_series), formula::Arg::C(20.f) };
-    formula::ma::MA(g_fn_ctx, ma_args, 2, volume_ma.v.data(), g_fn_ctx.n);
-
-    g_vol_spike.Alloc(g_fn_ctx.n);
-    for (int i = 0; i < g_fn_ctx.n; ++i) {
-        const float average = volume_ma[i];
-        g_vol_spike[i] = (IsValid(average) && g_volume_series[i] > average * 1.1f) ? 1.f : 0.f;
-    }
 
     RebuildAllIndicators();
 }
@@ -599,29 +582,6 @@ static void BuildFrame(std::vector<drawcmd::DrawCommand>& commands,
                                         kText, drawcmd::Z_OVERLAY));
         }
 
-        // 成交量子图上演示 STICKLINE 叠加（"涨停金色柱"同款机制）
-        if (item.catalog == indicator_catalog::FindByCode(L"VOL")) {
-            const formula::drawfn::DrawFnEntry* stickline = formula::drawfn::LookupDraw("STICKLINE");
-            if (stickline != nullptr && g_volume_series.Size() > 0) {
-                formula::drawfn::DrawArgs args;
-                args.fn      = &g_fn_ctx;
-                args.pane    = pane;
-                args.z       = drawcmd::Z_OVERLAY;
-                args.color   = kGold;
-                args.mask_scratch  = &mask_scratch;
-                args.float_scratch = &float_scratch;
-
-                formula::Arg call_args[5] = {
-                    formula::Arg::S(&g_vol_spike),       // COND
-                    formula::Arg::C(0.f),                // PRICE1 = 0
-                    formula::Arg::S(&g_volume_series),   // PRICE2 = volume
-                    formula::Arg::C(6.f),                // WIDTH
-                    formula::Arg::C(0.f),                // EMPTY = 实心
-                };
-                stickline->emit(args, call_args, 5, commands);
-            }
-        }
-
         commands.push_back(MakeClipPop());
     }
 
@@ -703,15 +663,15 @@ static void BuildFrame(std::vector<drawcmd::DrawCommand>& commands,
                                     drawcmd::Z_OVERLAY));
     }
 
-    // ---- 键盘命令面板（键盘精灵）----
+    // ---- 键盘命令面板（键盘精灵）：锚定右下角，贴时间轴上方（与通达信一致）----
     if (g_palette_active) {
-        const float panel_x = 8.f;
-        const float panel_y = 78.f;
         const float row_h   = 20.f;
         const int   max_rows = 8;
         const int   row_count = std::min((int)g_palette_matches.size(), max_rows);
         const float panel_w = 320.f;
         const float panel_h = row_h * (float)(row_count + 1) + 8.f;
+        const float panel_x = w - panel_w - 8.f;
+        const float panel_y = (h - kAxisBottom - 6.f) - panel_h;
 
         commands.push_back(MakeFillRect(panel_x, panel_y, panel_x + panel_w, panel_y + panel_h,
                                         kPanel, drawcmd::Z_CURSOR));
@@ -783,15 +743,26 @@ static void FormatDate(int64_t t, wchar_t* buf, size_t n) {
 // ============================================================
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
-    case WM_SIZE:
+    case WM_SIZE: {
         g_clientW = LOWORD(lp);
         g_clientH = HIWORD(lp);
         g_renderer->Resize((UINT)g_clientW, (UINT)g_clientH);
-        g_view.SetViewport(g_clientW, g_clientH);
-        LayoutPanes(g_clientW, g_clientH);
-        g_view.RecalcPriceRange();
+        if (g_clientW > 0 && g_clientH > 0) {
+            // 在 plot rect 改变前，记录当前可见根数与右边缘锚点
+            const float oldPlotW = g_view.PlotWidth();
+            const float oldBarW  = g_view.BarWidth();
+            const float rightAnchor = g_view.XToIndex(g_view.PlotRight());
+            const int visible = (oldBarW > 1e-6f && oldPlotW > 1e-6f)
+                                   ? std::max(1, (int)std::round(oldPlotW / oldBarW))
+                                   : 0;
+            g_view.SetViewport(g_clientW, g_clientH);
+            LayoutPanes(g_clientW, g_clientH);
+            if (visible > 0) g_view.Reflow(visible, rightAnchor);
+            g_view.RecalcPriceRange();
+        }
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
+    }
 
     case WM_ERASEBKGND:
         return 1;

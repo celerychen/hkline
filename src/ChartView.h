@@ -25,6 +25,10 @@ public:
     // 框选缩放：把 [idxStart, idxEnd] 这段索引铺满绘图区
     void ZoomToIndexRange(float idxStart, float idxEnd);
 
+    // 视口尺寸变化后重铺：按 visibleBars 根数铺满当前绘图区宽度，
+    // 并保持 anchorIndexAtRight 仍落在右边缘（不丢失用户已滚动到的位置）
+    void Reflow(int visibleBars, float anchorIndexAtRight);
+
     int FirstVisibleIndex() const;
     int LastVisibleIndex() const;
     int VisibleCount() const { return LastVisibleIndex() - FirstVisibleIndex() + 1; }

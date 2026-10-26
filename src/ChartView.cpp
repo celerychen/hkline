@@ -76,6 +76,15 @@ void ChartView::PanByPixels(float dx) {
     RecalcPriceRange();
 }
 
+void ChartView::Reflow(int visibleBars, float anchorIndexAtRight) {
+    if (!bars_ || bars_->empty()) return;
+    if (visibleBars < 1) visibleBars = 1;
+    barWidth_ = std::clamp(PlotWidth() / (float)visibleBars, kMinBarWidth, kMaxBarWidth);
+    // 让 anchorIndexAtRight 落在当前右边缘（保持用户视点）
+    offsetX_ = PlotRight() - anchorIndexAtRight * barWidth_;
+    ClampOffset();
+}
+
 void ChartView::ClampOffset() {
     if (!bars_ || bars_->empty()) return;
     float n = (float)bars_->size();
