@@ -111,7 +111,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     }
 
     // 默认：主图叠加 MA，子图 [VOL]
-    state.overlay.catalog = indicator_catalog::FindByCode(L"MA");
+    {
+        ActiveIndicator ma_item;
+        ma_item.catalog = indicator_catalog::FindByCode(L"MA");
+        state.overlays.push_back(std::move(ma_item));
+    }
     {
         ActiveIndicator vol;
         vol.catalog = indicator_catalog::FindByCode(L"VOL");
@@ -126,7 +130,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     indicator_manager::PrepareView(state);
 
     // 参数面板默认聚焦当前主图指标（MA）
-    state.param_panel_catalog = (state.overlay.catalog >= 0) ? state.overlay.catalog
+    state.param_panel_catalog = !state.overlays.empty() ? state.overlays[0].catalog
                               : (state.sub_panes.empty() ? -1 : state.sub_panes[0].catalog);
 
     if (has_keys) {                       // 自动化验证：按真实键盘路径回放按键

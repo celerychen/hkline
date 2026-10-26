@@ -4,6 +4,9 @@
 
 namespace indicator_manager {
 
+// 主图最多同时叠加的指标组数（超出则挤掉最早的一组）
+static constexpr int kMaxOverlays = 4;
+
 void EnsureParams(AppState& state) {
     const int n = indicator_catalog::Count();
     if ((int)state.indicator_params.size() != n) {
@@ -74,8 +77,9 @@ void RebuildIndicator(AppState& state, ActiveIndicator& target, const MarketData
 void RebuildAllIndicators(AppState& state) {
     auto md = state.LockMarketData();
     if (!md) return;
-    if (state.overlay.catalog >= 0)
-        RebuildIndicator(state, state.overlay, *md);
+    for (ActiveIndicator& ov : state.overlays)
+        if (ov.catalog >= 0)
+            RebuildIndicator(state, ov, *md);
     for (ActiveIndicator& sub : state.sub_panes)
         if (sub.catalog >= 0)
             RebuildIndicator(state, sub, *md);
@@ -85,9 +89,11 @@ void RebuildCatalog(AppState& state, int catalog) {
     if (catalog < 0) return;
     auto md = state.LockMarketData();
     if (!md) return;
-    if (state.overlay.catalog == catalog) {
-        RebuildIndicator(state, state.overlay, *md);
-        return;
+    for (ActiveIndicator& ov : state.overlays) {
+        if (ov.catalog == catalog) {
+            RebuildIndicator(state, ov, *md);
+            return;
+        }
     }
     for (ActiveIndicator& sub : state.sub_panes) {
         if (sub.catalog == catalog) {
@@ -148,10 +154,18 @@ void ActivateIndicator(AppState& state, int catalog_index) {
 
     const indicator_catalog::Entry& entry = indicator_catalog::At(catalog_index);
     if (entry.placement == indicator_catalog::Placement::MainOverlay) {
-        if (state.overlay.catalog != catalog_index) {
-            state.overlay.catalog = catalog_index;
+        // 主图支持多组叠加：不在列表中才追加（已有则保持），不再互相替换
+        bool found = false;
+        for (const ActiveIndicator& ov : state.overlays)
+            if (ov.catalog == catalog_index) { found = true; break; }
+        if (!found) {
+            if ((int)state.overlays.size() >= kMaxOverlays)
+                state.overlays.erase(state.overlays.begin());
+            ActiveIndicator item;
+            item.catalog = catalog_index;
+            state.overlays.push_back(std::move(item));
             auto md = state.LockMarketData();
-            if (md) RebuildIndicator(state, state.overlay, *md);
+            if (md) RebuildIndicator(state, state.overlays.back(), *md);
         }
     } else {
         bool found = false;
@@ -177,12 +191,15 @@ void ActivateIndicator(AppState& state, int catalog_index) {
 
 void DeactivateIndicator(AppState& state, int catalog_index) {
     if (catalog_index < 0) return;
-    if (state.overlay.catalog == catalog_index) {
-        state.overlay.catalog = -1;
-        // 必须同时清空结果，否则被移除的指标线仍会被绘制出来
-        state.overlay.result = indicator_catalog::Result{};
-        state.overlay.bar_colors.clear();
-    } else {
+    bool removed = false;
+    for (size_t i = 0; i < state.overlays.size(); ++i) {
+        if (state.overlays[i].catalog == catalog_index) {
+            state.overlays.erase(state.overlays.begin() + (ptrdiff_t)i);   // 整组移除，结果随之销毁
+            removed = true;
+            break;
+        }
+    }
+    if (!removed) {
         for (size_t i = 0; i < state.sub_panes.size(); ++i) {
             if (state.sub_panes[i].catalog == catalog_index) {
                 state.sub_panes.erase(state.sub_panes.begin() + (ptrdiff_t)i);
@@ -217,7 +234,24 @@ void AdjustParam(AppState& state, int catalog_index, int pi, int dir) {
 }
 
 void ApplyIndicatorList(AppState& state, const std::wstring& list) {
-    // 主图叠加保持默认（MA），只有列表里显式给了主图类指标才替换
+    // 主图叠加：列表里显式给了主图类指标才重建（否则保留默认 MA）；支持多组同时叠加
+    bool has_main = false;
+    {
+        size_t s = 0;
+        while (s <= list.size()) {
+            size_t comma = list.find(L',', s);
+            if (comma == std::wstring::npos) comma = list.size();
+            const int idx = indicator_catalog::FindByCode(list.substr(s, comma - s));
+            if (idx >= 0 &&
+                indicator_catalog::At(idx).placement == indicator_catalog::Placement::MainOverlay) {
+                has_main = true;
+                break;
+            }
+            if (comma >= list.size()) break;
+            s = comma + 1;
+        }
+    }
+    if (has_main) state.overlays.clear();
     state.sub_panes.clear();
 
     size_t start = 0;
@@ -231,7 +265,14 @@ void ApplyIndicatorList(AppState& state, const std::wstring& list) {
         const int index = indicator_catalog::FindByCode(token);
         if (index >= 0) {
             if (indicator_catalog::At(index).placement == indicator_catalog::Placement::MainOverlay) {
-                state.overlay.catalog = index;
+                bool dup = false;
+                for (const ActiveIndicator& ov : state.overlays)
+                    if (ov.catalog == index) { dup = true; break; }
+                if (!dup && (int)state.overlays.size() < kMaxOverlays) {
+                    ActiveIndicator item;
+                    item.catalog = index;
+                    state.overlays.push_back(std::move(item));
+                }
             } else if ((int)state.sub_panes.size() < 3) {
                 ActiveIndicator item;
                 item.catalog = index;
@@ -251,7 +292,14 @@ void UpdateWindowTitle(AppState& state) {
     if (state.hwnd == nullptr) return;
     std::wstring title = L"KLine Engine";
     title += L" | 主图: ";
-    title += (state.overlay.catalog >= 0) ? indicator_catalog::At(state.overlay.catalog).code : L"无";
+    if (state.overlays.empty()) {
+        title += L"无";
+    } else {
+        for (size_t i = 0; i < state.overlays.size(); ++i) {
+            if (i > 0) title += L",";
+            title += indicator_catalog::At(state.overlays[i].catalog).code;
+        }
+    }
     title += L" | 子图: ";
     if (state.sub_panes.empty()) {
         title += L"无";
@@ -269,17 +317,14 @@ void ToggleIndicator(AppState& state, int catalog_index) {
     if (catalog_index < 0 || catalog_index >= indicator_catalog::Count()) return;
     const indicator_catalog::Entry& entry = indicator_catalog::At(catalog_index);
 
-    if (entry.placement == indicator_catalog::Placement::MainOverlay) {
-        // 主图叠加互斥：点当前这个 → 取消显示；点另一个 → 替换
-        if (state.overlay.catalog == catalog_index) DeactivateIndicator(state, catalog_index);
-        else                                       ActivateIndicator(state, catalog_index);
-        return;
-    }
-
-    // 子图类：已存在则移除，否则添加
+    // 主图类与子图类同样处理：已显示则移除，否则添加（主图可同时叠加多组，不再互斥）
     bool found = false;
-    for (const ActiveIndicator& sub : state.sub_panes) {
-        if (sub.catalog == catalog_index) { found = true; break; }
+    if (entry.placement == indicator_catalog::Placement::MainOverlay) {
+        for (const ActiveIndicator& ov : state.overlays)
+            if (ov.catalog == catalog_index) { found = true; break; }
+    } else {
+        for (const ActiveIndicator& sub : state.sub_panes)
+            if (sub.catalog == catalog_index) { found = true; break; }
     }
     if (found) DeactivateIndicator(state, catalog_index);
     else       ActivateIndicator(state, catalog_index);
@@ -294,7 +339,9 @@ void RefreshMenuChecks(AppState& state) {
         const indicator_catalog::Entry& entry = indicator_catalog::At(i);
         bool on = false;
         if (entry.placement == indicator_catalog::Placement::MainOverlay) {
-            on = (state.overlay.catalog == i);          // 主图只有一个叠加位，只勾当前那个
+            for (const ActiveIndicator& ov : state.overlays) {   // 主图可叠加多组，全部勾上
+                if (ov.catalog == i) { on = true; break; }
+            }
         } else {
             for (const ActiveIndicator& sub : state.sub_panes) {
                 if (sub.catalog == i) { on = true; break; }

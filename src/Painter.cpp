@@ -216,19 +216,21 @@ int HitTestIndicator(AppState& state, float x, float y) {
     if (index < 0) return -1;
     if (!state.LockMarketData()) return -1;
 
-    constexpr float kHitPx = 6.f;               // 命中阈值（像素）
+    constexpr float kHitPx = 8.f;               // 命中阈值（像素）：仍需点到线上，仅允许小幅误差
     float best_dist = 1e30f;
     int   best_catalog = -1;
 
-    // ---- 主图：叠加指标线沿价格轴绘制 ----
-    if (state.overlay.catalog >= 0 &&
-        y >= state.main_pane.top && y <= state.main_pane.bottom) {
-        for (const std::vector<float>& line : state.overlay.result.lines) {
-            if (index >= (int)line.size()) continue;
-            const float v = line[(size_t)index];
-            if (!IsValid(v)) continue;
-            const float d = std::fabs(view.PriceToY(v) - y);
-            if (d <= kHitPx && d < best_dist) { best_dist = d; best_catalog = state.overlay.catalog; }
+    // ---- 主图：遍历所有叠加指标组，取最近的一条线 ----
+    if (y >= state.main_pane.top && y <= state.main_pane.bottom) {
+        for (const ActiveIndicator& ov : state.overlays) {
+            if (ov.catalog < 0) continue;
+            for (const std::vector<float>& line : ov.result.lines) {
+                if (index >= (int)line.size()) continue;
+                const float v = line[(size_t)index];
+                if (!IsValid(v)) continue;
+                const float d = std::fabs(view.PriceToY(v) - y);
+                if (d <= kHitPx && d < best_dist) { best_dist = d; best_catalog = ov.catalog; }
+            }
         }
     }
 
@@ -248,15 +250,8 @@ int HitTestIndicator(AppState& state, float x, float y) {
         }
     }
 
-    if (best_catalog >= 0) return best_catalog;            // 命中了某条线
-
-    // ---- 未命中任何线：回退到所在 pane 的主指标 ----
-    if (y >= state.main_pane.top && y <= state.main_pane.bottom) return state.overlay.catalog;
-    for (size_t s = 0; s < state.sub_panes.size(); ++s) {
-        if (y >= state.sub_rects[s].top && y <= state.sub_rects[s].bottom)
-            return state.sub_panes[s].catalog;
-    }
-    return -1;
+    // 必须点中指标线本身才返回指标（点 K 线或 pane 空白处不弹右键菜单）
+    return best_catalog;
 }
 
 // ============================================================
@@ -351,9 +346,10 @@ static void BuildFrame(AppState& state, const MarketData& md,
         candle.style.hollow = true;
         commands.push_back(candle);
     }
-    for (size_t line = 0; line < state.overlay.result.lines.size(); ++line) {
-        commands.push_back(MakeLineSeries(0, state.overlay.result.lines[line],
-                                          state.overlay.result.colors[line]));
+    for (const ActiveIndicator& ov : state.overlays) {     // 主图可叠加多组指标
+        for (size_t line = 0; line < ov.result.lines.size(); ++line) {
+            commands.push_back(MakeLineSeries(0, ov.result.lines[line], ov.result.colors[line]));
+        }
     }
     commands.push_back(MakeClipPop());
 

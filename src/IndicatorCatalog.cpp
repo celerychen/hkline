@@ -16,6 +16,8 @@ const D2D1_COLOR_F kYellow = Col(255, 220, 120);
 const D2D1_COLOR_F kCyan   = Col(120, 200, 255);
 const D2D1_COLOR_F kPurple = Col(220, 130, 255);
 const D2D1_COLOR_F kWhite  = Col(225, 230, 240);
+const D2D1_COLOR_F kPink   = Col(255, 120, 200);   // EMA 第三线（与 MA 的紫色区分）
+const D2D1_COLOR_F kBlue   = Col( 60, 110, 230);   // BOLL 上下轨（深蓝，与 MA 的浅天蓝区分）
 const D2D1_COLOR_F kOrange = Col(255, 160, 60);
 const D2D1_COLOR_F kRed    = Col(230, 60, 60);
 const D2D1_COLOR_F kGreen  = Col(0, 180, 120);
@@ -140,17 +142,19 @@ bool BuildMA(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out
 bool BuildEMA(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
     const formula::Series close = MakeSeries(ctx, 'C');
     std::vector<float> line;
-    RunEMA(ctx, close, AsInt(p[0]), line); AddLine(out, line, kYellow);
-    RunEMA(ctx, close, AsInt(p[1]), line); AddLine(out, line, kCyan);
+    // EMA 换一套色系（橙/粉）；不用绿色，避免与 K 线的绿色混淆
+    RunEMA(ctx, close, AsInt(p[0]), line); AddLine(out, line, kOrange);
+    RunEMA(ctx, close, AsInt(p[1]), line); AddLine(out, line, kPink);
     out.title = L"EMA(" + FmtParam(p[0]) + L"," + FmtParam(p[1]) + L")";
     return true;
 }
 
 bool BuildBOLL(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
     const formula::ind::BOLLResult boll = formula::ind::CalcBOLL(ctx, p[0], p[1]);
-    AddLine(out, boll.up.v,  kOrange);
+    // BOLL 用蓝/白/蓝，与 MA、EMA 叠加时可分辨
+    AddLine(out, boll.up.v,  kBlue);
     AddLine(out, boll.mid.v, kWhite);
-    AddLine(out, boll.dn.v,  kOrange);
+    AddLine(out, boll.dn.v,  kBlue);
     out.title = L"BOLL(" + FmtParam(p[0]) + L"," + FmtParam(p[1]) + L")";
     return true;
 }

@@ -139,7 +139,8 @@ public:
 
     std::vector<drawcmd::PaneMapping> pane_maps;         // [0]=主图, [i+1]=子图 i（布局变化时算一次）
 
-    ActiveIndicator               overlay;      // 主图叠加（均线/布林…）
+    // 主图叠加的指标组：可同时叠加多组（MA + EMA + BOLL 并存），不再互斥
+    std::vector<ActiveIndicator>  overlays;
     std::vector<ActiveIndicator>  sub_panes;    // 子图列表
 
     HWND               hwnd = nullptr;
