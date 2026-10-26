@@ -50,13 +50,28 @@ struct Entry {
     Placement      placement;
 };
 
+// 单个可调参数（如 MA 的 M1/M2/M3、BOLL 的 N/P）
+struct ParamSpec {
+    const wchar_t* name;         // 参数名（显示用）
+    float          min;          // 最小值
+    float          max;          // 最大值
+    float          step;         // 单步增量（点击 +/- 一次的变化量）
+    float          def;          // 默认值
+};
+
 int               Count();
 const Entry&      At(int index);
 int               FindByCode(const std::wstring& text);   // 精确匹配（忽略大小写）
 // 模糊匹配：code 包含 text（忽略大小写），返回匹配到的目录索引
 std::vector<int>  Search(const std::wstring& text);
 
-// 计算某个指标（失败返回 false）
-bool Build(int index, const formula::FnCtx& ctx, Result& out);
+// 指标的参数表（无参数返回空 vector，如 VOL/OBV）
+std::vector<ParamSpec> ParamSchema(int index);
+// 把当前参数值拼成标题，如 L"MA(5,10,20)"；无参数则返回 code
+std::wstring           ParamTitle(int index, const std::vector<float>& params);
+
+// 计算某个指标（失败返回 false）；params 长度需与 ParamSchema 一致
+bool Build(int index, const formula::FnCtx& ctx, const std::vector<float>& params,
+          Result& out);
 
 } // namespace indicator_catalog

@@ -1,5 +1,6 @@
 #include "IndicatorCatalog.h"
 #include <algorithm>
+#include <cmath>
 #include <cwctype>
 
 namespace indicator_catalog {
@@ -60,12 +61,22 @@ void AddLine(Result& result, const std::vector<float>& values, D2D1_COLOR_F colo
     result.styles.push_back(style);
 }
 
+// 把参数值格式化成可读字符串（整数去小数，否则保留两位）
+std::wstring FmtParam(float v) {
+    if (std::fabs(v - std::round(v)) < 1e-4f) {
+        wchar_t b[32]; swprintf_s(b, L"%d", (int)std::round(v)); return b;
+    }
+    wchar_t b[32]; swprintf_s(b, L"%.2f", v); return b;
+}
+
+int AsInt(float v) { return (int)std::round(v); }
+
 // ---------------- 目录表 ----------------
 const Entry kEntries[] = {
     { L"MA",   L"均线 MA(5,10,20)",       Placement::MainOverlay },
     { L"EMA",  L"指数均线 EMA(12,26)",    Placement::MainOverlay },
     { L"BOLL", L"布林带 BOLL(20,2)",      Placement::MainOverlay },
-    { L"VOL",  L"成交量 VOL",             Placement::SubPane },
+    { L"VOL",  L"成交量 VOL(5,10,20)",    Placement::SubPane },
     { L"MACD", L"MACD(12,26,9)",          Placement::SubPane },
     { L"KDJ",  L"随机指标 KDJ(9,3,3)",    Placement::SubPane },
     { L"RSI",  L"相对强弱 RSI(6,12,24)",  Placement::SubPane },
@@ -82,163 +93,197 @@ const Entry kEntries[] = {
 };
 const int kEntryCount = (int)(sizeof(kEntries) / sizeof(kEntries[0]));
 
+// ---------------- 参数表 ----------------
+// 顺序与 Build* 读取 p[0],p[1]... 一一对应
+const ParamSpec* SchemaOf(int index, std::vector<ParamSpec>& storage) {
+    storage.clear();
+    switch (index) {
+        case 0:  storage = { {L"M1",1,250,1,5}, {L"M2",1,250,1,10}, {L"M3",1,250,1,20} }; break;
+        case 1:  storage = { {L"M1",1,250,1,12}, {L"M2",1,250,1,26} }; break;
+        case 2:  storage = { {L"N",2,120,1,20}, {L"P",0.5f,5.f,0.5f,2.f} }; break;
+        case 3:  storage = { {L"M1",1,250,1,5}, {L"M2",1,250,1,10}, {L"M3",1,250,1,20} }; break; // 成交均量线（同 MA 参数，叠加到成交量子图）
+        case 4:  storage = { {L"SHORT",2,100,1,12}, {L"LONG",3,200,1,26}, {L"M",2,60,1,9} }; break;
+        case 5:  storage = { {L"N",2,100,1,9}, {L"M1",2,30,1,3}, {L"M2",2,30,1,3} }; break;
+        case 6:  storage = { {L"M1",2,100,1,6}, {L"M2",2,100,1,12}, {L"M3",2,100,1,24} }; break;
+        case 7:  storage = { {L"N",2,60,1,14}, {L"M",2,30,1,6} }; break;
+        case 8:  storage = { {L"N",2,100,1,14} }; break;
+        case 9:  storage = { {L"N",2,100,1,10} }; break;
+        case 10: storage = { {L"M1",2,100,1,6}, {L"M2",2,100,1,12}, {L"M3",2,100,1,24} }; break;
+        case 11: break; // OBV 无参数
+        case 12: storage = { {L"N",2,60,1,12}, {L"M",2,30,1,9} }; break;
+        case 13: storage = { {L"N",2,60,1,12}, {L"M",2,30,1,6} }; break;
+        case 14: storage = { {L"N",2,100,1,14} }; break;
+        case 15: storage = { {L"N",2,100,1,12}, {L"M",2,30,1,6} }; break;
+        case 16: storage = { {L"N",2,100,1,12}, {L"M",2,30,1,6} }; break;
+        default: break;
+    }
+    return storage.data();
+}
+
 std::wstring Upper(const std::wstring& text) {
     std::wstring result = text;
     for (wchar_t& ch : result) ch = (wchar_t)std::towupper(ch);
     return result;
 }
 
-// ---------------- 各指标的计算 ----------------
-bool BuildMA(const formula::FnCtx& ctx, Result& out) {
+// ---------------- 各指标的计算（参数化）----------------
+bool BuildMA(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
     const formula::Series close = MakeSeries(ctx, 'C');
     std::vector<float> line;
-    RunMA(ctx, close, 5, line);  AddLine(out, line, kYellow);
-    RunMA(ctx, close, 10, line); AddLine(out, line, kCyan);
-    RunMA(ctx, close, 20, line); AddLine(out, line, kPurple);
-    out.title = L"MA(5,10,20)";
+    RunMA(ctx, close, AsInt(p[0]), line); AddLine(out, line, kYellow);
+    RunMA(ctx, close, AsInt(p[1]), line); AddLine(out, line, kCyan);
+    RunMA(ctx, close, AsInt(p[2]), line); AddLine(out, line, kPurple);
+    out.title = L"MA(" + FmtParam(p[0]) + L"," + FmtParam(p[1]) + L"," + FmtParam(p[2]) + L")";
     return true;
 }
 
-bool BuildEMA(const formula::FnCtx& ctx, Result& out) {
+bool BuildEMA(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
     const formula::Series close = MakeSeries(ctx, 'C');
     std::vector<float> line;
-    RunEMA(ctx, close, 12, line); AddLine(out, line, kYellow);
-    RunEMA(ctx, close, 26, line); AddLine(out, line, kCyan);
-    out.title = L"EMA(12,26)";
+    RunEMA(ctx, close, AsInt(p[0]), line); AddLine(out, line, kYellow);
+    RunEMA(ctx, close, AsInt(p[1]), line); AddLine(out, line, kCyan);
+    out.title = L"EMA(" + FmtParam(p[0]) + L"," + FmtParam(p[1]) + L")";
     return true;
 }
 
-bool BuildBOLL(const formula::FnCtx& ctx, Result& out) {
-    const formula::ind::BOLLResult boll = formula::ind::CalcBOLL(ctx, 20.f, 2.f);
+bool BuildBOLL(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
+    const formula::ind::BOLLResult boll = formula::ind::CalcBOLL(ctx, p[0], p[1]);
     AddLine(out, boll.up.v,  kOrange);
     AddLine(out, boll.mid.v, kWhite);
     AddLine(out, boll.dn.v,  kOrange);
-    out.title = L"BOLL(20,2)";
+    out.title = L"BOLL(" + FmtParam(p[0]) + L"," + FmtParam(p[1]) + L")";
     return true;
 }
 
-bool BuildVOL(const formula::FnCtx& ctx, Result& out) {
+bool BuildVOL(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
     const formula::Series volume = MakeSeries(ctx, 'V');
+    // 成交量柱（按 K 线涨跌取色：红涨绿跌）
     AddLine(out, volume.v, kCyan, LineStyle::BarByUpDown);
-    out.title = L"VOL";
+    // 成交均量线：用与均线相同的参数（M1/M2/M3 周期），叠加到成交量子图
+    std::vector<float> line;
+    RunMA(ctx, volume, AsInt(p[0]), line); AddLine(out, line, kWhite);
+    RunMA(ctx, volume, AsInt(p[1]), line); AddLine(out, line, kYellow);
+    RunMA(ctx, volume, AsInt(p[2]), line); AddLine(out, line, kPurple);
+    out.title = L"VOL(" + FmtParam(p[0]) + L"," + FmtParam(p[1]) + L"," + FmtParam(p[2]) + L")";
     out.from_zero = true;          // 量程从 0 起
     out.baseline = 0.f;
     return true;
 }
 
-bool BuildMACD(const formula::FnCtx& ctx, Result& out) {
-    const formula::ind::MACDResult macd = formula::ind::CalcMACD(ctx, 12.f, 26.f, 9.f);
+bool BuildMACD(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
+    const formula::ind::MACDResult macd = formula::ind::CalcMACD(ctx, p[0], p[1], p[2]);
     AddLine(out, macd.bar.v, kRed, LineStyle::BarBySign);   // 先画柱
     AddLine(out, macd.dif.v, kYellow);
     AddLine(out, macd.dea.v, kCyan);
-    out.title = L"MACD(12,26,9)";
+    out.title = L"MACD(" + FmtParam(p[0]) + L"," + FmtParam(p[1]) + L"," + FmtParam(p[2]) + L")";
     out.baseline = 0.f;
     out.show_zero_line = true;
     return true;
 }
 
-bool BuildKDJ(const formula::FnCtx& ctx, Result& out) {
-    const formula::ind::KDJResult kdj = formula::ind::CalcKDJ(ctx, 9.f, 3.f, 3.f);
+bool BuildKDJ(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
+    const formula::ind::KDJResult kdj = formula::ind::CalcKDJ(ctx, p[0], p[1], p[2]);
     AddLine(out, kdj.k.v, kYellow);
     AddLine(out, kdj.d.v, kCyan);
     AddLine(out, kdj.j.v, kPurple);
-    out.title = L"KDJ(9,3,3)";
+    out.title = L"KDJ(" + FmtParam(p[0]) + L"," + FmtParam(p[1]) + L"," + FmtParam(p[2]) + L")";
     return true;
 }
 
-bool BuildRSI(const formula::FnCtx& ctx, Result& out) {
-    AddLine(out, formula::ind::RSI(ctx, 6.f).v,  kYellow);
-    AddLine(out, formula::ind::RSI(ctx, 12.f).v, kCyan);
-    AddLine(out, formula::ind::RSI(ctx, 24.f).v, kPurple);
-    out.title = L"RSI(6,12,24)";
+bool BuildRSI(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
+    AddLine(out, formula::ind::RSI(ctx, p[0]).v,  kYellow);
+    AddLine(out, formula::ind::RSI(ctx, p[1]).v,  kCyan);
+    AddLine(out, formula::ind::RSI(ctx, p[2]).v,  kPurple);
+    out.title = L"RSI(" + FmtParam(p[0]) + L"," + FmtParam(p[1]) + L"," + FmtParam(p[2]) + L")";
     out.fixed_range = true;        // RSI 天然 0~100
     out.range_min = 0.f;
     out.range_max = 100.f;
     return true;
 }
 
-bool BuildDMI(const formula::FnCtx& ctx, Result& out) {
-    const formula::ind::DMIResult dmi = formula::ind::CalcDMI(ctx, 14.f, 6.f);
+bool BuildDMI(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
+    const formula::ind::DMIResult dmi = formula::ind::CalcDMI(ctx, p[0], p[1]);
     AddLine(out, dmi.pdi.v,  kYellow);
     AddLine(out, dmi.mdi.v,  kCyan);
     AddLine(out, dmi.adx.v,  kPurple);
     AddLine(out, dmi.adxr.v, kGreen);
-    out.title = L"DMI(14,6)";
+    out.title = L"DMI(" + FmtParam(p[0]) + L"," + FmtParam(p[1]) + L")";
     return true;
 }
 
-bool BuildCCI(const formula::FnCtx& ctx, Result& out) {
-    AddLine(out, formula::ind::CCI(ctx, 14.f).v, kYellow);
-    out.title = L"CCI(14)";
+bool BuildCCI(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
+    AddLine(out, formula::ind::CCI(ctx, p[0]).v, kYellow);
+    out.title = L"CCI(" + FmtParam(p[0]) + L")";
     out.show_zero_line = true;
     return true;
 }
 
-bool BuildWR(const formula::FnCtx& ctx, Result& out) {
-    AddLine(out, formula::ind::WR(ctx, 10.f).v, kCyan);
-    out.title = L"WR(10)";
+bool BuildWR(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
+    AddLine(out, formula::ind::WR(ctx, p[0]).v, kCyan);
+    out.title = L"WR(" + FmtParam(p[0]) + L")";
     out.fixed_range = true;        // WR 天然 0~100
     out.range_min = 0.f;
     out.range_max = 100.f;
     return true;
 }
 
-bool BuildBIAS(const formula::FnCtx& ctx, Result& out) {
-    AddLine(out, formula::ind::BIAS(ctx, 6.f).v,  kYellow);
-    AddLine(out, formula::ind::BIAS(ctx, 12.f).v, kCyan);
-    AddLine(out, formula::ind::BIAS(ctx, 24.f).v, kPurple);
-    out.title = L"BIAS(6,12,24)";
+bool BuildBIAS(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
+    AddLine(out, formula::ind::BIAS(ctx, p[0]).v,  kYellow);
+    AddLine(out, formula::ind::BIAS(ctx, p[1]).v,  kCyan);
+    AddLine(out, formula::ind::BIAS(ctx, p[2]).v,  kPurple);
+    out.title = L"BIAS(" + FmtParam(p[0]) + L"," + FmtParam(p[1]) + L"," + FmtParam(p[2]) + L")";
     out.show_zero_line = true;
     return true;
 }
 
-bool BuildOBV(const formula::FnCtx& ctx, Result& out) {
+bool BuildOBV(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
+    (void)p;
     AddLine(out, formula::ind::OBV(ctx).v, kYellow);
     out.title = L"OBV";
     return true;
 }
 
-bool BuildTRIX(const formula::FnCtx& ctx, Result& out) {
-    const formula::ind::TRIXResult trix = formula::ind::CalcTRIX(ctx, 12.f, 9.f);
+bool BuildTRIX(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
+    const formula::ind::TRIXResult trix = formula::ind::CalcTRIX(ctx, p[0], p[1]);
     AddLine(out, trix.trix.v, kYellow);
     AddLine(out, trix.ma.v,   kCyan);
-    out.title = L"TRIX(12,9)";
+    out.title = L"TRIX(" + FmtParam(p[0]) + L"," + FmtParam(p[1]) + L")";
     out.show_zero_line = true;
     return true;
 }
 
-bool BuildPSY(const formula::FnCtx& ctx, Result& out) {
-    const formula::ind::PSYResult psy = formula::ind::CalcPSY(ctx, 12.f, 6.f);
+bool BuildPSY(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
+    const formula::ind::PSYResult psy = formula::ind::CalcPSY(ctx, p[0], p[1]);
     AddLine(out, psy.psy.v, kYellow);
     AddLine(out, psy.ma.v,  kCyan);
-    out.title = L"PSY(12,6)";
+    out.title = L"PSY(" + FmtParam(p[0]) + L"," + FmtParam(p[1]) + L")";
     out.fixed_range = true;
     out.range_min = 0.f;
     out.range_max = 100.f;
     return true;
 }
 
-bool BuildATR(const formula::FnCtx& ctx, Result& out) {
-    AddLine(out, formula::ind::ATR(ctx, 14.f).v, kOrange);
-    out.title = L"ATR(14)";
+bool BuildATR(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
+    AddLine(out, formula::ind::ATR(ctx, p[0]).v, kOrange);
+    out.title = L"ATR(" + FmtParam(p[0]) + L")";
     out.from_zero = true;
     return true;
 }
 
-bool BuildROC(const formula::FnCtx& ctx, Result& out) {
-    const formula::ind::ROCResult roc = formula::ind::CalcROC(ctx, 12.f, 6.f);
+bool BuildROC(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
+    const formula::ind::ROCResult roc = formula::ind::CalcROC(ctx, p[0], p[1]);
     AddLine(out, roc.roc.v, kYellow);
     AddLine(out, roc.ma.v,  kCyan);
-    out.title = L"ROC(12,6)";
+    out.title = L"ROC(" + FmtParam(p[0]) + L"," + FmtParam(p[1]) + L")";
     out.show_zero_line = true;
     return true;
 }
 
-bool BuildMTM(const formula::FnCtx& ctx, Result& out) {
-    const formula::ind::MTMResult mtm = formula::ind::CalcMTM(ctx, 12.f, 6.f);
+bool BuildMTM(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
+    const formula::ind::MTMResult mtm = formula::ind::CalcMTM(ctx, p[0], p[1]);
     AddLine(out, mtm.mtm.v, kYellow);
     AddLine(out, mtm.ma.v,  kCyan);
-    out.title = L"MTM(12,6)";
+    out.title = L"MTM(" + FmtParam(p[0]) + L"," + FmtParam(p[1]) + L")";
     out.show_zero_line = true;
     return true;
 }
@@ -271,28 +316,49 @@ std::vector<int> Search(const std::wstring& text) {
     return matched;
 }
 
-bool Build(int index, const formula::FnCtx& ctx, Result& out) {
+std::vector<ParamSpec> ParamSchema(int index) {
+    std::vector<ParamSpec> storage;
+    SchemaOf(index, storage);
+    return storage;
+}
+
+std::wstring ParamTitle(int index, const std::vector<float>& params) {
+    const Entry& e = At(index);
+    std::vector<ParamSpec> schema;
+    SchemaOf(index, schema);
+    if (schema.empty()) return std::wstring(e.code);
+    std::wstring s = std::wstring(e.code) + L"(";
+    for (size_t i = 0; i < schema.size(); ++i) {
+        if (i) s += L",";
+        s += (i < params.size()) ? FmtParam(params[(size_t)i]) : FmtParam(schema[i].def);
+    }
+    s += L")";
+    return s;
+}
+
+bool Build(int index, const formula::FnCtx& ctx, const std::vector<float>& params,
+          Result& out) {
     out = Result{};
     if (ctx.n <= 0 || ctx.bars == nullptr) return false;
 
     switch (index) {
-        case 0:  return BuildMA(ctx, out);
-        case 1:  return BuildEMA(ctx, out);
-        case 2:  return BuildBOLL(ctx, out);
-        case 3:  return BuildVOL(ctx, out);
-        case 4:  return BuildMACD(ctx, out);
-        case 5:  return BuildKDJ(ctx, out);
-        case 6:  return BuildRSI(ctx, out);
-        case 7:  return BuildDMI(ctx, out);
-        case 8:  return BuildCCI(ctx, out);
-        case 9:  return BuildWR(ctx, out);
-        case 10: return BuildBIAS(ctx, out);
-        case 11: return BuildOBV(ctx, out);
-        case 12: return BuildTRIX(ctx, out);
-        case 13: return BuildPSY(ctx, out);
-        case 14: return BuildATR(ctx, out);
-        case 15: return BuildROC(ctx, out);
-        case 16: return BuildMTM(ctx, out);
+        case 0:  return BuildMA(ctx, params, out);
+        case 1:  return BuildEMA(ctx, params, out);
+        case 2:  return BuildBOLL(ctx, params, out);
+        case 3:  return BuildVOL(ctx, params, out);
+        case 4:  return BuildMACD(ctx, params, out);
+        case 5:  return BuildKDJ(ctx, params, out);
+        case 6:  return BuildRSI(ctx, params, out);
+        case 7:  return BuildDMI(ctx, params, out);
+        case 8:  return BuildCCI(ctx, params, out);
+        case 9:  return BuildWR(ctx, params, out);
+        case 10: return BuildBIAS(ctx, params, out);
+        case 11: return BuildOBV(ctx, params, out);
+        case 12: return BuildTRIX(ctx, params, out);
+        case 13: return BuildPSY(ctx, params, out);
+        case 14: return BuildATR(ctx, params, out);
+        case 15: return BuildROC(ctx, params, out);
+        case 16: return BuildMTM(ctx, params, out);
         default: return false;
     }
 }

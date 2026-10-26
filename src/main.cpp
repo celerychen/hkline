@@ -44,6 +44,87 @@ static int  g_drag_last_x = 0;
 static const float kAxisRight  = 64.f;
 static const float kAxisBottom = 20.f;
 
+// 顶部工具栏条带高度
+static const float kTopBand = 30.f;
+
+// 周期工具栏（默认日线；其余先不响应）
+static const wchar_t* kPeriodLabels[] = { L"5分钟", L"15分钟", L"30分钟", L"1小时",
+                                          L"日线", L"周线", L"月线", L"季线", L"年线" };
+static const int     kPeriodCount = (int)(sizeof(kPeriodLabels) / sizeof(kPeriodLabels[0]));
+static const int     kPeriodDay   = 4;   // 日线默认
+static int           g_period     = kPeriodDay;
+
+// 菜单命令 ID
+static const int kIdIndicatorBase = 1000;
+static const int kIdReloadData    = 2000;
+static const int kIdExportPng     = 2001;
+
+// 工具栏按钮布局（绘制与命中共用，避免状态不同步）
+struct ToolbarButton { float x0, x1; int id; const wchar_t* label; };
+static std::vector<ToolbarButton> ComputeToolbar(float w) {
+    std::vector<ToolbarButton> out;
+    const float bw = 60.f, gap = 2.f, pad = 4.f;
+    float x = pad;
+    for (int i = 0; i < kPeriodCount; ++i) {
+        ToolbarButton b; b.x0 = x; b.x1 = x + bw; b.id = i; b.label = kPeriodLabels[i];
+        out.push_back(b); x += bw + gap;
+    }
+    (void)w;
+    return out;
+}
+
+// 每个指标的"用户当前参数值"（跨激活保持；键盘精灵也用它）
+static std::vector<std::vector<float>> g_indicator_params;
+// 参数面板当前聚焦的指标（<0 表示不显示面板）
+static int g_param_panel_catalog = -1;
+
+// 键盘方向键控制的光标（数据索引）；鼠标移动也会同步它
+static int   g_cursor_index = -1;
+static float g_cursor_y    = 0.f;
+
+// 参数面板的命中区域（绘制与命中共用，避免状态不同步）
+struct ParamButton { int pi; float x0, x1, y0, y1; bool plus; };
+struct ParamPanelLayout {
+    bool  visible = false;
+    float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    float close_x0 = 0, close_y0 = 0, close_x1 = 0, close_y1 = 0;
+    std::vector<ParamButton> buttons;
+};
+
+// 计算参数面板布局（左下角，贴时间轴上方；与键盘精灵右下角错开）
+static ParamPanelLayout ComputeParamPanel() {
+    ParamPanelLayout L;
+    if (g_param_panel_catalog < 0) return L;
+    const int  catalog = g_param_panel_catalog;
+    const auto schema  = indicator_catalog::ParamSchema(catalog);
+    const float w = (float)g_clientW, h = (float)g_clientH;
+
+    const float pw      = 210.f;
+    const int   rows    = (int)schema.size();      // 无参数时仍有"无参数"提示行
+    const float title_h = 20.f;
+    const float row_h   = 20.f;
+    const float pad     = 6.f;
+    const float ph      = title_h + pad + ((rows > 0) ? (float)rows * row_h : row_h);
+
+    L.x0 = 8.f;
+    L.x1 = L.x0 + pw;
+    L.y1 = h - kAxisBottom - 6.f;                  // 底部锚定在时间轴上方
+    L.y0 = L.y1 - ph;
+    L.close_x0 = L.x1 - 18.f;  L.close_y0 = L.y0 + 2.f;
+    L.close_x1 = L.x1 - 4.f;   L.close_y1 = L.close_y0 + 16.f;
+
+    float y = L.y0 + title_h + pad;
+    for (int i = 0; i < rows; ++i) {
+        ParamButton b1{ i, L.x0 + 4.f, L.x0 + 26.f, y + 2.f, y + 18.f, false };
+        ParamButton b2{ i, L.x1 - 26.f, L.x1 - 4.f, y + 2.f, y + 18.f, true };
+        L.buttons.push_back(b1);
+        L.buttons.push_back(b2);
+        y += row_h;
+    }
+    L.visible = true;
+    return L;
+}
+
 // 右键框选缩放状态
 static bool g_sel_dragging = false;
 static int  g_sel_start_x = 0, g_sel_start_y = 0;
@@ -88,6 +169,7 @@ static int              g_palette_sel = 0;
 
 static void FormatDate(int64_t t, wchar_t* buf, size_t n);
 static void UpdateWindowTitle();
+static int  DumpFrame(const std::wstring& png_path);
 
 static std::string GetExeDir() {
     wchar_t buf[MAX_PATH]{};
@@ -124,13 +206,13 @@ static void GenerateFakeData(int count) {
 // ============================================================
 // 指标重建
 // ============================================================
-static void RebuildIndicator(ActiveIndicator& target) {
+static void RebuildIndicator(ActiveIndicator& target, const std::vector<float>& params) {
     target.result = indicator_catalog::Result{};
     target.bar_colors.clear();
     if (target.catalog < 0 || g_fn_ctx.n <= 0) return;
 
     indicator_catalog::Result result;
-    if (!indicator_catalog::Build(target.catalog, g_fn_ctx, result)) return;
+    if (!indicator_catalog::Build(target.catalog, g_fn_ctx, params, result)) return;
 
     // 柱状线的每根取色（按正负 或 按 K 线涨跌）
     target.bar_colors.resize(result.lines.size());
@@ -153,8 +235,26 @@ static void RebuildIndicator(ActiveIndicator& target) {
 }
 
 static void RebuildAllIndicators() {
-    RebuildIndicator(g_overlay);
-    for (ActiveIndicator& sub : g_sub_panes) RebuildIndicator(sub);
+    if (g_overlay.catalog >= 0)
+        RebuildIndicator(g_overlay, g_indicator_params[(size_t)g_overlay.catalog]);
+    for (ActiveIndicator& sub : g_sub_panes)
+        if (sub.catalog >= 0)
+            RebuildIndicator(sub, g_indicator_params[(size_t)sub.catalog]);
+}
+
+// 只重建某个目录索引对应的活动实例（改一个参数时调用，立即重算）
+static void RebuildCatalog(int catalog) {
+    if (catalog < 0) return;
+    if (g_overlay.catalog == catalog) {
+        RebuildIndicator(g_overlay, g_indicator_params[(size_t)catalog]);
+        return;
+    }
+    for (ActiveIndicator& sub : g_sub_panes) {
+        if (sub.catalog == catalog) {
+            RebuildIndicator(sub, g_indicator_params[(size_t)catalog]);
+            return;
+        }
+    }
 }
 
 static void UpdateIndicators() {
@@ -177,7 +277,7 @@ static void LayoutPanes(int w, int h) {
     else if (sub_count == 2) main_ratio = 0.52f;
     else if (sub_count >= 3) main_ratio = 0.42f;
 
-    g_main_pane.top    = 0.f;
+    g_main_pane.top    = kTopBand;   // 让出顶部工具栏条带
     g_main_pane.bottom = usable * main_ratio;
 
     g_sub_rects.assign((size_t)sub_count, PaneRect{});
@@ -201,41 +301,80 @@ static void PrepareView() {
     LayoutPanes(g_clientW, g_clientH);
     g_view.ShowLastBars(120);
     g_view.RecalcPriceRange();
+    // 光标默认在最新一根（与通达信一致），纵向取主图中间
+    g_cursor_index = (int)g_bars.size() - 1;
+    g_cursor_y     = g_main_pane.top + (g_main_pane.bottom - g_main_pane.top) * 0.5f;
 }
 
 // ============================================================
-// 指标激活（键盘精灵确认 / 命令行参数）
+// 指标激活（键盘精灵确认 / 命令行参数 / 菜单）
 // ============================================================
+// 确保某指标处于激活态（不自动取关），并把它设为参数面板的聚焦对象。
 static void ActivateIndicator(int catalog_index) {
     if (catalog_index < 0 || catalog_index >= indicator_catalog::Count()) return;
 
     const indicator_catalog::Entry& entry = indicator_catalog::At(catalog_index);
     if (entry.placement == indicator_catalog::Placement::MainOverlay) {
-        // 主图叠加：再敲一次同一个 → 取消
-        g_overlay.catalog = (g_overlay.catalog == catalog_index) ? -1 : catalog_index;
-        RebuildIndicator(g_overlay);
-    } else {
-        // 子图：已存在 → 关掉；否则追加（最多 3 个，超出挤掉最早的一个）
-        bool removed = false;
-        for (size_t i = 0; i < g_sub_panes.size(); ++i) {
-            if (g_sub_panes[i].catalog == catalog_index) {
-                g_sub_panes.erase(g_sub_panes.begin() + (ptrdiff_t)i);
-                removed = true;
-                break;
-            }
+        if (g_overlay.catalog != catalog_index) {
+            g_overlay.catalog = catalog_index;
+            RebuildIndicator(g_overlay, g_indicator_params[(size_t)catalog_index]);
         }
-        if (!removed) {
+    } else {
+        bool found = false;
+        for (const ActiveIndicator& sub : g_sub_panes) {
+            if (sub.catalog == catalog_index) { found = true; break; }
+        }
+        if (!found) {
             if ((int)g_sub_panes.size() >= 3) g_sub_panes.erase(g_sub_panes.begin());
             ActiveIndicator item;
             item.catalog = catalog_index;
             g_sub_panes.push_back(std::move(item));
-            RebuildIndicator(g_sub_panes.back());
+            RebuildIndicator(g_sub_panes.back(), g_indicator_params[(size_t)catalog_index]);
         }
     }
 
+    g_param_panel_catalog = catalog_index;   // 弹出（聚焦）该指标的参数面板
     LayoutPanes(g_clientW, g_clientH);
     g_view.RecalcPriceRange();
     UpdateWindowTitle();
+}
+
+// 移除某指标（参数面板右上 × 调用）
+static void DeactivateIndicator(int catalog_index) {
+    if (catalog_index < 0) return;
+    if (g_overlay.catalog == catalog_index) {
+        g_overlay.catalog = -1;
+    } else {
+        for (size_t i = 0; i < g_sub_panes.size(); ++i) {
+            if (g_sub_panes[i].catalog == catalog_index) {
+                g_sub_panes.erase(g_sub_panes.begin() + (ptrdiff_t)i);
+                break;
+            }
+        }
+    }
+    if (g_param_panel_catalog == catalog_index) g_param_panel_catalog = -1;
+    LayoutPanes(g_clientW, g_clientH);
+    g_view.RecalcPriceRange();
+    UpdateWindowTitle();
+}
+
+// 调整某个指标的第 pi 个参数（-1 减一档 / +1 加一档），立即重算
+static void AdjustParam(int catalog_index, int pi, int dir) {
+    if (catalog_index < 0) return;
+    const std::vector<indicator_catalog::ParamSpec> schema =
+        indicator_catalog::ParamSchema(catalog_index);
+    if (pi < 0 || pi >= (int)schema.size()) return;
+
+    float v = g_indicator_params[(size_t)catalog_index][(size_t)pi]
+            + (float)dir * schema[(size_t)pi].step;
+    if (v < schema[(size_t)pi].min) v = schema[(size_t)pi].min;
+    if (v > schema[(size_t)pi].max) v = schema[(size_t)pi].max;
+    v = std::round(v / schema[(size_t)pi].step) * schema[(size_t)pi].step;   // 对齐步长
+    g_indicator_params[(size_t)catalog_index][(size_t)pi] = v;
+
+    RebuildCatalog(catalog_index);
+    UpdateWindowTitle();
+    InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 
 // 命令行：--indicators VOL,KDJ,MACD（主图类指标作为叠加）
@@ -481,6 +620,24 @@ static void BuildFrame(std::vector<drawcmd::DrawCommand>& commands,
 
     commands.push_back(MakeFillRect(0, 0, w, h, kBg, drawcmd::Z_BACKGROUND));
 
+    // ---- 顶部工具栏（周期切换）----
+    commands.push_back(MakeFillRect(0, 0, w, kTopBand, Col(26, 29, 38), drawcmd::Z_BACKGROUND));
+    {
+        const auto tbtns = ComputeToolbar(w);
+        for (const auto& b : tbtns) {
+            const bool  selected = (b.id == g_period);
+            const D2D1_COLOR_F bg = selected ? kPanelSel : kPanel;
+            const D2D1_COLOR_F tx = selected ? kGold    : kText;
+            commands.push_back(MakeFillRect(b.x0, 4.f, b.x1, kTopBand - 4.f, bg, drawcmd::Z_CURSOR));
+            const float label_w = (float)wcslen(b.label) * 12.f;
+            text_pool.push_back(b.label);
+            commands.push_back(MakeText(b.x0 + (b.x1 - b.x0 - label_w) * 0.5f,
+                                       kTopBand * 0.5f - 6.f,
+                                       text_pool.back().c_str(), tx, drawcmd::Z_CURSOR));
+        }
+    }
+    commands.push_back(MakeLineSeg(0, kTopBand, w, kTopBand, kGrid, drawcmd::Z_BACKGROUND));
+
     const int first = g_view.FirstVisibleIndex();
     const int last  = g_view.LastVisibleIndex();
     if (last < first) return;
@@ -626,7 +783,12 @@ static void BuildFrame(std::vector<drawcmd::DrawCommand>& commands,
             swprintf_s(buffer, L"Date %lld   O %.2f   H %.2f   L %.2f   C %.2f   V %.0f",
                        (long long)bar.time, bar.open, bar.high, bar.low, bar.close, bar.volume);
             text_pool.emplace_back(buffer);
-            commands.push_back(MakeText(8, 58.f, text_pool.back().c_str(), kText, drawcmd::Z_CURSOR));
+            // 移到工具栏右侧空白处（与按钮同高），右对齐，避免遮挡 K 线
+            const float date_text_w = (float)wcslen(buffer) * 7.0f;
+            float date_x = w - 8.f - date_text_w;
+            if (date_x < 568.f) date_x = 568.f;   // 不压到周期按钮
+            commands.push_back(MakeText(date_x, kTopBand * 0.5f - 6.f,
+                                       text_pool.back().c_str(), kText, drawcmd::Z_CURSOR));
         }
     }
 
@@ -640,27 +802,6 @@ static void BuildFrame(std::vector<drawcmd::DrawCommand>& commands,
                                         drawcmd::Z_OVERLAY));
         commands.push_back(MakeStrokeRect(x1, y1, x2, y2, Col(120, 180, 255, 0.9f), 1.f,
                                          drawcmd::Z_OVERLAY));
-    }
-
-    // ---- 左上角信息（分行，避免折行压字）----
-    {
-        wchar_t buffer[160];
-        swprintf_s(buffer, L"bars=%zu  visible=[%d..%d]  barWidth=%.1f",
-                   g_bars.size(), first, last, bar_w);
-        text_pool.emplace_back(buffer);
-        commands.push_back(MakeText(8, 4.f, text_pool.back().c_str(), kText,
-                                    drawcmd::Z_OVERLAY));
-    }
-    {
-        text_pool.emplace_back(L"输入指标名切换(如 KDJ)   滚轮=缩放   左拖=平移   右拖=框选");
-        commands.push_back(MakeText(8, 22.f, text_pool.back().c_str(), kText,
-                                    drawcmd::Z_OVERLAY));
-    }
-    // 主图叠加指标的标题
-    if (g_overlay.catalog >= 0 && !g_overlay.result.title.empty()) {
-        text_pool.push_back(L"主图: " + g_overlay.result.title);
-        commands.push_back(MakeText(8, 40.f, text_pool.back().c_str(), kGold,
-                                    drawcmd::Z_OVERLAY));
     }
 
     // ---- 键盘命令面板（键盘精灵）：锚定右下角，贴时间轴上方（与通达信一致）----
@@ -706,6 +847,72 @@ static void BuildFrame(std::vector<drawcmd::DrawCommand>& commands,
             text_pool.emplace_back(L"（无匹配指标）");
             commands.push_back(MakeText(panel_x + 8.f, panel_y + row_h + 2.f,
                                         text_pool.back().c_str(), kText, drawcmd::Z_CURSOR));
+        }
+    }
+
+    // ---- 参数面板（指标参数实时调节）----
+    {
+        const ParamPanelLayout L = ComputeParamPanel();
+        if (L.visible) {
+            const int catalog = g_param_panel_catalog;
+            commands.push_back(MakeFillRect(L.x0, L.y0, L.x1, L.y1, kPanel, drawcmd::Z_CURSOR));
+            commands.push_back(MakeStrokeRect(L.x0, L.y0, L.x1, L.y1, kCross, 1.f,
+                                              drawcmd::Z_CURSOR));
+
+            // 标题（含当前参数）
+            const std::wstring title =
+                L"参数: " + indicator_catalog::ParamTitle(catalog, g_indicator_params[(size_t)catalog]);
+            text_pool.push_back(title);
+            commands.push_back(MakeText(L.x0 + 4.f, L.y0 + 2.f, text_pool.back().c_str(),
+                                        kGold, drawcmd::Z_CURSOR));
+
+            // 关闭 / 移除按钮
+            commands.push_back(MakeFillRect(L.close_x0, L.close_y0, L.close_x1, L.close_y1,
+                                            kPanelSel, drawcmd::Z_CURSOR));
+            text_pool.emplace_back(L"×");
+            commands.push_back(MakeText(L.close_x0 + 4.f, L.close_y0 + 1.f,
+                                        text_pool.back().c_str(), kText, drawcmd::Z_CURSOR));
+
+            const auto schema = indicator_catalog::ParamSchema(catalog);
+            if (schema.empty()) {
+                text_pool.emplace_back(L"（该指标无参数）");
+                commands.push_back(MakeText(L.x0 + 28.f, L.y0 + 20.f + 6.f,
+                                            text_pool.back().c_str(), kText, drawcmd::Z_CURSOR));
+            } else {
+                float y = L.y0 + 20.f + 6.f;
+                for (int i = 0; i < (int)schema.size(); ++i) {
+                    const float val = g_indicator_params[(size_t)catalog][(size_t)i];
+
+                    // 减 / 加 按钮框
+                    commands.push_back(MakeFillRect(L.x0 + 4.f, y + 2.f, L.x0 + 26.f, y + 18.f,
+                                                    kPanelSel, drawcmd::Z_CURSOR));
+                    commands.push_back(MakeFillRect(L.x1 - 26.f, y + 2.f, L.x1 - 4.f, y + 18.f,
+                                                    kPanelSel, drawcmd::Z_CURSOR));
+                    text_pool.emplace_back(L"-");
+                    commands.push_back(MakeText(L.x0 + 12.f, y + 3.f, text_pool.back().c_str(),
+                                                kText, drawcmd::Z_CURSOR));
+                    text_pool.emplace_back(L"+");
+                    commands.push_back(MakeText(L.x1 - 18.f, y + 3.f, text_pool.back().c_str(),
+                                                kText, drawcmd::Z_CURSOR));
+
+                    // 参数名 + 值
+                    std::wstring valstr = std::wstring(schema[(size_t)i].name) + L": ";
+                    {
+                        float v = val;
+                        if (std::fabs(v - std::round(v)) < 1e-4f) {
+                            wchar_t vb[32]; swprintf_s(vb, L"%d", (int)std::round(v));
+                            valstr += vb;
+                        } else {
+                            wchar_t vb[32]; swprintf_s(vb, L"%.2f", v);
+                            valstr += vb;
+                        }
+                    }
+                    text_pool.push_back(valstr);
+                    commands.push_back(MakeText(L.x0 + 30.f, y + 3.f, text_pool.back().c_str(),
+                                                kText, drawcmd::Z_CURSOR));
+                    y += 20.f;
+                }
+            }
         }
     }
 }
@@ -775,6 +982,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
     case WM_KEYDOWN: {
         if (g_palette_active) {
+            // 键盘精灵激活时：方向键只在候选列表里上下选，Esc 关闭
             if (wp == VK_DOWN) {
                 if (g_palette_sel + 1 < (int)g_palette_matches.size()) ++g_palette_sel;
                 InvalidateRect(hwnd, nullptr, FALSE);
@@ -790,6 +998,51 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
+            break;  // 其它键交给默认处理
+        }
+
+        // 视图态：方向键缩放 / 移动光标，与通达信一致
+        //   ↑ 放大（可见根数减少、柱变宽）  ↓ 缩小（绕屏幕中心为锚点）
+        //   ←/→ 移动十字光标：光标在视图内移动时视图不动；
+        //        仅当光标顶到视图左/右边缘、再继续同向移动时，视图才滚动一根
+        //        （左边缘→最右根移出看更早；右边缘→最左根移出看更新）
+        const float center_x = g_view.PlotLeft() + g_view.PlotWidth() * 0.5f;
+        const int   n        = (int)g_bars.size();
+        switch (wp) {
+            case VK_UP:
+                g_view.ZoomAtPixel(center_x, 1.15f);
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            case VK_DOWN:
+                g_view.ZoomAtPixel(center_x, 1.f / 1.15f);
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            case VK_LEFT: {
+                if (n <= 0) break;
+                int idx = (g_cursor_index >= 0) ? g_cursor_index : g_view.LastVisibleIndex();
+                int new_idx = idx - 1;
+                if (new_idx < g_view.FirstVisibleIndex())
+                    g_view.PanByPixels(g_view.BarWidth());   // 视图左移一根，最右根移出
+                new_idx = std::max(0, std::min(new_idx, n - 1));
+                g_cursor_index = new_idx;
+                g_view.SetCrosshair(g_view.IndexToX((float)new_idx), g_cursor_y);
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            case VK_RIGHT: {
+                if (n <= 0) break;
+                int idx = (g_cursor_index >= 0) ? g_cursor_index : g_view.FirstVisibleIndex();
+                int new_idx = idx + 1;
+                if (new_idx > g_view.LastVisibleIndex())
+                    g_view.PanByPixels(-g_view.BarWidth());  // 视图右移一根，最左根移出
+                new_idx = std::max(0, std::min(new_idx, n - 1));
+                g_cursor_index = new_idx;
+                g_view.SetCrosshair(g_view.IndexToX((float)new_idx), g_cursor_y);
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            default:
+                break;  // 字母等其它键交给 DefWindowProc（键盘精灵经 WM_CHAR 处理）
         }
         break;
     }
@@ -804,11 +1057,50 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
 
-    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDOWN: {
+        const int x = GET_X_LPARAM(lp);
+        const int y = GET_Y_LPARAM(lp);
+        if (y < (int)kTopBand) {                       // 命中顶部工具栏
+            const auto tbtns = ComputeToolbar((float)g_clientW);
+            for (const auto& b : tbtns) {
+                if (x >= (int)b.x0 && x <= (int)b.x1) {
+                    g_period = b.id;                   // 仅切换选中高亮，其余暂不响应
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    break;
+                }
+            }
+            return 0;
+        }
+
+        // 命中参数面板（关闭 / +/-）：优先于图表拖拽
+        if (g_param_panel_catalog >= 0) {
+            const ParamPanelLayout L = ComputeParamPanel();
+            if (L.visible) {
+                if (x >= (int)L.close_x0 && x <= (int)L.close_x1 &&
+                    y >= (int)L.close_y0 && y <= (int)L.close_y1) {
+                    DeactivateIndicator(g_param_panel_catalog);
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+                for (const auto& b : L.buttons) {
+                    if (x >= (int)b.x0 && x <= (int)b.x1 &&
+                        y >= (int)b.y0 && y <= (int)b.y1) {
+                        AdjustParam(g_param_panel_catalog, b.pi, b.plus ? 1 : -1);
+                        return 0;
+                    }
+                }
+                if (x >= (int)L.x0 && x <= (int)L.x1 &&
+                    y >= (int)L.y0 && y <= (int)L.y1) {
+                    return 0;                          // 点面板空白处：不触发图表拖拽
+                }
+            }
+        }
+
         g_dragging = true;
-        g_drag_last_x = GET_X_LPARAM(lp);
+        g_drag_last_x = x;
         SetCapture(hwnd);
         return 0;
+    }
 
     case WM_LBUTTONUP:
         g_dragging = false;
@@ -848,8 +1140,15 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             const int dx = x - g_drag_last_x;
             g_drag_last_x = x;
             g_view.PanByPixels((float)dx);
-        } else {
+        } else if (y >= (int)kTopBand) {
             g_view.SetCrosshair((float)x, (float)y);
+            // 同步键盘光标位置（数据索引 + 纵向像素）
+            const int n = (int)g_bars.size();
+            if (n > 0) {
+                g_cursor_index = std::max(0, std::min(n - 1,
+                    (int)std::lround(g_view.XToIndex((float)x))));
+                g_cursor_y = (float)y;
+            }
         }
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
@@ -862,6 +1161,29 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         DrawChart();
         g_renderer->End();
         EndPaint(hwnd, &ps);
+        return 0;
+    }
+
+    case WM_COMMAND: {
+        const int id = (int)LOWORD(wp);
+        if (id >= kIdIndicatorBase && id < kIdIndicatorBase + indicator_catalog::Count()) {
+            // 指标菜单：把选中的指标画到主图叠加或子图
+            ActivateIndicator(id - kIdIndicatorBase);
+            InvalidateRect(hwnd, nullptr, FALSE);
+        } else if (id == kIdReloadData) {
+            std::string csvPath = GetExeDir() + "\\data\\sh000001_daily.csv";
+            g_bars.clear();
+            if (LoadBaostockCsv(csvPath, g_bars)) {
+                UpdateIndicators();
+                PrepareView();
+                InvalidateRect(hwnd, nullptr, FALSE);
+            } else {
+                MessageBoxA(hwnd, "重新加载数据失败", "Data", MB_ICONWARNING);
+            }
+        } else if (id == kIdExportPng) {
+            std::wstring png = std::wstring(GetExeDir().begin(), GetExeDir().end()) + L"\\export.png";
+            DumpFrame(png);
+        }
         return 0;
     }
 
@@ -985,9 +1307,21 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
         g_sub_panes.push_back(std::move(vol));
     }
 
+    // 初始化各指标默认参数（跨激活保持；键盘精灵也用它）
+    const int nParam = indicator_catalog::Count();
+    g_indicator_params.assign((size_t)nParam, {});
+    for (int i = 0; i < nParam; ++i) {
+        const auto schema = indicator_catalog::ParamSchema(i);
+        for (const auto& s : schema) g_indicator_params[(size_t)i].push_back(s.def);
+    }
+
     UpdateIndicators();
     if (has_indicators) ApplyIndicatorList(indicator_list);
     PrepareView();
+
+    // 参数面板默认聚焦当前主图指标（MA）
+    g_param_panel_catalog = (g_overlay.catalog >= 0) ? g_overlay.catalog
+                           : (g_sub_panes.empty() ? -1 : g_sub_panes[0].catalog);
 
     if (has_keys) {                       // 自动化验证：按真实键盘路径回放按键
         for (wchar_t ch : keys) HandleCommandChar(ch);
@@ -1023,6 +1357,28 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
 
     g_hwnd = hwnd;
     UpdateWindowTitle();
+
+    // 菜单栏：数据 / 指标 / AI模型
+    HMENU hMenu = CreateMenu();
+    HMENU hData = CreatePopupMenu();
+    AppendMenuW(hData, MF_STRING, kIdReloadData, L"重新加载数据");
+    AppendMenuW(hData, MF_STRING, kIdExportPng, L"导出PNG");
+    AppendMenuW(hMenu, MF_POPUP, (UINT_PTR)hData, L"数据");
+
+    HMENU hInd = CreatePopupMenu();
+    const int nInd = indicator_catalog::Count();
+    for (int i = 0; i < nInd; ++i) {
+        const indicator_catalog::Entry& e = indicator_catalog::At(i);
+        std::wstring label = std::wstring(e.code) + L"  " + e.name;
+        AppendMenuW(hInd, MF_STRING, kIdIndicatorBase + i, label.c_str());
+    }
+    AppendMenuW(hMenu, MF_POPUP, (UINT_PTR)hInd, L"指标");
+
+    HMENU hAi = CreatePopupMenu();
+    AppendMenuW(hAi, MF_STRING | MF_DISABLED | MF_GRAYED, 0, L"（敬请期待）");
+    AppendMenuW(hMenu, MF_POPUP, (UINT_PTR)hAi, L"AI模型");
+
+    SetMenu(hwnd, hMenu);
 
     ShowWindow(hwnd, nCmdShow);
     UpdateWindow(hwnd);
