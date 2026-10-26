@@ -194,4 +194,80 @@ void REVERSE(const FnCtx&, const Arg*, int, float*, int);   // 反向（取负�
 void SGN(const FnCtx&, const Arg*, int, float*, int);       // 同 SIGN
 } // namespace math
 
+// ============================================================
+// P2 指标（全部用 P1 的基础函数组合实现）
+// 提供两种接口：
+//   1) CalcXXX(...)  —— C++ 直接调用，返回结构体（多线一次拿全）
+//   2) fn::XXX_YYY   —— 单子线 FnImpl，注册后可按名字调用
+// ============================================================
+namespace ind {
+
+struct MACDResult { Series dif, dea, bar; };
+struct KDJResult  { Series k, d, j; };
+struct BOLLResult { Series up, mid, dn; };
+struct DMIResult  { Series pdi, mdi, adx, adxr; };
+struct MTMResult  { Series mtm, ma; };
+struct ROCResult  { Series roc, ma; };
+struct PSYResult  { Series psy, ma; };
+struct TRIXResult { Series trix, ma; };
+struct BRARResult { Series br, ar; };
+
+MACDResult CalcMACD(const FnCtx&, float fast = 12.f, float slow = 26.f, float signal = 9.f);
+KDJResult  CalcKDJ(const FnCtx&, float n = 9.f, float m1 = 3.f, float m2 = 3.f);
+BOLLResult CalcBOLL(const FnCtx&, float n = 20.f, float p = 2.f);
+DMIResult  CalcDMI(const FnCtx&, float n = 14.f, float m = 6.f);
+MTMResult  CalcMTM(const FnCtx&, float n = 12.f, float m = 6.f);
+ROCResult  CalcROC(const FnCtx&, float n = 12.f, float m = 6.f);
+PSYResult  CalcPSY(const FnCtx&, float n = 12.f, float m = 6.f);
+TRIXResult CalcTRIX(const FnCtx&, float n = 12.f, float m = 9.f);
+BRARResult CalcBRAR(const FnCtx&, float n = 26.f);
+
+Series RSI(const FnCtx&, float n = 14.f);
+Series BIAS(const FnCtx&, float n = 6.f);
+Series OBV(const FnCtx&);
+Series CCI(const FnCtx&, float n = 14.f);
+Series ATR(const FnCtx&, float n = 14.f);
+Series WR(const FnCtx&, float n = 10.f);
+Series CR(const FnCtx&, float n = 26.f);
+Series WVAD(const FnCtx&, float n = 24.f);
+Series EMV(const FnCtx&, float n = 14.f);
+
+// 子线 FnImpl（注册用）
+namespace fn {
+void MACD_DIF(const FnCtx&, const Arg*, int, float*, int);
+void MACD_DEA(const FnCtx&, const Arg*, int, float*, int);
+void MACD_BAR(const FnCtx&, const Arg*, int, float*, int);
+void KDJ_K(const FnCtx&, const Arg*, int, float*, int);
+void KDJ_D(const FnCtx&, const Arg*, int, float*, int);
+void KDJ_J(const FnCtx&, const Arg*, int, float*, int);
+void BOLL_UP(const FnCtx&, const Arg*, int, float*, int);
+void BOLL_MID(const FnCtx&, const Arg*, int, float*, int);
+void BOLL_DN(const FnCtx&, const Arg*, int, float*, int);
+void DMI_PDI(const FnCtx&, const Arg*, int, float*, int);
+void DMI_MDI(const FnCtx&, const Arg*, int, float*, int);
+void DMI_ADX(const FnCtx&, const Arg*, int, float*, int);
+void DMI_ADXR(const FnCtx&, const Arg*, int, float*, int);
+void RSI(const FnCtx&, const Arg*, int, float*, int);
+void BIAS(const FnCtx&, const Arg*, int, float*, int);
+void OBV(const FnCtx&, const Arg*, int, float*, int);
+void CCI(const FnCtx&, const Arg*, int, float*, int);
+void ATR(const FnCtx&, const Arg*, int, float*, int);
+void WR(const FnCtx&, const Arg*, int, float*, int);
+void TRIX_TRIX(const FnCtx&, const Arg*, int, float*, int);
+void TRIX_MA(const FnCtx&, const Arg*, int, float*, int);
+void ROC(const FnCtx&, const Arg*, int, float*, int);
+void ROC_MA(const FnCtx&, const Arg*, int, float*, int);
+void MTM(const FnCtx&, const Arg*, int, float*, int);
+void MTM_MA(const FnCtx&, const Arg*, int, float*, int);
+void PSY(const FnCtx&, const Arg*, int, float*, int);
+void PSY_MA(const FnCtx&, const Arg*, int, float*, int);
+void CR(const FnCtx&, const Arg*, int, float*, int);
+void BR(const FnCtx&, const Arg*, int, float*, int);
+void AR(const FnCtx&, const Arg*, int, float*, int);
+void WVAD(const FnCtx&, const Arg*, int, float*, int);
+void EMV(const FnCtx&, const Arg*, int, float*, int);
+} // namespace fn
+
+} // namespace ind
+
 } // namespace formula

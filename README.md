@@ -96,3 +96,41 @@ kline.exe        :: 运行
 
 `Indicator.cpp` 已实现 MA / EMA / MACD / KDJ / RSI / BOLL，加新 pane 只需照 `DrawMacdPane` 复制并替换数据源。
 
+## 公式函数库 `src/formula/`（P0+P1+P2 已完成）
+
+模仿通达信 DSL 的**自研公式函数库**，共 **118 个函数**可注册、可按名字查表调用。
+详见 `07_公式函数库实现规划.md`。
+
+| 层 | 内容 | 数量 |
+|---|---|---|
+| **P0 框架** | `Series` / `Arg`（常量或序列）/ `FnCtx` / `FnImpl` 统一签名 / 注册表 `Lookup` | — |
+| **P1 基础** | 均线 8、引用时序 22、极值统计 17、逻辑条件 20、数学 19 | **86** |
+| **P2 指标** | MACD/KDJ/BOLL/DMI/ATR/RSI/BIAS/OBV/CCI/WR/CR/BRAR/WVAD/EMV/ROC/MTM/PSY/TRIX 的 32 个子线 | **32** |
+
+```cpp
+FnCtx ctx{ &bars, (int)bars.size() };
+const ind::MACDResult macd = ind::CalcMACD(ctx, 12.f, 26.f, 9.f);
+const FnEntry* entry = Lookup("MACD_DIF");                 // 按名字取函数
+entry->impl(ctx, nullptr, 0, out, ctx.n);                  // 统一签名调用
+```
+
+### 性能（上证 8748 根，`formula_bench.exe`）
+
+热点 6 个指标用**单遍融合**实现，比"纯 P1 组合"快 **2.3~10 倍**，且与原 `indicator::*` 持平或更快：
+
+| 指标 | 单遍融合 | 原实现 | P1 组合 |
+|---|---|---|---|
+| MACD | 0.031~0.045 ms | 0.031~0.042 ms | 0.099~0.123 ms |
+| KDJ | 0.052~0.062 ms | 0.066~0.072 ms | 0.360~0.367 ms |
+| BOLL | 0.035~0.056 ms | 0.123~0.128 ms | 0.355~0.371 ms |
+| RSI | 0.039~0.044 ms | 0.038~0.043 ms | 0.114~0.124 ms |
+
+12 个指标全跑一遍 **0.91~1.0 ms**（仅数据加载时一次）。
+
+### 编译与自测
+
+```
+build_formula_test.bat     # 公式库自测，67 项断言全通过
+build_formula_bench.bat    # 性能对比程序
+```
+

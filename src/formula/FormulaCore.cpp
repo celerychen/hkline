@@ -96,6 +96,39 @@ static const FnEntry kRegistry[] = {
     {"ROUND",    math::ROUND,    1, 1},
     {"REVERSE",  math::REVERSE,  1, 1},
     {"SGN",      math::SGN,      1, 1},
+    // ---------------- ⑥ P2 指标（32 个子线；参数可选，缺省用 TD 默认值） ----------------
+    {"MACD_DIF",  ind::fn::MACD_DIF,  0, 3},   // MACD_DIF(FAST,SLOW,SIGNAL)
+    {"MACD_DEA",  ind::fn::MACD_DEA,  0, 3},
+    {"MACD_BAR",  ind::fn::MACD_BAR,  0, 3},
+    {"KDJ_K",     ind::fn::KDJ_K,     0, 3},   // KDJ_K(N,M1,M2)
+    {"KDJ_D",     ind::fn::KDJ_D,     0, 3},
+    {"KDJ_J",     ind::fn::KDJ_J,     0, 3},
+    {"BOLL_UP",   ind::fn::BOLL_UP,   0, 2},   // BOLL_UP(N,P)
+    {"BOLL_MID",  ind::fn::BOLL_MID,  0, 2},
+    {"BOLL_DN",   ind::fn::BOLL_DN,   0, 2},
+    {"DMI_PDI",   ind::fn::DMI_PDI,   0, 2},   // DMI_PDI(N,M)
+    {"DMI_MDI",   ind::fn::DMI_MDI,   0, 2},
+    {"DMI_ADX",   ind::fn::DMI_ADX,   0, 2},
+    {"DMI_ADXR",  ind::fn::DMI_ADXR,  0, 2},
+    {"RSI",       ind::fn::RSI,       0, 1},   // RSI(N)
+    {"BIAS",      ind::fn::BIAS,      0, 1},
+    {"OBV",       ind::fn::OBV,       0, 0},
+    {"CCI",       ind::fn::CCI,       0, 1},
+    {"ATR",       ind::fn::ATR,       0, 1},
+    {"WR",        ind::fn::WR,        0, 1},
+    {"CR",        ind::fn::CR,        0, 1},
+    {"WVAD",      ind::fn::WVAD,      0, 1},
+    {"EMV",       ind::fn::EMV,       0, 1},
+    {"TRIX",      ind::fn::TRIX_TRIX, 0, 2},   // TRIX(N,M)
+    {"TRIX_MA",   ind::fn::TRIX_MA,   0, 2},
+    {"ROC",       ind::fn::ROC,       0, 2},   // ROC(N,M)
+    {"ROC_MA",    ind::fn::ROC_MA,    0, 2},
+    {"MTM",       ind::fn::MTM,       0, 2},   // MTM(N,M)
+    {"MTM_MA",    ind::fn::MTM_MA,    0, 2},
+    {"PSY",       ind::fn::PSY,       0, 2},   // PSY(N,M)
+    {"PSY_MA",    ind::fn::PSY_MA,    0, 2},
+    {"BR",        ind::fn::BR,        0, 1},   // BR(N)
+    {"AR",        ind::fn::AR,        0, 1},   // AR(N)
 };
 
 static const int kRegistryCount = (int)(sizeof(kRegistry) / sizeof(kRegistry[0]));

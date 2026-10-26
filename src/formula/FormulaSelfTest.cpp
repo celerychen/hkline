@@ -19,6 +19,29 @@ static void Check(const char* name, float got, float expect, float tol = 1e-4f) 
     else                   std::printf("  [ ok ] %-30s %.4f\n", name, got);
 }
 
+// 逐点比较：NaN 位置必须一致，数值差 <= tol
+static void CheckSeries(const char* name, const std::vector<float>& fast,
+                        const std::vector<float>& ref, float tol = 1e-3f) {
+    ++g_total;
+    const int n = (int)(fast.size() < ref.size() ? fast.size() : ref.size());
+    int bad_at = -1;
+    float max_diff = 0.f;
+    for (int i = 0; i < n; ++i) {
+        const bool fast_valid = !std::isnan(fast[(size_t)i]);
+        const bool ref_valid  = !std::isnan(ref[(size_t)i]);
+        if (fast_valid != ref_valid) { bad_at = i; break; }
+        if (!fast_valid) continue;
+        const float diff = std::fabs(fast[(size_t)i] - ref[(size_t)i]);
+        if (diff > max_diff) max_diff = diff;
+    }
+    if (bad_at >= 0 || max_diff > tol) {
+        ++g_fail;
+        std::printf("  [FAIL] %-30s 首个不一致位置=%d max_diff=%.6f\n", name, bad_at, max_diff);
+    } else {
+        std::printf("  [ ok ] %-30s max_diff=%.6f\n", name, max_diff);
+    }
+}
+
 int main() {
     // 构造 20 根：close = 1..20，high = close+1，low = close-1
     KLineSeries bars;
@@ -128,10 +151,136 @@ int main() {
     math::ROUND(ctx, nx, 1, out.data(), ctx.n);
     Check("ROUND(-3.7)=-4", out[0], -4.f);
 
+    std::printf("== P2 指标（单遍融合 vs 原实现交叉验证）==\n");
+    {
+        // 长序列：给预热期较长的指标（EMV/WVAD/CR 需要 2×N 根）用
+        // 带波动，避免单调行情让 BR/CR 的分母恒为 0（那是数据退化，不是实现问题）
+        KLineSeries bars_long;
+        for (int i = 0; i < 60; ++i) {
+            const float wave = 30.f + 8.f * std::sin((float)i * 0.4f);
+            Bar bar;
+            bar.time   = 20240101LL + i;
+            bar.open   = wave - 0.5f;
+            bar.close  = wave;
+            bar.high   = wave + 1.f;
+            bar.low    = wave - 1.f;
+            bar.volume = 100.f + (float)(i % 7) * 10.f;
+            bars_long.push_back(bar);
+        }
+        const FnCtx ctx_long{ &bars_long, (int)bars_long.size() };
+
+        // MACD
+        const indicator::MACDResult ref_macd = indicator::CalcMACD(bars, 12, 26, 9);
+        const ind::MACDResult      fast_macd = ind::CalcMACD(ctx, 12.f, 26.f, 9.f);
+        CheckSeries("MACD.DIF", fast_macd.dif.v, ref_macd.dif);
+        CheckSeries("MACD.DEA", fast_macd.dea.v, ref_macd.dea);
+        CheckSeries("MACD.BAR", fast_macd.bar.v, ref_macd.macd);
+
+        // KDJ
+        const indicator::KDJResult ref_kdj = indicator::CalcKDJ(bars, 9, 3, 3);
+        const ind::KDJResult      fast_kdj = ind::CalcKDJ(ctx, 9.f, 3.f, 3.f);
+        CheckSeries("KDJ.K", fast_kdj.k.v, ref_kdj.k);
+        CheckSeries("KDJ.D", fast_kdj.d.v, ref_kdj.d);
+        CheckSeries("KDJ.J", fast_kdj.j.v, ref_kdj.j);
+
+        // BOLL
+        const indicator::BOLLResult ref_boll = indicator::CalcBOLL(bars, 20, 2.f);
+        const ind::BOLLResult      fast_boll = ind::CalcBOLL(ctx, 20.f, 2.f);
+        CheckSeries("BOLL.UP",  fast_boll.up.v,  ref_boll.upper);
+        CheckSeries("BOLL.MID", fast_boll.mid.v, ref_boll.mid);
+        CheckSeries("BOLL.DN",  fast_boll.dn.v,  ref_boll.lower);
+
+        // RSI
+        const std::vector<float> ref_rsi = indicator::RSI(bars, 14);
+        const Series             fast_rsi = ind::RSI(ctx, 14.f);
+        CheckSeries("RSI", fast_rsi.v, ref_rsi);
+
+        // DMI / ATR / WR / 其他：结构性断言
+        const ind::DMIResult dmi = ind::CalcDMI(ctx, 14.f, 6.f);
+        Check("DMI.PDI[13] 在0~100", (dmi.pdi[13] >= 0.f && dmi.pdi[13] <= 100.f) ? 1.f : 0.f, 1.f);
+        Check("DMI.MDI[13] 在0~100", (dmi.mdi[13] >= 0.f && dmi.mdi[13] <= 100.f) ? 1.f : 0.f, 1.f);
+        Check("DMI.PDI[12] 预热NaN", dmi.pdi[12], NaNf());
+        Check("DMI.ADX[19] 有效", IsValid(dmi.adx[19]) ? 1.f : 0.f, 1.f);
+
+        const Series atr = ind::ATR(ctx, 14.f);
+        Check("ATR[12] 预热NaN", atr[12], NaNf());
+        Check("ATR[13]=2", atr[13], 2.f);          // high-low = 2，无缺口
+        Check("ATR[19]=2", atr[19], 2.f);
+
+        const Series wr = ind::WR(ctx, 10.f);
+        Check("WR[19] 在0~100", (wr[19] >= 0.f && wr[19] <= 100.f) ? 1.f : 0.f, 1.f);
+
+        const Series bias = ind::BIAS(ctx, 6.f);
+        Check("BIAS[19]>0", (bias[19] > 0.f) ? 1.f : 0.f, 1.f);
+
+        const Series obv = ind::OBV(ctx);
+        Check("OBV[19]=1900", obv[19], 1900.f);    // 19 根全涨 × 成交量 100
+
+        const ind::MTMResult mtm = ind::CalcMTM(ctx, 12.f, 6.f);
+        Check("MTM[12]=12", mtm.mtm[12], 12.f);
+        Check("MTM[11] 预热NaN", mtm.mtm[11], NaNf());
+        Check("MTM.MA[17] 有效", IsValid(mtm.ma[17]) ? 1.f : 0.f, 1.f);
+
+        const ind::ROCResult roc = ind::CalcROC(ctx, 12.f, 6.f);
+        Check("ROC[12]=1200", roc.roc[12], 1200.f);   // (13-1)/1*100
+
+        const ind::PSYResult psy = ind::CalcPSY(ctx, 12.f, 6.f);
+        Check("PSY[12]=100", psy.psy[12], 100.f);
+
+        const ind::TRIXResult trix = ind::CalcTRIX(ctx, 12.f, 9.f);
+        Check("TRIX[19] 有效", IsValid(trix.trix[19]) ? 1.f : 0.f, 1.f);
+
+        // BRAR：用带波动的长序列（单调行情下 BR 分母恒为 0）
+        const ind::BRARResult brar = ind::CalcBRAR(ctx_long, 26.f);
+        Check("AR[59] 有效", IsValid(brar.ar[59]) ? 1.f : 0.f, 1.f);
+        Check("BR[59] 有效", IsValid(brar.br[59]) ? 1.f : 0.f, 1.f);
+        Check("BR[24] 预热NaN", brar.br[24], NaNf());
+
+        // 长序列指标
+        const Series wvad = ind::WVAD(ctx_long, 24.f);
+        Check("WVAD[59] 有效", IsValid(wvad[59]) ? 1.f : 0.f, 1.f);
+        Check("WVAD[22] 预热NaN", wvad[22], NaNf());
+
+        const Series emv = ind::EMV(ctx_long, 14.f);
+        Check("EMV[59] 有效", IsValid(emv[59]) ? 1.f : 0.f, 1.f);
+
+        const Series cr_long = ind::CR(ctx_long, 26.f);
+        Check("CR[59] 有效", IsValid(cr_long[59]) ? 1.f : 0.f, 1.f);
+        Check("CR[24] 预热NaN", cr_long[24], NaNf());
+
+        const ind::DMIResult dmi_long = ind::CalcDMI(ctx_long, 14.f, 6.f);
+        Check("DMI.ADXR[59] 有效", IsValid(dmi_long.adxr[59]) ? 1.f : 0.f, 1.f);
+
+        const Series cci = ind::CCI(ctx, 14.f);
+        Check("CCI[19] 有效", IsValid(cci[19]) ? 1.f : 0.f, 1.f);
+    }
+
     std::printf("== 注册表 ==\n");
-    Check("RegistrySize=86", (float)RegistrySize(), 86.f);
+    Check("RegistrySize=118", (float)RegistrySize(), 118.f);
     Check("Lookup(MA)!=null", Lookup("MA") ? 1.f : 0.f, 1.f);
     Check("Lookup(NOTEXIST)=null", Lookup("NOTEXIST") ? 1.f : 0.f, 0.f);
+
+    std::printf("== 指标走注册表路径 ==\n");
+    {
+        const FnEntry* macd_entry = Lookup("MACD_BAR");
+        Check("Lookup(MACD_BAR)!=null", macd_entry ? 1.f : 0.f, 1.f);
+        if (macd_entry) {
+            std::vector<float> via_reg((size_t)ctx.n, NaNf());
+            macd_entry->impl(ctx, nullptr, 0, via_reg.data(), ctx.n);
+            const ind::MACDResult direct = ind::CalcMACD(ctx, 12.f, 26.f, 9.f);
+            CheckSeries("MACD_BAR 注册==直调", via_reg, direct.bar.v);
+        }
+
+        const FnEntry* boll_entry = Lookup("BOLL_UP");
+        Check("Lookup(BOLL_UP)!=null", boll_entry ? 1.f : 0.f, 1.f);
+        if (boll_entry) {
+            std::vector<float> via_reg((size_t)ctx.n, NaNf());
+            boll_entry->impl(ctx, nullptr, 0, via_reg.data(), ctx.n);
+            const ind::BOLLResult boll_direct = ind::CalcBOLL(ctx, 20.f, 2.f);
+            Check("BOLL_UP[19]>BOLL_MID[19]",
+                  (via_reg[19] > boll_direct.mid[19]) ? 1.f : 0.f, 1.f);
+        }
+    }
 
     std::printf("\n==== %d / %d passed, %d failed ====\n",
                 g_total - g_fail, g_total, g_fail);

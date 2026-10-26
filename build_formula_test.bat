@@ -17,7 +17,8 @@ mkdir obj_formula 2>nul
 cl /nologo /std:c++17 /EHsc /O2 /W3 /utf-8 /DNOMINMAX /I src ^
    /Fo:obj_formula\ ^
    src\formula\FormulaCore.cpp src\formula\FnMaMath.cpp src\formula\FnStat.cpp ^
-   src\formula\FnRef.cpp src\formula\FnLogic.cpp src\formula\FormulaSelfTest.cpp ^
+   src\formula\FnRef.cpp src\formula\FnLogic.cpp src\formula\FnIndicator.cpp ^
+   src\Indicator.cpp src\formula\FormulaSelfTest.cpp ^
    /Fe:formula_test.exe
 
 set RC=%errorlevel%
