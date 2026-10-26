@@ -1,5 +1,6 @@
 # build outputs
 obj/
+obj_formula/
 *.exe
 *.obj
 *.pdb
