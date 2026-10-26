@@ -233,8 +233,8 @@ LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         const int id = (int)LOWORD(wp);
         if (id >= AppState::kIdIndicatorBase &&
             id < AppState::kIdIndicatorBase + indicator_catalog::Count()) {
-            // 指标菜单：把选中的指标画到主图叠加或子图
-            indicator_manager::ActivateIndicator(state, id - AppState::kIdIndicatorBase);
+            // 指标菜单：已显示的再点一次即取消显示（勾选状态自动同步）
+            indicator_manager::ToggleIndicator(state, id - AppState::kIdIndicatorBase);
             InvalidateRect(hwnd, nullptr, FALSE);
         } else if (id == AppState::kIdReloadData) {
             std::string csvPath = AppState::GetExeDir() + "\\data\\sh000001_daily.csv";

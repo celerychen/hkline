@@ -20,7 +20,7 @@ mkdir obj 2>nul
 cl /nologo /std:c++17 /EHsc /O2 /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /I src ^
    /Fo:obj\ ^
    src\main.cpp src\AppState.cpp src\ChartView.cpp src\Renderer.cpp src\LocalDataLoader.cpp src\DrawCommand.cpp src\IndicatorCatalog.cpp ^
-   src\IndicatorManager.cpp src\KeyboardWizard.cpp src\Painter.cpp src\InputController.cpp ^
+   src\IndicatorManager.cpp src\KeyboardWizard.cpp src\Painter.cpp src\InputController.cpp src\AppMenu.cpp ^
    src\formula\FormulaCore.cpp src\formula\FnMaMath.cpp src\formula\FnStat.cpp ^
    src\formula\FnRef.cpp src\formula\FnLogic.cpp src\formula\FnIndicator.cpp src\formula\DrawFunctions.cpp ^
    /Fe:kline.exe ^

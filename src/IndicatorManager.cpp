@@ -4,6 +4,20 @@
 
 namespace indicator_manager {
 
+void EnsureParams(AppState& state) {
+    const int n = indicator_catalog::Count();
+    if ((int)state.indicator_params.size() != n) {
+        state.indicator_params.assign((size_t)n, {});
+    }
+    for (int i = 0; i < n; ++i) {
+        const auto schema = indicator_catalog::ParamSchema(i);
+        if (state.indicator_params[(size_t)i].size() != schema.size()) {
+            state.indicator_params[(size_t)i].clear();
+            for (const auto& s : schema) state.indicator_params[(size_t)i].push_back(s.def);
+        }
+    }
+}
+
 void GenerateFakeData(AppState& state, int count) {
     KLineSeries bars;
     bars.reserve((size_t)count);
@@ -31,6 +45,7 @@ void RebuildIndicator(AppState& state, ActiveIndicator& target, const MarketData
     target.result = indicator_catalog::Result{};
     target.bar_colors.clear();
     if (target.catalog < 0 || md.fn_ctx.n <= 0) return;
+    EnsureParams(state);   // 防御：参数表未初始化时按目录补齐默认值
 
     indicator_catalog::Result result;
     if (!indicator_catalog::Build(target.catalog, md.fn_ctx,
@@ -157,12 +172,16 @@ void ActivateIndicator(AppState& state, int catalog_index) {
     LayoutPanes(state, state.client_w, state.client_h);
     state.view().RecalcPriceRange();
     UpdateWindowTitle(state);
+    RefreshMenuChecks(state);
 }
 
 void DeactivateIndicator(AppState& state, int catalog_index) {
     if (catalog_index < 0) return;
     if (state.overlay.catalog == catalog_index) {
         state.overlay.catalog = -1;
+        // 必须同时清空结果，否则被移除的指标线仍会被绘制出来
+        state.overlay.result = indicator_catalog::Result{};
+        state.overlay.bar_colors.clear();
     } else {
         for (size_t i = 0; i < state.sub_panes.size(); ++i) {
             if (state.sub_panes[i].catalog == catalog_index) {
@@ -175,10 +194,12 @@ void DeactivateIndicator(AppState& state, int catalog_index) {
     LayoutPanes(state, state.client_w, state.client_h);
     state.view().RecalcPriceRange();
     UpdateWindowTitle(state);
+    RefreshMenuChecks(state);
 }
 
 void AdjustParam(AppState& state, int catalog_index, int pi, int dir) {
     if (catalog_index < 0) return;
+    EnsureParams(state);
     const std::vector<indicator_catalog::ParamSpec> schema =
         indicator_catalog::ParamSchema(catalog_index);
     if (pi < 0 || pi >= (int)schema.size()) return;
@@ -241,6 +262,47 @@ void UpdateWindowTitle(AppState& state) {
         }
     }
     SetWindowTextW(state.hwnd, title.c_str());
+}
+
+// 切换某指标：已激活则移除（菜单再点一次即取消显示），未激活则激活
+void ToggleIndicator(AppState& state, int catalog_index) {
+    if (catalog_index < 0 || catalog_index >= indicator_catalog::Count()) return;
+    const indicator_catalog::Entry& entry = indicator_catalog::At(catalog_index);
+
+    if (entry.placement == indicator_catalog::Placement::MainOverlay) {
+        // 主图叠加互斥：点当前这个 → 取消显示；点另一个 → 替换
+        if (state.overlay.catalog == catalog_index) DeactivateIndicator(state, catalog_index);
+        else                                       ActivateIndicator(state, catalog_index);
+        return;
+    }
+
+    // 子图类：已存在则移除，否则添加
+    bool found = false;
+    for (const ActiveIndicator& sub : state.sub_panes) {
+        if (sub.catalog == catalog_index) { found = true; break; }
+    }
+    if (found) DeactivateIndicator(state, catalog_index);
+    else       ActivateIndicator(state, catalog_index);
+}
+
+// 同步"指标"菜单勾选状态：反映当前实际显示的指标
+void RefreshMenuChecks(AppState& state) {
+    if (state.menu_indicators == nullptr) return;
+
+    const int n = indicator_catalog::Count();
+    for (int i = 0; i < n; ++i) {
+        const indicator_catalog::Entry& entry = indicator_catalog::At(i);
+        bool on = false;
+        if (entry.placement == indicator_catalog::Placement::MainOverlay) {
+            on = (state.overlay.catalog == i);          // 主图只有一个叠加位，只勾当前那个
+        } else {
+            for (const ActiveIndicator& sub : state.sub_panes) {
+                if (sub.catalog == i) { on = true; break; }
+            }
+        }
+        CheckMenuItem(state.menu_indicators, AppState::kIdIndicatorBase + i,
+                      MF_BYCOMMAND | (on ? MF_CHECKED : MF_UNCHECKED));
+    }
 }
 
 } // namespace indicator_manager

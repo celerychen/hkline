@@ -9,6 +9,9 @@
 
 namespace indicator_manager {
 
+// 按目录初始化各指标的默认参数（幂等；跨激活保持，键盘精灵也用它）
+void EnsureParams(AppState& state);
+
 // 生成假数据并发布（无 CSV 时的降级路径）
 void GenerateFakeData(AppState& state, int count);
 
@@ -33,8 +36,16 @@ void PrepareView(AppState& state);
 // 确保某指标激活并聚焦其参数面板（菜单 / 键盘精灵 / 命令行共用）
 void ActivateIndicator(AppState& state, int catalog_index);
 
+// 切换某指标：已激活则移除（菜单再点一次即取消显示），未激活则激活
+// 主图类指标(MA/EMA/BOLL)互斥：切到另一个主图类指标会替换当前那个
+void ToggleIndicator(AppState& state, int catalog_index);
+
 // 移除某指标（参数面板右上 × 调用）
 void DeactivateIndicator(AppState& state, int catalog_index);
+
+// 同步"指标"菜单的勾选状态，反映当前实际显示的指标
+// （菜单点击 / 键盘精灵 / 参数面板 × 三条路径都经由 Activate/Deactivate，自动同步）
+void RefreshMenuChecks(AppState& state);
 
 // 调整某指标第 pi 个参数（-1 减一档 / +1 加一档），立即重算并刷新
 void AdjustParam(AppState& state, int catalog_index, int pi, int dir);

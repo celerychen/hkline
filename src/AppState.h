@@ -140,6 +140,8 @@ public:
     std::vector<ActiveIndicator>  sub_panes;    // 子图列表
 
     HWND               hwnd = nullptr;
+    HMENU              menu = nullptr;              // 主菜单
+    HMENU              menu_indicators = nullptr;   // 指标子菜单（勾选状态同步用）
 
     // 键盘命令面板（通达信"键盘精灵"）
     bool               palette_active = false;
