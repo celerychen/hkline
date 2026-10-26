@@ -1,0 +1,98 @@
+# K 线 / 指标引擎（路线 B 骨架）
+
+基于对 `TDXCtrlMore100_x64.dll` 的静态取证与反编译提炼，用 **Direct2D + Win32** 自研的本地 C++ K 线渲染引擎骨架。
+**不依赖 MFC / 不依赖通达信 DLL / 非 Web。**
+
+## 目录结构
+
+```
+src/
+  KLineData.h      数据结构（Bar/KLineSeries）+ 指标声明
+  ChartView.h/.cpp 坐标映射 + 缩放/平移（核心算法）
+  Indicator.cpp    指标计算（MA/EMA/MACD/KDJ/RSI/BOLL）
+  Renderer.h/.cpp  Direct2D 渲染（K线/线/矩形/文本）
+  main.cpp         Win32 窗口 + 交互（滚轮缩放/拖拽平移/十字光标）
+build.bat          MSVC 编译脚本（自动 vcvars + clean 后重编）
+kline.exe          产物
+```
+
+## 与通达信反编译结果的对应关系
+
+| 通达信原实现 | 本骨架 |
+|---|---|
+| `CChartAxis::ValueToScreen` / `ScreenToValue` | `ChartView::PriceToY` / `YToPrice`、`IndexToX` / `XToIndex` |
+| `CChartShift` / `CChartScrollBar` / 鼠标滚轮 | `ChartView::ZoomAtPixel` / `PanByPixels` |
+| `CChartAxis::Recalculate` / `GetSeriesMinMax` | `ChartView::RecalcPriceRange` |
+| `CChartCandlestickSerie::DrawCandleStick` | `Renderer::DrawKLine` |
+| `CChartCtrl::OnPaint` + GDI 双缓冲(`CreateCompatibleDC`+`BitBlt`) | `Renderer::Begin/End`（D2D 自动双缓冲） |
+| `AddPoint` 的 `this[0x48]` 自动刷新开关 | 批量加数据后只刷新一次（设计约束） |
+| `CChartLineSerie::Draw`（指标折线） | `Renderer::DrawPolyline` |
+
+## 核心算法（从反编译提炼）
+
+**坐标映射（线性）**
+```
+X = offsetX + index * barWidth
+Y = plotTop + (priceMax - price) / (priceMax - priceMin) * plotHeight
+```
+**缩放（以鼠标为锚点）**
+```
+newBarWidth = clamp(barWidth * factor, 1.5, 60)
+offsetX     = mouseX - anchorIndex * newBarWidth     // anchorIndex 在缩放前后不动
+```
+**可见区裁剪**
+```
+first = floor((plotLeft  - offsetX) / barWidth)
+last  = ceil ((plotRight - offsetX) / barWidth)
+```
+**价格自动量程**：可见区 `min(low) .. max(high)` + 6% 上下留白。
+
+**K 线绘制**（对齐 `DrawCandleStick`）：影线 `high..low` + 实体 `min..max`，`close>=open` 上涨用红、否则绿；阳线空心（`hollowUp`）。
+
+## 已实现
+
+- **本地数据**：baostock CSV（上证指数 8748 根日线）加载，失败回退假数据
+- **三 pane**：K线 + MA5/10/20 / VOL 柱 / MACD 柱 + DIF/DEA
+- **坐标轴刻度**：右侧价格刻度（跟随主图量程实时变化）+ 底部时间刻度（按 `barWidth` 自适应间隔，保证不重叠）
+- **交互**：滚轮缩放（鼠标锚点）、左键拖拽平移、**右键框选缩放**、十字光标 + OHLCV 提示
+- **性能**：只绘可见区 + pane 内 `PushAxisAlignedClip` 裁剪 + 单 brush 复用
+
+## 待实现
+
+- KDJ / RSI / BOLL 子图（`Indicator.cpp` 已实现计算，照 `DrawMacdPane` 复制即可）
+- 键盘缩放（+/-）、指标切换 UI、多标的切换
+
+## 编译运行
+
+在 cmd 里：
+```
+build.bat        :: 自动 vcvars64 + clean + 编译
+kline.exe        :: 运行
+```
+（`build.bat` 已包含 `rmdir obj` + `del kline.exe` 的 clean 步骤，避免旧产物混用）
+
+## 性能要点（来自反编译 `AddPoint` / `DrawCandleStick`）
+
+1. **批量加数据时关闭自动刷新**（对应 `this[0x48]`），最后统一 `Invalidate` 一次——这是通达信"高效"的关键。
+2. **只遍历可见区索引**，视口外的 K 线直接跳过。
+3. **D2D 硬件加速 + HwndRenderTarget 自动双缓冲**，替代原 GDI `CreateCompatibleDC` + `BitBlt`。
+4. **坐标先算成像素再绘制**，单根 K 线仅 2 次绘制调用（影线 + 实体）。
+
+## 数据与指标（A/B 阶段）
+
+- 数据源：`data\sh000001_daily.csv`（baostock 上证指数日线，**8748 根**，1990-12-19 ~ 2026-10-23）
+- 下载脚本：`_tools\download_baostock.py`（conda 环境 `kline`：python 3.11 + baostock + pandas）
+- 三 pane：主图 **K线 + MA5/10/20** / **VOL 柱** / **MACD(12,26,9) 柱 + DIF/DEA**
+- 各 pane 独立数值量程、共享 X 轴缩放平移、十字光标贯穿、pane 内 `PushAxisAlignedClip` 裁剪
+
+## 反编译产物（C 阶段）
+
+- `decompiled_all\*.c`：`TDXCtrlMore100_x64.dll` 的 **37 个核心函数**伪代码（精确按符号匹配，地址已校验互不相同）
+- `02_核心算法与反编译结论.md`：坐标映射 / 裁剪 / 批量绘制 / 刷新策略的结论与校准对照表
+- 复跑：`_tools\run_ghidra_export2.bat`（`-process -noanalysis` 复用已分析项目，秒级）
+- 注意：`analyzeHeadless` **不会自动创建项目目录**，且出错会等 stdin 挂死 → 脚本里用 `< nul`
+
+## 扩展指标（计算已实现，可直接加 pane）
+
+`Indicator.cpp` 已实现 MA / EMA / MACD / KDJ / RSI / BOLL，加新 pane 只需照 `DrawMacdPane` 复制并替换数据源。
+

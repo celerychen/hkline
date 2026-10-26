@@ -1,0 +1,16 @@
+# build outputs
+obj/
+*.exe
+*.obj
+*.pdb
+*.ilk
+
+# Ghidra analysis project (~160MB, regenerable)
+_ghidra_proj/
+
+# early failed intermediate artifacts (raw json from the slow approach)
+decompiled/
+
+# tool logs / runtime caches
+_tools/*.log
+tdx_chart

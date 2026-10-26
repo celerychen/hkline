@@ -1,0 +1,77 @@
+#pragma once
+// 坐标与视口层（路线 B 的核心算法）
+// 职责对应通达信：
+//   CChartAxis::ValueToScreen / ScreenToValue  -> PriceToY / YToPrice、IndexToX / XToIndex
+//   CChartShift / CChartScrollBar / 鼠标滚轮   -> ZoomAtPixel / PanByPixels
+//   CChartAxis::Recalculate / GetSeriesMinMax  -> RecalcPriceRange
+#include "KLineData.h"
+
+class ChartView {
+public:
+    void SetData(const KLineSeries* bars) { bars_ = bars; }
+    const KLineSeries* Data() const { return bars_; }
+
+    void SetViewport(int width, int height);
+    // 绘图区（默认铺满，可留出坐标轴/GUI 边距）
+    void SetPlotRect(float left, float top, float right, float bottom);
+
+    // factor > 1 放大（K 线变宽），以 xPixel 处为锚点保持索引不动
+    void ZoomAtPixel(float xPixel, float factor);
+    // 平移：拖动 dx 像素
+    void PanByPixels(float dx);
+    // 初始视图：显示最后 count 根
+    void ShowLastBars(int count);
+
+    // 框选缩放：把 [idxStart, idxEnd] 这段索引铺满绘图区
+    void ZoomToIndexRange(float idxStart, float idxEnd);
+
+    int FirstVisibleIndex() const;
+    int LastVisibleIndex() const;
+    int VisibleCount() const { return LastVisibleIndex() - FirstVisibleIndex() + 1; }
+
+    // 索引 <-> X（返回 K 线中心像素）
+    float IndexToX(float index) const;
+    float XToIndex(float x) const;
+    // 价格 <-> Y
+    float PriceToY(float price) const;
+    float YToPrice(float y) const;
+
+    // 按可见区自动计算价格范围（含上下留白）
+    void RecalcPriceRange();
+
+    float PriceMin() const { return priceMin_; }
+    float PriceMax() const { return priceMax_; }
+    float BarWidth() const { return barWidth_; }
+
+    float PlotLeft()   const { return plotLeft_; }
+    float PlotTop()    const { return plotTop_; }
+    float PlotRight()  const { return plotRight_; }
+    float PlotBottom() const { return plotBottom_; }
+    float PlotWidth()  const { return plotRight_ - plotLeft_; }
+    float PlotHeight() const { return plotBottom_ - plotTop_; }
+
+    // 十字光标
+    void  SetCrosshair(float x, float y) { crossX_ = x; crossY_ = y; hasCross_ = true; }
+    void  ClearCrosshair() { hasCross_ = false; }
+    bool  HasCrosshair() const { return hasCross_; }
+    float CrossX() const { return crossX_; }
+    float CrossY() const { return crossY_; }
+    int   CrossIndex() const { return (int)XToIndex(crossX_); }
+    float CrossPrice() const { return YToPrice(crossY_); }
+
+private:
+    const KLineSeries* bars_ = nullptr;
+    int   width_ = 0, height_ = 0;
+    float plotLeft_ = 0.f, plotTop_ = 0.f, plotRight_ = 0.f, plotBottom_ = 0.f;
+    float barWidth_ = 8.f;    // 每根 K 线占据的像素宽度（缩放对象）
+    float offsetX_  = 0.f;    // index 0 的 X 位置（平移对象）
+    float priceMin_ = 0.f, priceMax_ = 1.f;
+    float crossX_ = 0.f, crossY_ = 0.f;
+    bool  hasCross_ = false;
+
+    static constexpr float kMinBarWidth = 1.5f;
+    static constexpr float kMaxBarWidth = 60.f;
+    static constexpr float kPricePadRatio = 0.06f;
+
+    void ClampOffset();
+};
