@@ -184,3 +184,32 @@ kline.exe --dump shots/frame.png
 ```
 python _tools/compare_shots.py shots/baseline.png.raw shots/p3.png.raw
 ```
+
+## 键盘精灵（通达信式指标切换）
+
+在主图上**直接敲字母**即弹出指标候选面板，回车确认：
+
+```
+敲 K  → 面板列出 [MA / EMA / BOLL / ... / KDJ / ...]
+敲 D  → 收窄
+敲 J  → 只剩 KDJ
+回车  → 自动在下方加一个 KDJ 子图
+```
+
+| 指标类型 | 默认放置 |
+|---|---|
+| MA / EMA / BOLL（价格同量纲） | **叠加到主图** |
+| MACD / KDJ / RSI / DMI / CCI / WR / BIAS / OBV / TRIX / PSY / ATR / ROC / MTM / VOL | **占一个子图** |
+
+再敲一次同一个 = 关掉。子图最多 3 个，主图高度自适应。ESC 取消，↑/↓ 选候选，Backspace 退格。
+
+代码位置：`src/IndicatorCatalog.h/.cpp`（目录+放置+计算）、`src/main.cpp`（状态机+动态布局+面板渲染）。
+详见 `08_键盘精灵与指标目录.md`。
+
+### 无人交互验证（`--dump` 配套参数）
+
+```
+kline.exe --dump out.png --indicators VOL,KDJ,MACD   # 直接设定指标集
+kline.exe --dump out.png --palette KD                # 面板处于打开状态
+kline.exe --dump out.png --keys KDJ                  # 按真实键盘状态机回放
+```

@@ -6,6 +6,7 @@
 #include "DrawFunctions.h"
 #include "DrawCommand.h"
 #include "Renderer.h"
+#include "IndicatorCatalog.h"
 
 using namespace formula;
 
@@ -346,6 +347,55 @@ int main() {
         all_commands.insert(all_commands.end(), icon_commands.begin(), icon_commands.end());
         drawcmd::Execute(noop_renderer, all_commands, panes, 1, 0, ctx.n - 1);
         Check("Execute 空目标不崩", 1.f, 1.f);
+    }
+
+    std::printf("== 指标目录（键盘精灵数据源）==\n");
+    {
+        Check("目录条目数=17", (float)indicator_catalog::Count(), 17.f);
+        Check("FindByCode(kdj)=5（忽略大小写）", (float)indicator_catalog::FindByCode(L"kdj"), 5.f);
+        Check("FindByCode(NOPE)=-1", (float)indicator_catalog::FindByCode(L"NOPE"), -1.f);
+
+        // 模糊匹配：MA → MA / EMA / MACD（包含匹配，和通达信一样是"越打越窄"）
+        const std::vector<int> ma_match = indicator_catalog::Search(L"MA");
+        Check("Search(MA) 命中 3 个", (float)ma_match.size(), 3.f);
+        Check("Search(MAC) 命中 1 个", (float)indicator_catalog::Search(L"MAC").size(), 1.f);
+        Check("Search(空) 返回全部", (float)indicator_catalog::Search(L"").size(), 17.f);
+        Check("Search(KDJ) 命中 1 个", (float)indicator_catalog::Search(L"KDJ").size(), 1.f);
+
+        Check("MA 是主图叠加", (float)(indicator_catalog::At(0).placement ==
+                                      indicator_catalog::Placement::MainOverlay), 1.f);
+        Check("KDJ 是子图", (float)(indicator_catalog::At(5).placement ==
+                                    indicator_catalog::Placement::SubPane), 1.f);
+
+        // 逐个构建：全部指标都要能算出线且有标题
+        int built = 0;
+        for (int i = 0; i < indicator_catalog::Count(); ++i) {
+            indicator_catalog::Result single;
+            if (indicator_catalog::Build(i, ctx, single) && !single.lines.empty() &&
+                !single.title.empty() && single.lines.size() == single.colors.size() &&
+                single.lines.size() == single.styles.size())
+                ++built;
+        }
+        Check("17 个指标全部可构建", (float)built, 17.f);
+
+        indicator_catalog::Result result;
+        Check("Build(MA) 成功", indicator_catalog::Build(0, ctx, result) ? 1.f : 0.f, 1.f);
+        Check("MA 三条线", (float)result.lines.size(), 3.f);
+        Check("MA 末端有值", IsValid(result.lines[0][19]) ? 1.f : 0.f, 1.f);
+
+        indicator_catalog::Build(4, ctx, result);   // MACD
+        Check("MACD 首条是柱（按正负取色）",
+              (float)(result.styles[0] == indicator_catalog::LineStyle::BarBySign), 1.f);
+        Check("MACD 画 0 轴", result.show_zero_line ? 1.f : 0.f, 1.f);
+
+        indicator_catalog::Build(3, ctx, result);   // VOL
+        Check("VOL 量程从 0 起", result.from_zero ? 1.f : 0.f, 1.f);
+        Check("VOL 按涨跌取色",
+              (float)(result.styles[0] == indicator_catalog::LineStyle::BarByUpDown), 1.f);
+
+        indicator_catalog::Build(6, ctx, result);   // RSI
+        Check("RSI 固定量程 0~100",
+              (result.fixed_range && result.range_max == 100.f) ? 1.f : 0.f, 1.f);
     }
 
     std::printf("== 注册表 ==\n");

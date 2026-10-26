@@ -1,0 +1,62 @@
+#pragma once
+// 指标目录（对应通达信的"指标树 / 键盘精灵"）
+// ------------------------------------------------------------
+// 每个条目声明三件事：
+//   1) code       键盘输入的名字（KDJ / MACD / MA ...）
+//   2) placement  放哪里：叠在主图（均线/布林等价格类）还是占一个子图
+//   3) builder    怎么算：调用 formula 库（P1/P2）得到多条线
+//
+// 通达信的行为约定（这里照做）：
+//   * 均线、布林这类"价格同量纲"的指标 → 默认叠加到 K 线主图
+//   * MACD / KDJ / RSI 这类"独立量纲"的指标 → 默认占一个子图
+#include <windows.h>
+#include <d2d1.h>
+#include <string>
+#include <vector>
+#include "formula/Formula.h"
+
+namespace indicator_catalog {
+
+enum class Placement {
+    MainOverlay,   // 叠加在主图（价格轴）
+    SubPane,       // 独立子图（独立量程）
+};
+
+// 一条线的画法
+enum class LineStyle {
+    Line,          // 折线
+    BarBySign,     // 柱：按数值正负取色（MACD 柱）
+    BarByUpDown,   // 柱：按 K 线涨跌取色（成交量）
+};
+
+// 计算结果
+struct Result {
+    std::vector<std::vector<float>> lines;      // 每条线的数值序列
+    std::vector<D2D1_COLOR_F>       colors;     // 与 lines 等长
+    std::vector<LineStyle>          styles;     // 与 lines 等长
+    std::wstring                    title;      // 子图/叠加头部文字，如 L"KDJ(9,3,3)"
+
+    bool  fixed_range   = false;                // true → 量程固定（RSI/WR 的 0~100）
+    float range_min     = 0.f;
+    float range_max     = 100.f;
+    bool  from_zero     = false;                // true → 量程下界强制取 0（成交量）
+    float baseline      = 0.f;                  // 柱状线的基准值
+    bool  show_zero_line = false;               // 是否画 0 轴线（MACD）
+};
+
+struct Entry {
+    const wchar_t* code;         // 键盘输入的名字
+    const wchar_t* name;         // 显示名（中文）
+    Placement      placement;
+};
+
+int               Count();
+const Entry&      At(int index);
+int               FindByCode(const std::wstring& text);   // 精确匹配（忽略大小写）
+// 模糊匹配：code 包含 text（忽略大小写），返回匹配到的目录索引
+std::vector<int>  Search(const std::wstring& text);
+
+// 计算某个指标（失败返回 false）
+bool Build(int index, const formula::FnCtx& ctx, Result& out);
+
+} // namespace indicator_catalog
