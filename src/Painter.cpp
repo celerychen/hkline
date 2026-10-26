@@ -192,12 +192,29 @@ ParamPanelLayout ComputeParamPanel(AppState& state) {
                         + ((row_count > 0) ? (float)row_count * row_h : 20.f)
                         + (has_add ? (row_h + 2.f) : 0.f) + pad;
 
-    L.x0 = 8.f;
-    L.x1 = L.x0 + pw;
-    L.y1 = h - AppState::kAxisBottom - 6.f;        // 底部锚定在时间轴上方
-    L.y0 = L.y1 - ph;
+    // 位置：默认左下角（贴时间轴上方）；用户拖动过后用其放置的位置，并夹在窗体内
+    float px = 8.f;
+    float py = h - AppState::kAxisBottom - 6.f - ph;
+    if (state.param_panel_moved) {
+        px = state.param_panel_x;
+        py = state.param_panel_y;
+        const float max_x = (float)state.client_w - pw;
+        const float max_y = (float)state.client_h - AppState::kAxisBottom - ph;
+        if (px < 0.f) px = 0.f;
+        if (max_x >= 0.f && px > max_x) px = max_x;
+        if (py < AppState::kTopBand) py = AppState::kTopBand;
+        if (max_y >= AppState::kTopBand && py > max_y) py = max_y;
+    }
+
+    L.x0 = px;
+    L.x1 = px + pw;
+    L.y0 = py;
+    L.y1 = py + ph;
     L.close_x0 = L.x1 - 18.f;  L.close_y0 = L.y0 + 2.f;
     L.close_x1 = L.x1 - 4.f;   L.close_y1 = L.close_y0 + 16.f;
+    // 标题栏当作拖动把手（避开右上角的关闭按钮）
+    L.title_x0 = L.x0;               L.title_y0 = L.y0;
+    L.title_x1 = L.close_x0 - 2.f;   L.title_y1 = L.y0 + title_h;
 
     float y = L.y0 + title_h + pad;
     for (size_t i = 0; i < row_count; ++i) {

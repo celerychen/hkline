@@ -225,6 +225,19 @@ LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     InvalidateRect(hwnd, nullptr, FALSE);
                     return 0;
                 }
+                // 标题栏拖动把手（避开了关闭按钮）：拖动面板到窗体内任意位置
+                if (x >= (int)L.title_x0 && x <= (int)L.title_x1 &&
+                    y >= (int)L.title_y0 && y <= (int)L.title_y1) {
+                    state.param_panel_moved    = true;
+                    state.param_panel_dragging = true;
+                    state.param_panel_off_x    = (float)x - L.x0;
+                    state.param_panel_off_y    = (float)y - L.y0;
+                    state.param_panel_x = L.x0;
+                    state.param_panel_y = L.y0;
+                    SetCapture(hwnd);
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
                 // 点击输入框 -> 进入直接编辑
                 for (size_t i = 0; i < L.rows.size(); ++i) {
                     const ParamRowRects& r = L.rows[i];
@@ -272,6 +285,12 @@ LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
 
     case WM_LBUTTONUP:
+        if (state.param_panel_dragging) {          // 结束面板拖动
+            state.param_panel_dragging = false;
+            ReleaseCapture();
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
         state.dragging = false;
         ReleaseCapture();
         return 0;
@@ -314,6 +333,13 @@ LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MOUSEMOVE: {
         const int x = GET_X_LPARAM(lp);
         const int y = GET_Y_LPARAM(lp);
+        if (state.param_panel_dragging) {
+            // 拖动参数面板：跟随鼠标，随后由 ComputeParamPanel 夹在窗体内
+            state.param_panel_x = (float)x - state.param_panel_off_x;
+            state.param_panel_y = (float)y - state.param_panel_off_y;
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
         if (state.sel_dragging) {
             state.sel_cur_x = x;
             state.sel_cur_y = y;

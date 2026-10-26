@@ -60,6 +60,7 @@ struct ParamPanelLayout {
     std::vector<ParamRowRects> rows;       // 每行的输入框 / 删除按钮
     float add_x0 = 0.f, add_y0 = 0.f, add_x1 = 0.f, add_y1 = 0.f;
     bool  has_add = false;                 // "添加均线"按钮（仅条数可变的指标）
+    float title_x0 = 0.f, title_y0 = 0.f, title_x1 = 0.f, title_y1 = 0.f;  // 标题栏（拖动把手）
 };
 
 // 市场数据快照：后台/加载线程发布、UI 线程原子读取（无锁双缓冲）
@@ -147,6 +148,14 @@ public:
     int                param_edit_row = -1;             // 正在编辑的参数行（-1 无）
     int                param_edit_catalog = -1;         // 编辑属于哪个指标
     std::wstring       param_edit_text;                 // 输入框文本缓冲
+
+    // 参数面板位置（可拖到窗体内任意位置；未拖动过则默认左下角并随窗口自适应）
+    float              param_panel_x = 0.f;
+    float              param_panel_y = 0.f;
+    bool               param_panel_moved = false;
+    bool               param_panel_dragging = false;
+    float              param_panel_off_x = 0.f;         // 拖动时：点击点相对面板左上角的偏移
+    float              param_panel_off_y = 0.f;
 
     int                cursor_index = -1;      // 方向键控制的键盘光标（数据索引）
     float              cursor_y = 0.f;
