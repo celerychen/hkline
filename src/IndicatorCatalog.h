@@ -29,6 +29,21 @@ enum class LineStyle {
     BarByUpDown,   // 柱：按 K 线涨跌取色（成交量）
 };
 
+// STICKLINE 绘制描述：让指标可以把一段数据用 STICKLINE 画到子图
+// （对齐通达信：STICKLINE(COND, PRICE1, PRICE2, WIDTH, EMPTY) 由绘图引擎负责画柱，
+//   TCalc64 只把 5 段参数打包输出，真正的矩形在 TDXCtrlMore100 的 CChartBarSerie 里画）
+struct StickLineSpec {
+    bool            used = false;
+    formula::Series cond;       // 条件：非 0 才画该根
+    formula::Series price1;     // 柱起点（通常为 0）
+    formula::Series price2;     // 柱终点（数值）
+    float           width = 6.f;                       // 0~10（10 ≈ 满宽）
+    bool            empty = false;                     // 空心
+    D2D1_COLOR_F    color  { 1.f, 1.f, 1.f, 1.f };     // 主色（正 / up）
+    D2D1_COLOR_F    color2 { 1.f, 1.f, 1.f, 1.f };     // 次色（负 / down）
+    bool            by_sign = false;                   // 按 price2 正负取色（对应 COLORSTICK）
+};
+
 // 计算结果
 struct Result {
     std::vector<std::vector<float>> lines;      // 每条线的数值序列
@@ -42,6 +57,8 @@ struct Result {
     bool  from_zero     = false;                // true → 量程下界强制取 0（成交量）
     float baseline      = 0.f;                  // 柱状线的基准值
     bool  show_zero_line = false;               // 是否画 0 轴线（MACD）
+
+    StickLineSpec stick;                        // used=true → 该段数据用 STICKLINE 绘制
 };
 
 struct Entry {

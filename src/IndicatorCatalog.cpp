@@ -209,7 +209,24 @@ bool BuildVOL(const formula::FnCtx& ctx, const std::vector<float>& p, Result& ou
 
 bool BuildMACD(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
     const formula::ind::MACDResult macd = formula::ind::CalcMACD(ctx, p[0], p[1], p[2]);
-    AddLine(out, macd.bar.v, kRed, LineStyle::BarBySign);   // 先画柱
+
+    // MACD 柱走 STICKLINE（通达信经典画法）：0 → MACD 值，按正负双色
+    // 这也是"用 STICKLINE 把特定指标画到子图"的落地样例
+    const int n = ctx.n;
+    out.stick.used   = true;
+    out.stick.cond.Alloc(n);
+    out.stick.price1.Alloc(n);
+    out.stick.price2 = macd.bar;
+    for (int i = 0; i < n; ++i) {
+        out.stick.cond[i]   = 1.f;    // 每根都画（无效值由 STICKLINE 侧逐根过滤）
+        out.stick.price1[i] = 0.f;    // 从 0 起画
+    }
+    out.stick.width   = 6.f;
+    out.stick.empty   = false;
+    out.stick.by_sign = true;
+    out.stick.color   = kRed;         // 正
+    out.stick.color2  = kGreen;       // 负
+
     AddLine(out, macd.dif.v, kYellow);
     AddLine(out, macd.dea.v, kCyan);
     out.title = L"MACD(" + FmtParam(p[0]) + L"," + FmtParam(p[1]) + L"," + FmtParam(p[2]) + L")";

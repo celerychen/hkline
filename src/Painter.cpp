@@ -1,4 +1,5 @@
 #include "Painter.h"
+#include "formula/DrawFunctions.h"
 #include <cmath>
 #include <cstdio>
 #include <cwctype>
@@ -299,7 +300,9 @@ int HitTestIndicator(AppState& state, float x, float y) {
 // ============================================================
 static void BuildFrame(AppState& state, const MarketData& md,
                        std::vector<drawcmd::DrawCommand>& commands,
-                       std::deque<std::wstring>& text_pool) {
+                       std::deque<std::wstring>& text_pool,
+                       std::vector<std::vector<uint8_t>>* mask_scratch,
+                       std::vector<std::vector<float>>*   float_scratch) {
     const float w = (float)state.client_w;
     const float h = (float)state.client_h;
     ChartView& view = state.view();
@@ -404,6 +407,28 @@ static void BuildFrame(AppState& state, const MarketData& md,
         if (item.result.show_zero_line) {
             const float y_zero = mapping.ValueToY(item.result.baseline);
             commands.push_back(MakeLineSeg(0, y_zero, w, y_zero, AppState::kGrid, drawcmd::Z_GRID));
+        }
+
+        // 该指标声明用 STICKLINE 绘制：柱画在折线之下（与通达信一致）
+        if (item.result.stick.used && mask_scratch != nullptr && float_scratch != nullptr) {
+            formula::drawfn::DrawArgs args;
+            args.fn           = &md.fn_ctx;
+            args.pane         = pane;
+            args.z            = drawcmd::Z_SERIES;
+            args.color        = item.result.stick.color;
+            args.color2       = item.result.stick.color2;
+            args.by_sign      = item.result.stick.by_sign;
+            args.mask_scratch  = mask_scratch;
+            args.float_scratch = float_scratch;
+
+            const formula::Arg call_args[5] = {
+                formula::Arg::S(&item.result.stick.cond),
+                formula::Arg::S(&item.result.stick.price1),
+                formula::Arg::S(&item.result.stick.price2),
+                formula::Arg::C(item.result.stick.width),
+                formula::Arg::C(item.result.stick.empty ? 1.f : 0.f),
+            };
+            formula::drawfn::STICKLINE(args, call_args, 5, commands);
         }
 
         for (size_t line = 0; line < item.result.lines.size(); ++line) {
@@ -643,7 +668,11 @@ void DrawChart(AppState& state) {
     commands.reserve(220);
     std::deque<std::wstring> text_pool;      // 指令里的 text 指针指向这里（deque 引用稳定）
 
-    BuildFrame(state, *md, commands, text_pool);
+    // 指令里的 mask / color_index / 常量参数指向这两块存储，生命周期覆盖 Execute
+    std::vector<std::vector<uint8_t>> mask_scratch;
+    std::vector<std::vector<float>>   float_scratch;
+
+    BuildFrame(state, *md, commands, text_pool, &mask_scratch, &float_scratch);
     drawcmd::Execute(state.renderer(), commands,
                      state.pane_maps.empty() ? nullptr : state.pane_maps.data(),
                      (int)state.pane_maps.size(),

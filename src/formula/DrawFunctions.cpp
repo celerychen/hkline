@@ -42,8 +42,21 @@ int IntArg(const DrawArgs& ctx, const Arg* args, int argc, int index, int defaul
 
 // ============================================================
 // STICKLINE(COND, PRICE1, PRICE2, WIDTH, EMPTY)
-//   WIDTH 按「K 线间距的比例」解释：TD 的 WIDTH 取 0~10，10 ≈ 满宽
-//   EMPTY = 0 实心 / 非 0 空心
+//
+// 反汇编依据（TCalc64.dll FUN_180008b00）：
+//   它不"算一个数值"，而是把 5 个参数序列 memcpy 拼接成 5n 的连续输出块
+//     [0n] COND  [1n] PRICE1  [2n] PRICE2  [3n] WIDTH  [4n] EMPTY
+//   然后逐根判断：COND/PRICE1/PRICE2/WIDTH 任一 == 无效值(-4.0398e34)
+//                 → 把 COND 位置 0，即"这一根不画"。
+//   绘制落在 TDXCtrlMore100 的 CChartBarSerie：
+//     GetBarRectangle: Y == 无效值 → 矩形全 0（DrawAll 跳过）；柱高 < 2px 补到 2px
+//     DrawBar:         实心走 FillRect，空心/立体走 GDI+ 描边
+//
+// 本实现的对应（无效值用 NaN，语义与 TD 哨兵值等价）：
+//   * COND 非 0 且 COND/PRICE1/PRICE2 均有效 → 画该根（否则不画）
+//   * WIDTH 0~10 按"K 线间距的比例"解释，10 ≈ 满宽；EMPTY 非 0 即空心
+//   * 柱高下限 2px（对齐 GetBarRectangle）
+//   * by_sign 时按 PRICE2 正负取 color / color2（对应 TD 的 COLORSTICK 双色柱）
 // ============================================================
 void STICKLINE(const DrawArgs& ctx, const Arg* args, int argc,
                std::vector<drawcmd::DrawCommand>& out) {
@@ -51,23 +64,48 @@ void STICKLINE(const DrawArgs& ctx, const Arg* args, int argc,
     const int count = ctx.fn->n;
     if (count <= 0) return;
 
+    const float* cond   = Materialize(ctx, args[0], count);
     const float* price1 = Materialize(ctx, args[1], count);
     const float* price2 = Materialize(ctx, args[2], count);
+    if (cond == nullptr || price1 == nullptr || price2 == nullptr) return;
+
+    // 掩码：对齐 TD —— 前几个参数任一无效则该根不画
+    std::vector<uint8_t>* mask = nullptr;
+    if (ctx.mask_scratch != nullptr) {
+        ctx.mask_scratch->emplace_back((size_t)count, (uint8_t)0);
+        mask = &ctx.mask_scratch->back();
+        for (int i = 0; i < count; ++i) {
+            const float c = cond[(size_t)i];
+            const bool ok = IsValid(c) && IsValid(price1[(size_t)i]) &&
+                            IsValid(price2[(size_t)i]) && (c != 0.f);
+            (*mask)[(size_t)i] = ok ? 1 : 0;
+        }
+    }
 
     drawcmd::DrawCommand command;
     command.prim   = drawcmd::Prim::BarV;
     command.pane   = ctx.pane;
     command.z      = ctx.z;
-    command.mask   = BuildMask(ctx, args[0], count);
+    command.mask   = (mask != nullptr && !mask->empty()) ? mask->data() : nullptr;
     command.values.y1 = price1;
     command.values.y2 = price2;
     command.values.count = count;
 
     const int width = IntArg(ctx, args, argc, 3, 8);
-    command.style.bar_ratio = std::min(1.f, std::max(0.05f, (float)width / 10.f));
-    command.style.hollow    = (IntArg(ctx, args, argc, 4, 0) != 0);
-    command.style.color     = ctx.color;
-    command.style.color2    = ctx.color;
+    command.style.bar_ratio  = std::min(1.f, std::max(0.05f, (float)width / 10.f));
+    command.style.hollow     = (IntArg(ctx, args, argc, 4, 0) != 0);
+    command.style.color      = ctx.color;
+    command.style.color2     = ctx.color2;
+    command.style.min_height = 2.f;      // 对齐 GetBarRectangle：柱高不足 2px 补到 2px
+
+    // 按 PRICE2 正负取色（color_index: 1 → color，0 → color2）
+    if (ctx.by_sign && ctx.mask_scratch != nullptr) {
+        ctx.mask_scratch->emplace_back((size_t)count, (uint8_t)0);
+        std::vector<uint8_t>& index = ctx.mask_scratch->back();
+        for (int i = 0; i < count; ++i)
+            index[(size_t)i] = (IsValid(price2[(size_t)i]) && price2[(size_t)i] >= 0.f) ? 1 : 0;
+        command.color_index = index.data();
+    }
 
     out.push_back(command);
 }

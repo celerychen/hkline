@@ -27,6 +27,8 @@ struct DrawArgs {
     int          pane = 0;                            // 目标 pane
     int          z    = drawcmd::Z_OVERLAY;           // 层序（叠加层默认 Z_OVERLAY）
     D2D1_COLOR_F color = { 1.f, 1.f, 1.f, 1.f };      // 对应公式末尾的 ,COLORxxx
+    D2D1_COLOR_F color2 = { 1.f, 1.f, 1.f, 1.f };     // 次色（按正负取色时用）
+    bool         by_sign = false;                     // 按数值正负在 color / color2 间取色
     const wchar_t* label = nullptr;                   // 文字类函数的文案
     // 指令里的指针必须活到回放结束 → 由调用方提供这两块存储，生命周期覆盖 Execute
     std::vector<std::vector<uint8_t>>* mask_scratch  = nullptr;
