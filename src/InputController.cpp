@@ -219,7 +219,9 @@ LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (L.visible) {
                 if (x >= (int)L.close_x0 && x <= (int)L.close_x1 &&
                     y >= (int)L.close_y0 && y <= (int)L.close_y1) {
-                    indicator_manager::DeactivateIndicator(state, state.param_panel_catalog);
+                    // 右上 × 只收起参数面板，绝不删除指标
+                    // （删指标请用菜单取消勾选，或在指标线上右键 -> 删除指标）
+                    indicator_manager::CloseParamPanel(state);
                     InvalidateRect(hwnd, nullptr, FALSE);
                     return 0;
                 }

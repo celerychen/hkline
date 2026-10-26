@@ -284,6 +284,11 @@ void ResetParamEdit(AppState& state) {
     state.param_edit_text.clear();
 }
 
+void CloseParamPanel(AppState& state) {
+    state.param_panel_catalog = -1;
+    ResetParamEdit(state);
+}
+
 void ApplyIndicatorList(AppState& state, const std::wstring& list) {
     // 主图叠加：列表里显式给了主图类指标才重建（否则保留默认 MA）；支持多组同时叠加
     bool has_main = false;

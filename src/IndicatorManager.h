@@ -49,6 +49,8 @@ void AddParam(AppState& state, int catalog_index);
 void RemoveParam(AppState& state, int catalog_index, int pi);
 // 退出参数输入框的编辑态
 void ResetParamEdit(AppState& state);
+// 关闭参数面板（仅收起面板，不删除指标；删指标走菜单取消勾选 / 右键"删除指标"）
+void CloseParamPanel(AppState& state);
 
 // 同步"指标"菜单的勾选状态，反映当前实际显示的指标
 // （菜单点击 / 键盘精灵 / 参数面板 × 三条路径都经由 Activate/Deactivate，自动同步）

@@ -130,12 +130,19 @@ std::wstring Upper(const std::wstring& text) {
 
 // ---------------- 各指标的计算（参数化）----------------
 // 可变长均线类指标（MA/EMA/VOL）的配色：按参数顺序依次取用，超出则循环
-static const D2D1_COLOR_F kMaPalette[]  = { kYellow, kCyan, kPurple,
-                                            Col(255,140,90), Col(140,250,180), Col(210,215,230) };
-static const D2D1_COLOR_F kEmaPalette[] = { kOrange, kPink, Col(140,250,180),
-                                            Col(210,215,230), kPurple, Col(255,140,90) };
-static const D2D1_COLOR_F kVolPalette[] = { kWhite, kYellow, kPurple,
-                                            Col(140,250,180), Col(255,140,90), Col(210,215,230) };
+// 最多 10 条：每组起始色不同（MA 黄起、EMA 橙起、VOL 白起），叠加时互不撞色
+static const D2D1_COLOR_F kMaPalette[]  = {
+    kYellow, kCyan, kPurple, Col(255,140,90), Col(140,250,180),
+    Col(210,215,230), Col(255,130,200), Col(80,220,220), Col(180,220,100), Col(170,150,255)
+};
+static const D2D1_COLOR_F kEmaPalette[] = {
+    kOrange, kPink, Col(140,250,180), Col(210,215,230), kPurple,
+    Col(255,140,90), Col(80,220,220), Col(255,220,120), Col(180,220,100), Col(140,180,255)
+};
+static const D2D1_COLOR_F kVolPalette[] = {
+    kWhite, kYellow, kPurple, Col(140,250,180), Col(255,140,90),
+    Col(210,215,230), Col(255,130,200), Col(80,220,220), Col(180,220,100), Col(170,150,255)
+};
 template <size_t N>
 static D2D1_COLOR_F PaletteAt(const D2D1_COLOR_F (&pal)[N], size_t i) { return pal[i % N]; }
 
@@ -359,18 +366,19 @@ bool ParamCountEditable(int index) {
 
 int ParamMaxCount(int index) {
     if (!ParamCountEditable(index)) return (int)ParamSchema(index).size();
-    return 6;
+    return 10;                       // 均线最多 10 根
 }
 
 ParamSpec ParamSpecAt(int index, int i) {
-    static const wchar_t* kNames[] = { L"M1", L"M2", L"M3", L"M4", L"M5", L"M6" };
+    static const wchar_t* kNames[] = { L"M1", L"M2", L"M3", L"M4",  L"M5",
+                                       L"M6", L"M7", L"M8", L"M9", L"M10" };
     std::vector<ParamSpec> schema;
     SchemaOf(index, schema);
     if (schema.empty()) return ParamSpec{ L"", 0.f, 0.f, 0.f, 0.f };
     if (i >= 0 && i < (int)schema.size()) return schema[(size_t)i];
     // 超出静态定义的部分（用户新增的均线）：按模板生成名称与取值范围
     const ParamSpec& tpl = schema.back();
-    const wchar_t* nm = (i >= 0 && i < 6) ? kNames[i] : L"M?";
+    const wchar_t* nm = (i >= 0 && i < 10) ? kNames[i] : L"M?";
     return ParamSpec{ nm, tpl.min, tpl.max, tpl.step, tpl.def };
 }
 
