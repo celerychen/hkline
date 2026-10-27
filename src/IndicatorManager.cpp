@@ -1,4 +1,6 @@
 #include "IndicatorManager.h"
+#include "TdxDayLoader.h"
+#include "SymbolIndex.h"
 #include <algorithm>
 #include <cmath>
 #include <cwctype>
@@ -167,6 +169,25 @@ void PrepareView(AppState& state) {
     const int n = (md ? (int)md->bars.size() : 0);
     state.cursor_index = n - 1;
     state.cursor_y     = state.main_pane.top + (state.main_pane.bottom - state.main_pane.top) * 0.5f;
+}
+
+bool SwitchSymbol(AppState& state, const std::string& code) {
+    if (state.vipdoc_root.empty() || code.empty()) return false;
+
+    KLineSeries bars;
+    if (!tdx_day::LoadByCode(state.vipdoc_root, code, bars)) return false;
+    if (bars.empty()) return false;
+    if (!state.PublishMarketData(std::move(bars))) return false;
+
+    state.data_symbol     = code;
+    state.data_source_tdx = true;
+    ResetParamEdit(state);          // 换股后旧参数的编辑态不再有意义
+    UpdateIndicators(state);
+    PrepareView(state);
+    UpdateWindowTitle(state);
+    RefreshMenuChecks(state);
+    InvalidateRect(state.hwnd, nullptr, FALSE);
+    return true;
 }
 
 void ActivateIndicator(AppState& state, int catalog_index) {
@@ -534,6 +555,21 @@ void ApplyIndicatorList(AppState& state, const std::wstring& list) {
 void UpdateWindowTitle(AppState& state) {
     if (state.hwnd == nullptr) return;
     std::wstring title = L"KLine Engine";
+
+    // 标的 + 名称（.tnf 自带中文名）+ 数据源标识（.day 恒为不复权）
+    if (!state.data_symbol.empty()) {
+        std::wstring wide_symbol(state.data_symbol.begin(), state.data_symbol.end());
+        title += L" | " + wide_symbol;
+        for (const symbol_index::SymbolEntry& entry : symbol_index::Entries()) {
+            std::wstring wide_code(entry.code.begin(), entry.code.end());
+            if (wide_code == wide_symbol) {
+                title += L" " + entry.name;
+                break;
+            }
+        }
+        title += state.data_source_tdx ? L" · 通达信不复权" : L" · baostock";
+    }
+
     title += L" | 主图: ";
     if (state.overlays.empty()) {
         title += L"无";

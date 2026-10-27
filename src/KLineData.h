@@ -18,7 +18,11 @@ struct Bar {
     float   high   = 0.f;
     float   low    = 0.f;
     float   close  = 0.f;
-    float   volume = 0.f;
+    // 成交量/成交额用 double：对齐参考库 cpp/ohlc.h 的 Frame 规范（volume/amount 为 double）。
+    // 理由：通达信原始成交量是整数"股"，2026 年单日已达 5.5e10，
+    // float32 只能精确表示到 1.67e7（2^24），用 float 会直接丢掉低位。
+    double  volume = 0.0;   // 成交量（股）
+    double  amount = 0.0;   // 成交额（元）
 };
 
 using KLineSeries = std::vector<Bar>;
@@ -30,7 +34,7 @@ inline bool  IsValid(float v) { return v == v; }   // NaN != NaN
 // 行式 Bar -> 列式 Frame（指标计算用）
 //   * date 用 "YYYY-MM-DD" 字符串（对齐 csv::read_frame 读到的 CSV date 列格式）
 //   * 价格列 float32、成交量/成交额列 float64（对齐参考库规范）
-//   * amount 暂无来源（Bar 无该字段），填 0
+//   * amount 来自 Bar.amount（通达信 .day 有该字段；CSV 源为 0）
 // 一次构造、随 MarketData 一起发布，避免每次调参都重建。
 // ============================================================
 inline Frame BuildFrame(const KLineSeries& bars) {
@@ -56,7 +60,7 @@ inline Frame BuildFrame(const KLineSeries& bars) {
         frame.low.push_back(bar.low);
         frame.close.push_back(bar.close);
         frame.volume.push_back((double)bar.volume);
-        frame.amount.push_back(0.0);
+        frame.amount.push_back(bar.amount);
     }
     return frame;
 }

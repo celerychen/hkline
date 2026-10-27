@@ -148,6 +148,11 @@ public:
 
     int                period = kPeriodDay;
 
+    // 当前数据的来源：true = 通达信 vipdoc .day（恒为不复权原始价）；false = baostock CSV / 兜底假数据
+    bool               data_source_tdx = false;
+    std::string        data_symbol;                    // 标的代码，如 sh600000
+    std::string        vipdoc_root;                    // 通达信 vipdoc 根目录（换股时复用）
+
     // 每个指标的"当前参数值"（类型化，跨激活保持）
     std::vector<indicator_catalog::ParamSet> indicator_params;
     int                param_panel_catalog = -1;        // 参数面板聚焦的指标（<0 不显示）
@@ -199,11 +204,18 @@ public:
     HMENU              menu_added = nullptr;              // "已显示指标 (N)" 弹出菜单
     int                menu_added_pos = -1;               // 该项在主菜单里的位置
 
-    // 键盘命令面板（通达信"键盘精灵"）
-    bool               palette_active = false;
-    std::wstring       palette_text;
-    std::vector<int>   palette_matches;
-    int                palette_sel = 0;
+    // 键盘命令面板（通达信"键盘精灵"）：候选既可以是"指标"，也可以是"标的"
+    struct PaletteEntry {
+        int         kind = 0;    // 0 = 指标（index = 目录索引）；1 = 标的（股票/指数）
+        int         index = 0;
+        std::wstring symbol;     // kind=1：代码，如 sh600000
+        std::wstring name;       // kind=1：中文名
+        std::wstring abbrev;     // kind=1：拼音缩写
+    };
+    bool                    palette_active = false;
+    std::wstring            palette_text;
+    std::vector<PaletteEntry> palette_matches;
+    int                     palette_sel = 0;
 
     // 右键框选缩放
     bool               sel_dragging = false;

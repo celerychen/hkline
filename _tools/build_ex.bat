@@ -7,7 +7,7 @@ mkdir obj_vp 2>nul
 cl /nologo /std:c++17 /EHsc /O2 /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /D_USE_MATH_DEFINES ^
    /I src /I src\indicators\fiv_ts /Fo:obj_vp\ ^
    _tools\verify_export.cpp src\AppState.cpp src\ChartView.cpp src\Renderer.cpp src\LocalDataLoader.cpp src\DrawCommand.cpp ^
-   src\IndicatorCatalog.cpp src\IndicatorManager.cpp src\Painter.cpp src\InputController.cpp src\KeyboardWizard.cpp src\AppMenu.cpp ^
+   src\IndicatorCatalog.cpp src\IndicatorManager.cpp src\TdxDayLoader.cpp src\SymbolIndex.cpp src\Painter.cpp src\InputController.cpp src\KeyboardWizard.cpp src\AppMenu.cpp ^
    src\indicators\fiv_ts\csv.cpp src\indicators\fiv_ts\fiv_ts_indicator.cpp src\indicators\fiv_ts\fiv_ts_adapters.cpp ^
    src\indicators\fiv_ts\fiv_ts_atr.cpp src\indicators\fiv_ts\fiv_ts_boll.cpp src\indicators\fiv_ts\fiv_ts_chop.cpp ^
    src\indicators\fiv_ts\fiv_ts_dmx.cpp src\indicators\fiv_ts\fiv_ts_donchian.cpp src\indicators\fiv_ts\fiv_ts_ema.cpp ^

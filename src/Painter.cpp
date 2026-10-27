@@ -910,10 +910,9 @@ static void BuildFrame(AppState& state, const MarketData& md,
         commands.push_back(MakeText(panel_x + 6.f, panel_y + 4.f, text_pool.back().c_str(),
                                     AppState::kGold, drawcmd::Z_CURSOR));
 
-        // 候选列表
+        // 候选列表（标的 + 指标混排）
         for (int r = 0; r < row_count; ++r) {
-            const int catalog_index = state.palette_matches[(size_t)r];
-            const indicator_catalog::Entry& entry = indicator_catalog::At(catalog_index);
+            const AppState::PaletteEntry& item = state.palette_matches[(size_t)r];
             const float row_y = panel_y + row_h * (float)(r + 1) + 2.f;
 
             if (r == state.palette_sel) {
@@ -922,15 +921,24 @@ static void BuildFrame(AppState& state, const MarketData& md,
                                                 AppState::kPanelSel, drawcmd::Z_CURSOR));
             }
 
-            std::wstring row = std::wstring(entry.code) + L"   " + entry.name;
-            if (entry.placement == indicator_catalog::Placement::MainOverlay) row += L"   [主图]";
+            std::wstring row;
+            if (item.kind == 1) {
+                // 标的：代码 + 中文名 + 拼音缩写
+                row = item.symbol + L"   " + item.name;
+                if (!item.abbrev.empty()) row += L"   " + item.abbrev;
+                row += L"   [换股]";
+            } else {
+                const indicator_catalog::Entry& entry = indicator_catalog::At(item.index);
+                row = std::wstring(entry.code) + L"   " + entry.name;
+                if (entry.placement == indicator_catalog::Placement::MainOverlay) row += L"   [主图]";
+            }
             text_pool.push_back(row);
             commands.push_back(MakeText(panel_x + 8.f, row_y, text_pool.back().c_str(),
                                         AppState::kText, drawcmd::Z_CURSOR));
         }
 
         if (row_count == 0) {
-            text_pool.emplace_back(L"（无匹配指标）");
+            text_pool.emplace_back(L"（无匹配指标/标的）");
             commands.push_back(MakeText(panel_x + 8.f, panel_y + row_h + 2.f,
                                         text_pool.back().c_str(), AppState::kText, drawcmd::Z_CURSOR));
         }

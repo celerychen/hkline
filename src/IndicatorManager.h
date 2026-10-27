@@ -35,6 +35,8 @@ void PrepareView(AppState& state);
 
 // 确保某指标激活并聚焦其参数面板（菜单 / 键盘精灵 / 命令行共用）
 void ActivateIndicator(AppState& state, int catalog_index);
+// 切换标的：从通达信 vipdoc 重新读取该代码的 .day 并重算全部指标
+bool SwitchSymbol(AppState& state, const std::string& code);
 
 // 该指标当前是否已显示（主图叠加或子图）
 bool IsActive(AppState& state, int catalog_index);

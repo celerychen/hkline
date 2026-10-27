@@ -19,6 +19,8 @@
 #include "AppMenu.h"
 #include "IndicatorCatalog.h"
 #include "LocalDataLoader.h"
+#include "TdxDayLoader.h"
+#include "SymbolIndex.h"
 
 // 窗口过程：仅做 C 回调转发
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -47,6 +49,25 @@ static bool ParseDumpPath(std::wstring& out_path) {
     }
     return !out_path.empty();
 }
+
+// 单个 ASCII 参数取值：--xxx value（沿用本文件既有的手写解析风格）
+static bool ParseAsciiArg(const wchar_t* name, std::string& out_value) {
+    const wchar_t* cmd = GetCommandLineW();
+    const wchar_t* pos = (cmd != nullptr) ? wcsstr(cmd, name) : nullptr;
+    if (pos == nullptr) return false;
+    pos += wcslen(name);
+    while (*pos == L' ' || *pos == L'\t') ++pos;
+    if (*pos == L'\0') return false;
+    const wchar_t* end = pos;
+    while (*end != L'\0' && *end != L' ' && *end != L'\t') ++end;
+    if (end == pos) return false;
+    std::wstring wide(pos, end);
+    out_value.assign(wide.begin(), wide.end());      // 代码/目录均为 ASCII
+    return !out_value.empty();
+}
+
+static bool ParseCode(std::string& out_code)   { return ParseAsciiArg(L"--code", out_code);   }
+static bool ParseVipdoc(std::string& out_root) { return ParseAsciiArg(L"--vipdoc", out_root); }
 
 static bool ParseIndicatorList(std::wstring& out_list) {
     const wchar_t* cmd = GetCommandLineW();
@@ -100,15 +121,50 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     const bool has_keys      = ParseKeys(keys);
 
     // 加载本地数据；失败则生成假数据降级
-    std::string csvPath = AppState::GetExeDir() + "\\data\\sh000001_daily.csv";
+    // ── 数据源优先级（11_ 方案 §5.3）──
+    //   1) 通达信 vipdoc .day（主路径，不复权原始价）
+    //   2) 失败 -> data\\sh000001_daily.csv（baostock，可与 .day 交叉验证）
+    //   3) 失败 -> GenerateFakeData 兜底
+    std::string vipdoc_root;
+    if (!ParseVipdoc(vipdoc_root)) tdx_day::DetectVipdocRoot(vipdoc_root);
+    std::string symbol;
+    if (!ParseCode(symbol)) symbol = "sh600000";       // 默认：浦发银行（文档 §10 建议）
+
     KLineSeries loaded;
     bool frame_ok = true;
-    if (LoadBaostockCsv(csvPath, loaded) && !loaded.empty()) {
+    bool from_tdx = false;
+    if (!vipdoc_root.empty() && tdx_day::LoadByCode(vipdoc_root, symbol, loaded)) {
+        from_tdx = true;
         frame_ok = state.PublishMarketData(std::move(loaded));
+        if (dump_mode) printf("[data] tdx .day: %s @ %s\n", symbol.c_str(), vipdoc_root.c_str());
     } else {
-        indicator_manager::GenerateFakeData(state, 500);
-        if (!dump_mode)
-            MessageBoxA(nullptr, ("CSV load failed: " + csvPath).c_str(), "Data", MB_ICONWARNING);
+        const std::string csv_path = AppState::GetExeDir() + "\\data\\sh000001_daily.csv";
+        if (LoadBaostockCsv(csv_path, loaded) && !loaded.empty()) {
+            frame_ok = state.PublishMarketData(std::move(loaded));
+            if (dump_mode) printf("[data] fallback csv: %s\n", csv_path.c_str());
+        } else {
+            indicator_manager::GenerateFakeData(state, 500);
+            if (!dump_mode)
+                MessageBoxA(nullptr,
+                            ("CSV load failed: " + csv_path +
+                             "\ntdx root: " + (vipdoc_root.empty() ? "(未找到)" : vipdoc_root)).c_str(),
+                            "Data", MB_ICONWARNING);
+        }
+    }
+    state.data_source_tdx = from_tdx;
+    state.vipdoc_root     = vipdoc_root;
+    if (from_tdx) state.data_symbol = symbol;
+
+    // 键盘精灵的标的索引：通达信 T0002/hq_cache/*.tnf（自带拼音缩写），
+    // 只保留 vipdoc 里真实存在 .day 的标的，避免选中后打不开
+    if (!vipdoc_root.empty()) {
+        const int loaded = symbol_index::Load();
+        if (loaded > 0) {
+            symbol_index::RestrictTo(tdx_day::ListSymbols(vipdoc_root, true));
+            if (dump_mode)
+                printf("[data] 标的索引 %d 条（已过滤为有 .day 的）\n",
+                       (int)symbol_index::Entries().size());
+        }
     }
     if (!frame_ok) {
         if (dump_mode) printf("[warn] columnar frame mismatch: frame differs from bars\n");
