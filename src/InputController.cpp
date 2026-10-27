@@ -13,6 +13,17 @@
 
 namespace input_controller {
 
+// UTF-8 -> 宽字符（路径拼接用；不能拿 std::string 的迭代器去构造 wstring，
+// 那样会跨两个临时对象取 begin/end，是未定义行为）
+static std::wstring Utf8ToWide(const std::string& text) {
+    if (text.empty()) return std::wstring();
+    const int need = MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, nullptr, 0);
+    if (need <= 1) return std::wstring();
+    std::wstring out((size_t)need - 1, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, &out[0], need);
+    return out;
+}
+
 // ---- 参数输入框（用户直接填写数值）----
 // 进入编辑态：按行的类型预填当前值。
 // 只有数值型（Int / Float）和 PeriodList 的某一项才进文本编辑态；
@@ -475,9 +486,16 @@ LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
         } else if (id == AppState::kIdExportPng) {
-            std::wstring png = std::wstring(AppState::GetExeDir().begin(),
-                                            AppState::GetExeDir().end()) + L"\\export.png";
-            painter::DumpFrame(state, png);
+            // 注意：GetExeDir() 返回的是临时 std::string，必须先存下来再取迭代器/转换，
+            // 直接写 std::wstring(a.begin(), b.end()) 会让 begin/end 指向两个不同的临时对象。
+            const std::wstring dir = Utf8ToWide(AppState::GetExeDir());
+            const std::wstring png = dir + L"\\export.png";
+            const int rc = painter::DumpFrame(state, png);
+            InvalidateRect(hwnd, nullptr, FALSE);      // 离屏渲染期间换过渲染器，重绘窗口
+            if (rc != 0) {
+                MessageBoxW(hwnd, (L"导出 PNG 失败，路径：" + png).c_str(),
+                            L"数据", MB_ICONWARNING);
+            }
         }
         return 0;
     }
