@@ -27,7 +27,6 @@
 #include "Renderer.h"
 #include "DrawCommand.h"
 #include "IndicatorCatalog.h"
-#include "formula/Formula.h"
 
 namespace drawcmd { struct PaneMapping; }
 
@@ -188,7 +187,10 @@ public:
 
     HWND               hwnd = nullptr;
     HMENU              menu = nullptr;              // 主菜单
-    HMENU              menu_indicators = nullptr;   // 指标子菜单（勾选状态同步用）
+    HMENU              menu_indicator_root = nullptr;    // "指标"弹出菜单
+    std::vector<HMENU> menu_indicator_groups;           // 各指标组菜单（勾选状态同步用）
+    HMENU              menu_added = nullptr;              // "已显示指标 (N)" 弹出菜单
+    int                menu_added_pos = -1;               // 该项在主菜单里的位置
 
     // 键盘命令面板（通达信"键盘精灵"）
     bool               palette_active = false;

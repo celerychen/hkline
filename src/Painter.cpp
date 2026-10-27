@@ -1,5 +1,4 @@
 #include "Painter.h"
-#include "formula/DrawFunctions.h"
 #include <cmath>
 #include <cstdio>
 #include <cwctype>

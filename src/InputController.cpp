@@ -430,7 +430,14 @@ LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (id >= AppState::kIdIndicatorBase &&
             id < AppState::kIdIndicatorBase + indicator_catalog::Count()) {
             // 指标菜单：已显示的再点一次即取消显示（勾选状态自动同步）
-            indicator_manager::ToggleIndicator(state, id - AppState::kIdIndicatorBase);
+            const int catalog = id - AppState::kIdIndicatorBase;
+            const bool was_active = indicator_manager::IsActive(state, catalog);
+            indicator_manager::ToggleIndicator(state, catalog);
+            // 点菜单即打开该指标的参数面板（对齐参考前端"添加 XX"）
+            if (!was_active && state.param_panel_catalog != catalog) {
+                state.param_panel_catalog = catalog;
+                state.param_panel_moved = false;      // 用默认位置
+            }
             InvalidateRect(hwnd, nullptr, FALSE);
         } else if (id == AppState::kIdReloadData) {
             std::string csvPath = AppState::GetExeDir() + "\\data\\sh000001_daily.csv";

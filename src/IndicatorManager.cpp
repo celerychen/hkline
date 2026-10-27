@@ -484,6 +484,13 @@ void UpdateWindowTitle(AppState& state) {
             title += indicator_catalog::At(state.sub_panes[i].catalog).code;
         }
     }
+    // 追加当前聚焦指标的参数串
+    if (state.param_panel_catalog >= 0 &&
+        (size_t)state.param_panel_catalog < state.indicator_params.size()) {
+        title += L" | 参数: ";
+        title += indicator_catalog::ParamTitle(state.param_panel_catalog,
+                                              state.indicator_params[(size_t)state.param_panel_catalog]);
+    }
     SetWindowTextW(state.hwnd, title.c_str());
 }
 
@@ -506,24 +513,61 @@ void ToggleIndicator(AppState& state, int catalog_index) {
 }
 
 // 同步"指标"菜单勾选状态：反映当前实际显示的指标
-void RefreshMenuChecks(AppState& state) {
-    if (state.menu_indicators == nullptr) return;
+bool IsActive(AppState& state, int catalog_index) {
+    for (const ActiveIndicator& ov : state.overlays) {
+        if (ov.catalog == catalog_index) return true;
+    }
+    for (const ActiveIndicator& sub : state.sub_panes) {
+        if (sub.catalog == catalog_index) return true;
+    }
+    return false;
+}
 
-    const int n = indicator_catalog::Count();
-    for (int i = 0; i < n; ++i) {
-        const indicator_catalog::Entry& entry = indicator_catalog::At(i);
-        bool on = false;
-        if (entry.placement == indicator_catalog::Placement::MainOverlay) {
-            for (const ActiveIndicator& ov : state.overlays) {   // 主图可叠加多组，全部勾上
-                if (ov.catalog == i) { on = true; break; }
-            }
-        } else {
-            for (const ActiveIndicator& sub : state.sub_panes) {
-                if (sub.catalog == i) { on = true; break; }
-            }
+void RefreshMenuChecks(AppState& state) {
+    // 各指标组里的指标项：勾选 = 当前已显示
+    for (HMENU group : state.menu_indicator_groups) {
+        const int count = GetMenuItemCount(group);
+        for (int i = 0; i < count; ++i) {
+            const UINT id = GetMenuItemID(group, i);
+            if (id == 0 || id == (UINT)-1) continue;
+            const int catalog = (int)id - AppState::kIdIndicatorBase;
+            if (catalog < 0 || catalog >= indicator_catalog::Count()) continue;
+            CheckMenuItem(group, (int)id, MF_BYCOMMAND |
+                          (IsActive(state, catalog) ? MF_CHECKED : MF_UNCHECKED));
         }
-        CheckMenuItem(state.menu_indicators, AppState::kIdIndicatorBase + i,
-                      MF_BYCOMMAND | (on ? MF_CHECKED : MF_UNCHECKED));
+    }
+
+    // "已显示指标 (N)" 子菜单：重建内容
+    if (state.menu_added == nullptr) return;
+    while (GetMenuItemCount(state.menu_added) > 0) {
+        DeleteMenu(state.menu_added, 0, MF_BYPOSITION);
+    }
+    int shown = 0;
+    for (const ActiveIndicator& ov : state.overlays) {
+        const indicator_catalog::Entry& entry = indicator_catalog::At(ov.catalog);
+        AppendMenuW(state.menu_added, MF_STRING | MF_CHECKED,
+                    AppState::kIdIndicatorBase + ov.catalog, entry.name);
+        ++shown;
+    }
+    for (const ActiveIndicator& sub : state.sub_panes) {
+        const indicator_catalog::Entry& entry = indicator_catalog::At(sub.catalog);
+        AppendMenuW(state.menu_added, MF_STRING | MF_CHECKED,
+                    AppState::kIdIndicatorBase + sub.catalog, entry.name);
+        ++shown;
+    }
+    if (shown == 0) {
+        AppendMenuW(state.menu_added, MF_STRING | MF_DISABLED | MF_GRAYED, 0, L"（无）");
+    }
+
+    // 顶层菜单项标题带计数
+    if (state.menu != nullptr && state.menu_added_pos >= 0) {
+        wchar_t title[64];
+        swprintf_s(title, L"已显示指标 (%d)", shown);
+        HMENU sub = GetSubMenu(state.menu, state.menu_added_pos);
+        if (sub != nullptr) {
+            ModifyMenuW(state.menu, state.menu_added_pos, MF_BYPOSITION | MF_POPUP,
+                        (UINT_PTR)sub, title);
+        }
     }
 }
 

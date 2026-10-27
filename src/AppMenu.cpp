@@ -14,15 +14,33 @@ HMENU Build(AppState& state, HINSTANCE hInst, HWND hwnd) {
     AppendMenuW(hData, MF_STRING, AppState::kIdExportPng, L"导出PNG");
     AppendMenuW(hMenu, MF_POPUP, (UINT_PTR)hData, L"数据");
 
-    // ---- 指标（按目录动态生成；勾选状态表示该指标当前是否显示）----
+    // ---- 指标（三级：分类 -> 组 -> 指标，对齐参考前端因子库面板）----
     HMENU hInd = CreatePopupMenu();
-    const int nInd = indicator_catalog::Count();
-    for (int i = 0; i < nInd; ++i) {
-        const indicator_catalog::Entry& e = indicator_catalog::At(i);
-        std::wstring label = std::wstring(e.code) + L"  " + e.name;
-        AppendMenuW(hInd, MF_STRING, AppState::kIdIndicatorBase + i, label.c_str());
+    state.menu_indicator_groups.clear();
+    for (int ci = 0; ci < indicator_catalog::CategoryCount(); ++ci) {
+        const indicator_catalog::Category& category = indicator_catalog::CategoryAt(ci);
+        HMENU hCategory = CreatePopupMenu();
+        for (int gi : category.groups) {
+            const indicator_catalog::Group& group = indicator_catalog::GroupAt(gi);
+            HMENU hGroup = CreatePopupMenu();
+            for (int ei : group.entries) {
+                const indicator_catalog::Entry& entry = indicator_catalog::At(ei);
+                AppendMenuW(hGroup, MF_STRING, AppState::kIdIndicatorBase + ei, entry.name);
+            }
+            AppendMenuW(hCategory, MF_POPUP, (UINT_PTR)hGroup, group.title);
+            state.menu_indicator_groups.push_back(hGroup);
+        }
+        AppendMenuW(hInd, MF_POPUP, (UINT_PTR)hCategory, category.title);
     }
     AppendMenuW(hMenu, MF_POPUP, (UINT_PTR)hInd, L"指标");
+    state.menu_indicator_root = hInd;
+
+    // ---- 已显示指标 (N)：独立顶层菜单，内容随激活情况重建 ----
+    HMENU hAdded = CreatePopupMenu();
+    AppendMenuW(hAdded, MF_STRING | MF_DISABLED | MF_GRAYED, 0, L"（无）");
+    state.menu_added = hAdded;
+    state.menu_added_pos = GetMenuItemCount(hMenu);
+    AppendMenuW(hMenu, MF_POPUP, (UINT_PTR)hAdded, L"已显示指标 (0)");
 
     // ---- AI模型（占位）----
     HMENU hAi = CreatePopupMenu();
@@ -31,7 +49,6 @@ HMENU Build(AppState& state, HINSTANCE hInst, HWND hwnd) {
 
     SetMenu(hwnd, hMenu);
     state.menu = hMenu;
-    state.menu_indicators = hInd;
 
     indicator_manager::RefreshMenuChecks(state);   // 初始勾选（默认 MA + VOL）
     return hMenu;

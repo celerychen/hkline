@@ -37,8 +37,6 @@ mkdir obj_gcc 2>nul
   src/main.cpp src/AppState.cpp src/ChartView.cpp src/Renderer.cpp src/LocalDataLoader.cpp ^
   src/DrawCommand.cpp src/IndicatorCatalog.cpp src/IndicatorManager.cpp src/KeyboardWizard.cpp ^
   src/Painter.cpp src/InputController.cpp src/AppMenu.cpp ^
-  src/formula/FormulaCore.cpp src/formula/FnMaMath.cpp src/formula/FnStat.cpp ^
-  src/formula/FnRef.cpp src/formula/FnLogic.cpp src/formula/FnIndicator.cpp src/formula/DrawFunctions.cpp ^
   src/indicators/fiv_ts/csv.cpp src/indicators/fiv_ts/fiv_ts_indicator.cpp src/indicators/fiv_ts/fiv_ts_adapters.cpp ^
   src/indicators/fiv_ts/fiv_ts_atr.cpp src/indicators/fiv_ts/fiv_ts_boll.cpp src/indicators/fiv_ts/fiv_ts_chop.cpp ^
   src/indicators/fiv_ts/fiv_ts_dmx.cpp src/indicators/fiv_ts/fiv_ts_donchian.cpp src/indicators/fiv_ts/fiv_ts_ema.cpp ^

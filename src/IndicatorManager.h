@@ -36,6 +36,9 @@ void PrepareView(AppState& state);
 // 确保某指标激活并聚焦其参数面板（菜单 / 键盘精灵 / 命令行共用）
 void ActivateIndicator(AppState& state, int catalog_index);
 
+// 该指标当前是否已显示（主图叠加或子图）
+bool IsActive(AppState& state, int catalog_index);
+
 // 切换某指标：已激活则移除（菜单再点一次即取消显示），未激活则激活
 // 主图类指标(MA/EMA/BOLL)互斥：切到另一个主图类指标会替换当前那个
 void ToggleIndicator(AppState& state, int catalog_index);
