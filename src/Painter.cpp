@@ -588,9 +588,10 @@ ParamPanelLayout ComputeParamPanel(AppState& state) {
 
 // ============================================================
 // 命中测试：判断点击位置落在哪个指标上（供指标右键菜单使用）
-//   * 优先按像素距离命中最近的指标线（阈值 kHitPx）
-//   * 未命中任何线则回退到"点击所在 pane 的主指标"
-//     （与通达信一致：右键点窗口 = 操作该窗口的指标）
+//   * 主图：按像素距离命中最近的叠加指标线（阈值 kHitPx）；
+//           未命中任何线返回 -1 —— 避免在 K 线上右键误弹叠加指标菜单
+//   * 副图：副图整块都属于该窗口的指标，点中线按距离取最近的一条，
+//           没点中线也返回该副图的指标（与通达信一致：右键点窗口 = 操作该窗口的指标）
 // ============================================================
 int HitTestIndicator(AppState& state, float x, float y) {
     if (y < AppState::kTopBand) return -1;                 // 工具栏区域不参与
@@ -632,6 +633,10 @@ int HitTestIndicator(AppState& state, float x, float y) {
             const float d = std::fabs(mapping.ValueToY(v) - y);
             if (d <= kHitPx && d < best_dist) { best_dist = d; best_catalog = item.catalog; }
         }
+        // 副图整块都是这一个指标的：没点中线也命中该副图的指标
+        // （对齐通达信"右键指标窗口 = 操作该窗口的指标"；
+        //   主图仍要求点中具体某条线，避免在 K 线上右键误弹叠加指标菜单）
+        if (best_catalog < 0) best_catalog = item.catalog;
     }
 
     // 必须点中指标线本身才返回指标（点 K 线或 pane 空白处不弹右键菜单）
