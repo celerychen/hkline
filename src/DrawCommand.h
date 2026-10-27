@@ -79,6 +79,7 @@ struct Style {
     float bar_width  = 1.f;    // 柱宽 / 蜡烛体宽（像素）
     float bar_ratio  = 0.f;    // >0 时按 bar_spacing 的比例算宽（数据空间表达，如 STICKLINE 的 WIDTH）
     float stroke     = 1.f;    // 线宽
+    float dash       = 0.f;    // 虚线段长（像素）；0 = 实线（SuperTrend 的阶梯虚线用）
     float baseline   = 0.f;    // BarV 的基准值（数据坐标；values.y2 非空时优先用 y2）
     float min_height = 0.f;    // BarV 最小像素高度（MACD 柱用 1，避免 0 值不可见）
     float radius     = 3.f;    // Dot 半径（像素）

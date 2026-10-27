@@ -41,6 +41,19 @@ static drawcmd::DrawCommand MakeLineSeg(float x1, float y1, float x2, float y2,
     return command;
 }
 
+// 虚线段（SuperTrend 的 ST 阶梯虚线用）
+static drawcmd::DrawCommand MakeDashedLine(float x1, float y1, float x2, float y2,
+                                            D2D1_COLOR_F color, float dash, float width, int z) {
+    drawcmd::DrawCommand command;
+    command.prim = drawcmd::Prim::LineSeg;
+    command.z = z;
+    command.rect[0] = x1; command.rect[1] = y1; command.rect[2] = x2; command.rect[3] = y2;
+    command.style.color = color;
+    command.style.stroke = width;
+    command.style.dash = dash;
+    return command;
+}
+
 static drawcmd::DrawCommand MakeText(float x, float y, const wchar_t* text,
                                      D2D1_COLOR_F color, int z) {
     drawcmd::DrawCommand command;
@@ -190,6 +203,84 @@ std::vector<ToolbarButton> ComputeToolbar(AppState& state, float /*w*/) {
 // ============================================================
 // 参数面板布局（左下角，贴时间轴上方；与键盘精灵右下角错开）
 // ============================================================
+// ============================================================
+// SuperTrend（对齐参考前端 frontend/main.js:2153-2210）
+//   1) ST 阶梯虚线：按趋势段着色（多头红 / 空头绿），step:'start'，宽 2，虚线
+//   2) 半透明填充带：空头段填 ST↔K线实体上沿（绿 22%），多头段填 ST↔实体下沿（红 22%）
+//      —— 前端用 ECharts 堆叠面积实现（基线 + 厚度两 series），这里用逐根矩形等价表达
+//   3) 前端主图 Y 轴只由 K 线高低决定（叠加指标不撑大轴），本工程主图量程本就与
+//      叠加指标无关，故 ST 超出 K 线范围的部分由主图裁剪自然截断（与前端一致）
+// ============================================================
+static void DrawSupertrend(AppState& state, const ActiveIndicator& item, const MarketData& md,
+                           std::vector<drawcmd::DrawCommand>& commands) {
+    const indicator_catalog::Result& result = item.result;
+    if (result.lines.empty() || result.dir_series.empty()) return;
+    const std::vector<float>& st_line = result.lines[0];
+    const std::vector<int>& dir = result.dir_series;
+    const size_t count = st_line.size();
+    if (count == 0 || dir.size() != count) return;
+
+    const ChartView& view = state.view();
+    const int first = view.FirstVisibleIndex();
+    const int last  = view.LastVisibleIndex();
+    if (last < first) return;
+
+    const D2D1_COLOR_F bull_fill = AppState::Col(248,  81,  73, 0.22f);
+    const D2D1_COLOR_F bear_fill = AppState::Col( 63, 185,  80, 0.22f);
+    const D2D1_COLOR_F bull_line = AppState::Col(248,  81,  73, 1.f);
+    const D2D1_COLOR_F bear_line = AppState::Col( 63, 185,  80, 1.f);
+    constexpr float kDash      = 4.f;    // 虚线段长（像素）
+    constexpr float kLineWidth = 2.f;
+
+    // ---- 1) 半透明填充带（画在 K 线之下）----
+    for (int i = first; i < last && i < (int)count; ++i) {
+        const int d = dir[(size_t)i];
+        if (d == 0) continue;
+        const float st = st_line[(size_t)i];
+        if (!IsValid(st)) continue;
+        const Bar& bar = md.bars[(size_t)i];
+        // 空头：ST 贴价上，填到实体上沿；多头：ST 贴价下，填到实体下沿
+        const float edge = (d < 0) ? ((bar.open > bar.close) ? bar.open : bar.close)
+                                   : ((bar.open < bar.close) ? bar.open : bar.close);
+        const float y_st   = view.PriceToY(st);
+        const float y_edge = view.PriceToY(edge);
+        const float x0 = view.IndexToX((float)i);
+        const float x1 = view.IndexToX((float)(i + 1));
+        commands.push_back(MakeFillRect(x0, std::min(y_st, y_edge), x1, std::max(y_st, y_edge),
+                                        (d < 0) ? bear_fill : bull_fill, drawcmd::Z_SERIES));
+    }
+
+    // ---- 2) ST 阶梯虚线（画在 K 线之上）----
+    int prev_dir = dir[(size_t)first];
+    for (int i = first; i < last && i < (int)count; ++i) {
+        const float st = st_line[(size_t)i];
+        if (!IsValid(st)) continue;
+        const int d = (dir[(size_t)i] != 0) ? dir[(size_t)i] : prev_dir;
+        prev_dir = d;
+        const D2D1_COLOR_F line_color = (d < 0) ? bear_line : bull_line;
+
+        const float y_st = view.PriceToY(st);
+        const float x0 = view.IndexToX((float)i);
+        const float x1 = view.IndexToX((float)(i + 1));
+        // 水平段：step:'start' 语义 —— 本根的值保持到下一根
+        commands.push_back(MakeDashedLine(x0, y_st, x1, y_st, line_color,
+                                          kDash, kLineWidth, drawcmd::Z_OVERLAY));
+        // 跳变：竖直连到下一根的值（用下一根的方向色）
+        if (i + 1 < (int)count) {
+            const float st_next = st_line[(size_t)(i + 1)];
+            const int d_next = (dir[(size_t)(i + 1)] != 0) ? dir[(size_t)(i + 1)] : d;
+            if (IsValid(st_next)) {
+                const float y_next = view.PriceToY(st_next);
+                if (y_next != y_st) {
+                    const D2D1_COLOR_F next_color = (d_next < 0) ? bear_line : bull_line;
+                    commands.push_back(MakeDashedLine(x1, y_st, x1, y_next, next_color,
+                                                      kDash, kLineWidth, drawcmd::Z_OVERLAY));
+                }
+            }
+        }
+    }
+}
+
 // ============================================================
 // 参数面板布局：把 schema 里的"逻辑参数"展平成"行"
 //   Int / Float / Bool / Enum  -> 1 行
@@ -480,6 +571,10 @@ static void BuildFrame(AppState& state, const MarketData& md,
         commands.push_back(candle);
     }
     for (const ActiveIndicator& ov : state.overlays) {     // 主图可叠加多组指标
+        if (ov.result.style_kind == indicator_catalog::StyleKind::Supertrend) {
+            DrawSupertrend(state, ov, md, commands);       // 阶梯虚线 + 半透明填充带
+            continue;
+        }
         for (size_t line = 0; line < ov.result.lines.size(); ++line) {
             commands.push_back(MakeLineSeries(0, ov.result.lines[line], ov.result.colors[line]));
         }

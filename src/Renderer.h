@@ -31,7 +31,9 @@ public:
 
     void FillRect(float l, float t, float r, float b, D2D1_COLOR_F color);
     void DrawRect(float l, float t, float r, float b, D2D1_COLOR_F color, float strokeWidth = 1.f);
-    void DrawLine(float x1, float y1, float x2, float y2, D2D1_COLOR_F color, float strokeWidth = 1.f);
+    // dash > 0 时画虚线：沿线段等距画长 dash 的短段，间隔 dash
+    void DrawLine(float x1, float y1, float x2, float y2, D2D1_COLOR_F color,
+                  float strokeWidth = 1.f, float dash = 0.f);
     void FillCircle(float cx, float cy, float radius, D2D1_COLOR_F color);
 
     // 单根 K 线（对齐反编译 DrawCandleStick：影线 + 实体 + 涨跌色 + 空心）

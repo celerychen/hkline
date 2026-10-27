@@ -144,6 +144,9 @@ struct Result {
     std::vector<std::pair<int, float>> zigzag_points;  // ZIGZAG 转折点（画折线用）
 
     AxisFormat axis_format = AxisFormat::Default;      // 副图 Y 轴刻度格式
+
+    std::vector<int> dir_series;      // 趋势方向（SUPERTREND：1=多头 / -1=空头）
+    StyleKind  style_kind = StyleKind::Ma;   // 配色方案（绘制时特判用）
 };
 
 // ── 目录查询 ──

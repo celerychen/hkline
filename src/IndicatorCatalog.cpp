@@ -467,8 +467,7 @@ bool SkipColumn(const std::string& name) {
     // 绘图时不需要：它是 K 线本身，且量纲是价格，会把副图量程拉爆
     // （例如均线斜率的 ±90° 会被 close 的几千点价格压成一条平线）。
     if (name == "close") return true;
-    // 方向值 1/-1，画成折线无意义
-    return name == "SUPERTREND_DIR";
+    return false;
 }
 
 // 按 StyleKind 决定第 idx 列的颜色与线型
@@ -558,9 +557,22 @@ bool Build(int index, const Frame& frame, const ParamSet& set, Result& out) {
     const fivts::Params params = ToFivtsParams(SchemaRef(index), set);
     const fivts::Table table = indicator->compute(frame, params);
 
+    out.style_kind = entry.style;
+
     // float 列
     for (const fivts::Column& column : table.num) {
+        // 方向列单独处理：存进 dir_series 供 SuperTrend 的填充带分段着色，不画折线
+        if (column.name == "SUPERTREND_DIR") {
+            const std::vector<float>& values = (column.ref != nullptr) ? *column.ref : column.values;
+            out.dir_series.resize(values.size());
+            for (size_t i = 0; i < values.size(); ++i) {
+                out.dir_series[i] = (int)std::lround(values[i]);
+            }
+            continue;
+        }
         if (SkipColumn(column.name)) continue;
+        // SuperTrend：前端只画 ST 阶梯虚线 + 填充带，UPPER/LOWER/SIGNAL 不画
+        if (entry.style == StyleKind::Supertrend && column.name != "SUPERTREND") continue;
         const std::vector<float>& values = (column.ref != nullptr) ? *column.ref : column.values;
         D2D1_COLOR_F color = kCyan;
         LineStyle line_style = LineStyle::Line;

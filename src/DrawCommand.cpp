@@ -207,7 +207,7 @@ void Execute(Renderer& renderer, const std::vector<DrawCommand>& commands,
         case Prim::LineSeg:
             renderer.DrawLine(command.rect[0], command.rect[1],
                               command.rect[2], command.rect[3],
-                              command.style.color, command.style.stroke);
+                              command.style.color, command.style.stroke, command.style.dash);
             break;
 
         case Prim::FillRect:

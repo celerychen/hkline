@@ -1,4 +1,5 @@
 #include "Renderer.h"
+#include <cmath>
 #include <algorithm>
 #include <cstdio>
 
@@ -177,10 +178,27 @@ void Renderer::DrawRect(float l, float t, float r, float b, D2D1_COLOR_F color, 
     target_->DrawRectangle(D2D1::RectF(l, t, r, b), brush_, sw);
 }
 
-void Renderer::DrawLine(float x1, float y1, float x2, float y2, D2D1_COLOR_F color, float sw) {
+void Renderer::DrawLine(float x1, float y1, float x2, float y2, D2D1_COLOR_F color,
+                        float sw, float dash) {
     if (!target_ || !brush_) return;
     SetBrush(color);
-    target_->DrawLine(D2D1::Point2F(x1, y1), D2D1::Point2F(x2, y2), brush_, sw);
+    if (dash <= 0.f) {
+        target_->DrawLine(D2D1::Point2F(x1, y1), D2D1::Point2F(x2, y2), brush_, sw);
+        return;
+    }
+    // 虚线：沿段方向等距画短段（段长 dash，间隔 dash）
+    const float dx = x2 - x1;
+    const float dy = y2 - y1;
+    const float length = std::sqrt(dx * dx + dy * dy);
+    if (length <= 0.f) return;
+    const float ux = dx / length;
+    const float uy = dy / length;
+    const float step = dash * 2.f;
+    for (float t = 0.f; t < length; t += step) {
+        const float t2 = (t + dash < length) ? (t + dash) : length;
+        target_->DrawLine(D2D1::Point2F(x1 + ux * t, y1 + uy * t),
+                          D2D1::Point2F(x1 + ux * t2, y1 + uy * t2), brush_, sw);
+    }
 }
 
 // 对齐通达信 CChartCandlestickSerie::DrawCandleStick：
