@@ -421,45 +421,71 @@ fivts::Params ToFivtsParams(const std::vector<ParamSpec>& schema, const ParamSet
     return params;
 }
 
+bool ParamVisible(int index, const ParamSet& set, size_t param_index) {
+    const std::vector<ParamSpec>& schema = SchemaRef(index);
+    if (param_index >= schema.size() || param_index >= set.slots.size()) return true;
+    const ParamSpec& spec = schema[param_index];
+    if (spec.visible_when_key.empty() || spec.visible_when_values.empty()) return true;
+
+    for (size_t i = 0; i < schema.size() && i < set.slots.size(); ++i) {
+        if (schema[i].key != spec.visible_when_key) continue;
+        std::wstring value;
+        switch (schema[i].type) {
+            case ParamType::Enum: value = set.slots[i].text; break;
+            case ParamType::Bool: value = set.slots[i].flag ? L"true" : L"false"; break;
+            default: break;
+        }
+        for (const std::wstring& option : spec.visible_when_values) {
+            if (option == value) return true;
+        }
+        return false;
+    }
+    return true;
+}
+
 std::wstring ParamTitle(int index, const ParamSet& set) {
     const std::vector<ParamSpec>& schema = SchemaRef(index);
-    std::wstring title = kEntries[index].code;
-    title += L"(";
-    bool first = true;
+    std::wstring body;
     for (size_t i = 0; i < schema.size() && i < set.slots.size(); ++i) {
+        // 当前不生效的条件参数不进标题（如 MACD 的 beta 只在 ONE_EURO/IIR 下有意义）
+        if (!ParamVisible(index, set, i)) continue;
         const ParamSpec& spec = schema[i];
         const ParamSlot& slot = set.slots[i];
-        if (!first) title += L",";
-        first = false;
+
+        std::wstring field;
         switch (spec.type) {
             case ParamType::Int: {
                 wchar_t buf[32];
                 std::swprintf(buf, 32, L"%d", (int)std::lround(slot.num));
-                title += buf;
+                field = buf;
                 break;
             }
             case ParamType::Float: {
                 wchar_t buf[32];
                 std::swprintf(buf, 32, L"%g", (double)slot.num);
-                title += buf;
+                field = buf;
                 break;
             }
             case ParamType::Bool:
-                title += slot.flag ? L"年化" : L"不年化";
+                // 布尔参数只在为真时以"参数名"作标记，为假直接省略 ——
+                // 原来写死成"年化/不年化"，害得 MACD 的"ATR归一化"也显示成年化
+                if (slot.flag) field = spec.name;
                 break;
             case ParamType::Enum:
-                title += slot.text;
+                field = slot.text;
                 break;
             case ParamType::PeriodList:
                 for (size_t k = 0; k < slot.list.size(); ++k) {
-                    if (k) title += L",";
-                    title += std::to_wstring(slot.list[k]);
+                    if (k) field += L",";
+                    field += std::to_wstring(slot.list[k]);
                 }
                 break;
         }
+        if (field.empty()) continue;
+        if (!body.empty()) body += L",";
+        body += field;
     }
-    title += L")";
-    return title;
+    return std::wstring(kEntries[index].code) + L"(" + body + L")";
 }
 
 // ============================================================

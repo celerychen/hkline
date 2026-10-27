@@ -163,6 +163,8 @@ const Group&       GroupAt(int index);
 const std::vector<ParamSpec>& ParamSchema(int index);
 ParamSet                       DefaultParams(int index);       // 按 schema 建默认参数集
 std::wstring                   ParamTitle(int index, const ParamSet& set);
+// 条件显示判定：该参数在当前参数组合下是否生效（visible_when_* 不成立即隐藏）
+bool                           ParamVisible(int index, const ParamSet& set, size_t param_index);
 
 // 计算某个指标；失败返回 false
 bool Build(int index, const Frame& frame, const ParamSet& set, Result& out);

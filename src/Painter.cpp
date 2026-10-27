@@ -288,28 +288,6 @@ static void DrawSupertrend(AppState& state, const ActiveIndicator& item, const M
 // 条件显示不满足的逻辑参数不产生行（对齐前端 onMaTypeChange 联动）
 // 行的语义由 state.param_row_bindings 记录（参数索引 + 列表项索引 + 类型）
 // ============================================================
-static bool IsParamVisible(const std::vector<indicator_catalog::ParamSpec>& schema,
-                           const indicator_catalog::ParamSet& set,
-                           size_t index) {
-    const indicator_catalog::ParamSpec& spec = schema[index];
-    if (spec.visible_when_key.empty()) return true;
-    for (size_t i = 0; i < schema.size() && i < set.slots.size(); ++i) {
-        if (schema[i].key != spec.visible_when_key) continue;
-        if (spec.visible_when_values.empty()) return true;
-        const indicator_catalog::ParamSlot& dep = set.slots[i];
-        std::wstring value;
-        switch (schema[i].type) {
-            case indicator_catalog::ParamType::Enum: value = dep.text; break;
-            case indicator_catalog::ParamType::Bool: value = dep.flag ? L"true" : L"false"; break;
-            default: break;
-        }
-        for (const std::wstring& option : spec.visible_when_values) {
-            if (option == value) return true;
-        }
-        return false;
-    }
-    return true;
-}
 
 // ---- 参数行标签文本（如 "快线:" / "均线 1:"）----
 static std::wstring ParamRowLabel(const indicator_catalog::ParamSpec& spec, int item_index) {
@@ -418,7 +396,7 @@ ParamPanelLayout ComputeParamPanel(AppState& state) {
     // ---- 展平：逻辑参数 -> 行 ----
     state.param_row_bindings.clear();
     for (size_t i = 0; i < schema.size() && i < set.slots.size(); ++i) {
-        if (!IsParamVisible(schema, set, i)) continue;
+        if (!indicator_catalog::ParamVisible(catalog, set, i)) continue;
         const indicator_catalog::ParamSpec& spec = schema[i];
         if (spec.type == indicator_catalog::ParamType::PeriodList) {
             const std::vector<int>& list = set.slots[i].list;
