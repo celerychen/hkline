@@ -84,16 +84,16 @@ public:
     // ---- 主题常量（类内 inline static，消除文件级 const）----
     static D2D1_COLOR_F Col(unsigned r, unsigned g, unsigned b, float a = 1.f);
 
-    inline static const D2D1_COLOR_F kBg      { 18.f / 255.f,  20.f / 255.f,  26.f / 255.f, 1.f };
-    inline static const D2D1_COLOR_F kGrid    { 40.f / 255.f,  44.f / 255.f,  54.f / 255.f, 1.f };
+    inline static const D2D1_COLOR_F kBg      { 12.f / 255.f,  18.f / 255.f,  34.f / 255.f, 1.f };  // 深蓝底
+    inline static const D2D1_COLOR_F kGrid    { 34.f / 255.f,  46.f / 255.f,  72.f / 255.f, 1.f };  // 网格虚线
     inline static const D2D1_COLOR_F kUp      {230.f / 255.f,  60.f / 255.f,  60.f / 255.f, 1.f };
     inline static const D2D1_COLOR_F kDown    {  0.f / 255.f, 180.f / 255.f, 120.f / 255.f, 1.f };
     inline static const D2D1_COLOR_F kText    {200.f / 255.f, 205.f / 255.f, 215.f / 255.f, 1.f };
     inline static const D2D1_COLOR_F kCross   {150.f / 255.f, 150.f / 255.f, 160.f / 255.f, 1.f };
     inline static const D2D1_COLOR_F kGold    {255.f / 255.f, 200.f / 255.f,  40.f / 255.f, 1.f };
-    inline static const D2D1_COLOR_F kPanel   { 32.f / 255.f,  36.f / 255.f,  46.f / 255.f, 0.96f };
+    inline static const D2D1_COLOR_F kPanel   { 24.f / 255.f,  32.f / 255.f,  52.f / 255.f, 0.96f };
     inline static const D2D1_COLOR_F kPanelSel{ 60.f / 255.f,  90.f / 255.f, 140.f / 255.f, 0.96f };
-    inline static const D2D1_COLOR_F kToolbar { 26.f / 255.f,  29.f / 255.f,  38.f / 255.f, 1.f };
+    inline static const D2D1_COLOR_F kToolbar { 18.f / 255.f,  25.f / 255.f,  44.f / 255.f, 1.f };
     inline static const D2D1_COLOR_F kSelFill {100.f / 255.f, 160.f / 255.f, 255.f / 255.f, 0.18f };
     inline static const D2D1_COLOR_F kSelStroke{120.f / 255.f, 180.f / 255.f, 255.f / 255.f, 0.90f };
 

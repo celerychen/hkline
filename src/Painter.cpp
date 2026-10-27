@@ -660,6 +660,7 @@ static void BuildFrame(AppState& state, const MarketData& md,
     const float bar_w  = view.BarWidth();
     const float draw_w = (bar_w - 1.f > 1.f) ? bar_w - 1.f : 1.f;
     const int   sub_count = (int)state.sub_panes.size();
+    constexpr float kGridDash = 4.f;        // 网格虚线节距（像素）
 
     // ---- pane 映射 ----
     state.pane_maps.assign((size_t)sub_count + 1, drawcmd::PaneMapping{});
@@ -686,16 +687,24 @@ static void BuildFrame(AppState& state, const MarketData& md,
         mapping.vmax        = vmax;
     }
 
-    // ---- 主图网格 + 右侧价格刻度 ----
-    for (int i = 0; i <= 4; ++i) {
-        const float y = state.main_pane.top + (state.main_pane.bottom - state.main_pane.top) * (float)i / 4.f;
-        commands.push_back(MakeLineSeg(0, y, w - AppState::kAxisRight, y, AppState::kGrid, drawcmd::Z_GRID));
+    // ---- 主图网格（水平虚线）+ 右侧价格刻度 ----
+    // 条数随窗口高度动态变化（对齐通达信：窗口拉高线条变多、压低变少），
+    // 约每 72px 一条，夹在 [3, 12] 之间；取"内侧 N 条"，首尾不贴 pane 边界。
+    {
+    const float main_h = state.main_pane.bottom - state.main_pane.top;
+    const int kMainGridLines = std::clamp((int)std::lround(main_h / 72.f), 3, 12);
+    for (int i = 0; i < kMainGridLines; ++i) {
+        const float y = state.main_pane.top
+                      + main_h * (float)(i + 1) / (float)(kMainGridLines + 1);
+        commands.push_back(MakeDashedLine(0, y, w - AppState::kAxisRight, y, AppState::kGrid,
+                                          kGridDash, 1.f, drawcmd::Z_GRID));
 
         wchar_t buffer[32];
         swprintf_s(buffer, L"%.2f", view.YToPrice(y));
         text_pool.emplace_back(buffer);
         commands.push_back(MakeText(w - AppState::kAxisRight + 4.f, y - 7.f, text_pool.back().c_str(),
                                     AppState::kText, drawcmd::Z_GRID));
+    }
     }
     commands.push_back(MakeLineSeg(w - AppState::kAxisRight, 0, w - AppState::kAxisRight, h - AppState::kAxisBottom,
                                    AppState::kGrid, drawcmd::Z_GRID));
@@ -732,11 +741,13 @@ static void BuildFrame(AppState& state, const MarketData& md,
         const int pane = s + 1;
         const drawcmd::PaneMapping& mapping = state.pane_maps[(size_t)pane];
 
-        // 副图网格 + 右侧 Y 轴刻度（对齐参考前端：每个副图都有 splitLine 与 yAxis）
-        // 只画 1..3 三档：避开上下边界，否则会与主图 / 相邻副图的刻度文字重叠
-        for (int i = 1; i <= 3; ++i) {
-            const float y = mapping.top + (mapping.bottom - mapping.top) * (float)i / 4.f;
-            commands.push_back(MakeLineSeg(0, y, w - AppState::kAxisRight, y, AppState::kGrid, drawcmd::Z_GRID));
+        // 副图网格 + 右侧 Y 轴刻度（条数同样随高度动态，去掉 1 条缝以免挤）
+        const float sub_h = mapping.bottom - mapping.top;
+        const int   kSubGridLines = std::clamp((int)std::lround(sub_h / 72.f), 2, 6);
+        for (int i = 1; i <= kSubGridLines; ++i) {
+            const float y = mapping.top + sub_h * (float)i / (float)(kSubGridLines + 1);
+            commands.push_back(MakeDashedLine(0, y, w - AppState::kAxisRight, y, AppState::kGrid,
+                                              kGridDash, 1.f, drawcmd::Z_GRID));
             wchar_t buffer[32];
             FormatAxisValue(item.result.axis_format, mapping.YToValue(y), buffer, 32);
             text_pool.emplace_back(buffer);
