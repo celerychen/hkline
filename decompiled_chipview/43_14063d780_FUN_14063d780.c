@@ -1,0 +1,13 @@
+
+undefined8 FUN_14063d780(longlong param_1)
+
+{
+  undefined8 uVar1;
+  
+  if (*(longlong *)(param_1 + 0x88) != 0) {
+    uVar1 = FUN_14063d350();
+    return uVar1;
+  }
+  return 0;
+}
+
