@@ -311,6 +311,60 @@ static bool IsParamVisible(const std::vector<indicator_catalog::ParamSpec>& sche
     return true;
 }
 
+// ---- 参数行标签文本（如 "快线:" / "均线 1:"）----
+static std::wstring ParamRowLabel(const indicator_catalog::ParamSpec& spec, int item_index) {
+    std::wstring label = spec.name;
+    if (spec.type == indicator_catalog::ParamType::PeriodList)
+        label += L" " + std::to_wstring(item_index + 1);
+    label += L":";
+    return label;
+}
+
+// ---- 参数行输入框内显示的文本（布局测宽与绘制共用同一份逻辑）----
+static std::wstring ParamRowValueText(const indicator_catalog::ParamSpec& spec,
+                                      const indicator_catalog::ParamSlot& slot,
+                                      int item_index,
+                                      const std::wstring* edit_text) {
+    if (edit_text != nullptr) return *edit_text + L"|";    // 编辑中：键入内容 + 光标
+    if (spec.type == indicator_catalog::ParamType::Enum) return slot.text;
+    if (spec.type == indicator_catalog::ParamType::PeriodList)
+        return std::to_wstring(slot.list[(size_t)item_index]);
+    const float v = slot.num;
+    wchar_t vb[32];
+    if (std::fabs(v - std::round(v)) < 1e-4f) swprintf_s(vb, L"%d", (int)std::round(v));
+    else                                       swprintf_s(vb, L"%.2f", v);
+    return vb;
+}
+
+// ---- 文本像素宽度估算：Consolas 12pt（96dpi 字号 16px）
+//      拉丁字符约 9px，CJK 全角约 16px（DirectWrite 中文回退为全角）----
+static float EstimateTextWidth(const std::wstring& text) {
+    float width = 0.f;
+    for (wchar_t ch : text) {
+        const unsigned code = (unsigned)ch;
+        width += (code >= 0x2E80) ? 16.f : 9.f;
+    }
+    return width;
+}
+
+// ---- 键盘精灵（命令面板）矩形：绘制与"参数面板避让"共用 ----
+struct PaletteRect { float x0 = 0.f, y0 = 0.f, x1 = 0.f, y1 = 0.f; };
+
+static PaletteRect ComputePaletteRect(const AppState& state) {
+    const float row_h    = 20.f;
+    const int   max_rows = 8;
+    const int   row_count = std::min((int)state.palette_matches.size(), max_rows);
+    const float panel_w = 320.f;
+    const float panel_h = row_h * (float)(row_count + 1) + 8.f;
+
+    PaletteRect r;
+    r.x0 = (float)state.client_w - panel_w - 8.f;
+    r.x1 = r.x0 + panel_w;
+    r.y1 = (float)state.client_h - AppState::kAxisBottom - 6.f;
+    r.y0 = r.y1 - panel_h;
+    return r;
+}
+
 ParamPanelLayout ComputeParamPanel(AppState& state) {
     ParamPanelLayout L;
     if (state.param_panel_catalog < 0) return L;
@@ -344,13 +398,68 @@ ParamPanelLayout ComputeParamPanel(AppState& state) {
     }
     const size_t row_count = state.param_row_bindings.size();
 
-    // ---- 尺寸：宽度按最长参数名自适应（枚举名如 LOGGAUSS 需要更宽）----
-    float need_w = 200.f;
-    for (const indicator_catalog::ParamSpec& spec : schema) {
-        const float name_w = 34.f + (float)spec.name.size() * 10.f;
-        if (name_w + 116.f > need_w) need_w = name_w + 116.f;
+    // ---- 每行的"删除 / 追加"按钮（决定面板右侧内容边界）----
+    std::vector<char> row_has_del(row_count, 0);
+    std::vector<char> row_has_add(row_count, 0);
+    bool any_del = false;
+    bool any_add = false;
+    for (size_t i = 0; i < row_count; ++i) {
+        const AppState::ParamRowBinding& binding = state.param_row_bindings[i];
+        const indicator_catalog::ParamSpec& spec = schema[(size_t)binding.param_index];
+        if (spec.type != indicator_catalog::ParamType::PeriodList) continue;
+        const std::vector<int>& list = set.slots[(size_t)binding.param_index].list;
+        if (list.size() > 1) { row_has_del[i] = 1; any_del = true; }
+        if ((size_t)binding.item_index + 1 == list.size() && spec.list_max > 0) {
+            row_has_add[i] = 1;
+            any_add = true;
+        }
     }
-    const float pw      = std::min(std::max(need_w, 200.f), 320.f);
+
+    // ---- 标签列 / 值列宽度 ----
+    // 输入框统一排在标签列右侧（所有行对齐到同一列），保证不会压住"均线类型""ATR归一化"这类长名字
+    float max_label_w = 0.f;
+    float max_value_w = 0.f;
+    for (size_t i = 0; i < row_count; ++i) {
+        const AppState::ParamRowBinding& binding = state.param_row_bindings[i];
+        const indicator_catalog::ParamSpec& spec = schema[(size_t)binding.param_index];
+        const indicator_catalog::ParamSlot& slot = set.slots[(size_t)binding.param_index];
+
+        max_label_w = std::max(max_label_w,
+                               EstimateTextWidth(ParamRowLabel(spec, binding.item_index)));
+        if (spec.type == indicator_catalog::ParamType::Bool) continue;
+
+        std::wstring edit_buf;
+        const std::wstring* edit = nullptr;
+        if (state.param_edit_row == (int)i && state.param_edit_catalog == catalog) {
+            edit_buf = state.param_edit_text;
+            edit = &edit_buf;
+        }
+        max_value_w = std::max(max_value_w,
+                               EstimateTextWidth(ParamRowValueText(spec, slot, binding.item_index, edit)));
+    }
+
+    // ---- 横向布局（相对面板左边缘）----
+    const float label_x      = 4.f;
+    const float label_gap    = 10.f;
+    const float input_x0     = label_x + max_label_w + label_gap;
+    const float input_w      = std::max(56.f, max_value_w + 10.f);
+    const float input_x1     = input_x0 + input_w;
+    const float btn_minus_x0 = input_x1 + 6.f;
+    const float btn_plus_x0  = btn_minus_x0 + 18.f;
+    const float del_x0       = btn_plus_x0 + 20.f;
+    const float add_x0       = del_x0 + 18.f;
+
+    // 面板右边界 = 最右侧控件（追加 > 删除 > +/-）
+    float pw = 0.f;
+    if (row_count > 0) {
+        float content_right = btn_plus_x0 + 16.f;
+        if (any_del) content_right = std::max(content_right, del_x0 + 14.f);
+        if (any_add) content_right = std::max(content_right, add_x0 + 26.f);
+        pw = content_right + 6.f;
+    } else {
+        pw = 150.f;                                   // 无参数：只放标题与"无参数"提示
+    }
+
     const float title_h = 20.f;
     const float row_h   = 22.f;
     const float pad     = 6.f;
@@ -358,9 +467,25 @@ ParamPanelLayout ComputeParamPanel(AppState& state) {
                         + ((row_count > 0) ? (float)row_count * row_h : 20.f)
                         + pad;
 
-    // 位置：默认左下角（贴时间轴上方）；用户拖动过后用其放置的位置，并夹在窗体内
-    float px = 8.f;
+    // ---- 标题：过长则截断（否则会被右上角关闭按钮压住）----
+    std::wstring title = L"参数: " +
+        indicator_catalog::ParamTitle(catalog, state.indicator_params[(size_t)catalog]);
+    const float title_avail = pw - label_x - 18.f - 6.f;   // 左边距 + 关闭按钮 + 间隙
+    if (EstimateTextWidth(title) > title_avail) {
+        size_t keep = title.size();
+        while (keep > 0 && EstimateTextWidth(title.substr(0, keep) + L"…") > title_avail) --keep;
+        title = title.substr(0, keep) + L"…";
+    }
+    L.title = title;
+
+    // 位置：默认靠右（贴窗口右缘）；键盘精灵打开时上移避让；用户拖动过后用其位置
+    float px = (float)state.client_w - pw - 8.f;
     float py = h - AppState::kAxisBottom - 6.f - ph;
+    if (state.palette_active) {
+        const PaletteRect palette = ComputePaletteRect(state);
+        py = palette.y0 - 6.f - ph;
+        if (py < AppState::kTopBand) py = AppState::kTopBand;
+    }
     if (state.param_panel_moved) {
         px = state.param_panel_x;
         py = state.param_panel_y;
@@ -383,40 +508,36 @@ ParamPanelLayout ComputeParamPanel(AppState& state) {
     L.title_x1 = L.close_x0 - 2.f;   L.title_y1 = L.y0 + title_h;
 
     // ---- 每行的控件 ----
-    const float input_x0 = L.x0 + 36.f;
-    const float input_x1 = input_x0 + 64.f;
-    const float btn_minus_x0 = input_x1 + 4.f;
-    const float btn_plus_x0  = btn_minus_x0 + 18.f;
-    const float del_x0 = btn_plus_x0 + 20.f;
-    const float add_x0 = del_x0 + 18.f;
+    const float input_x0_abs = L.x0 + input_x0;
+    const float input_x1_abs = L.x0 + input_x1;
+    const float btn_minus_abs = L.x0 + btn_minus_x0;
+    const float btn_plus_abs  = L.x0 + btn_plus_x0;
+    const float del_abs       = L.x0 + del_x0;
+    const float add_abs       = L.x0 + add_x0;
 
     float y = L.y0 + title_h + pad;
     for (size_t i = 0; i < row_count; ++i) {
         const AppState::ParamRowBinding& binding = state.param_row_bindings[i];
-        const indicator_catalog::ParamSpec& spec = schema[(size_t)binding.param_index];
 
         ParamRowRects r;
-        r.input_x0 = input_x0;  r.input_x1 = input_x1;
-        r.input_y0 = y + 1.f;    r.input_y1 = y + 19.f;
-        L.rows.push_back(r);
+        r.input_x0 = input_x0_abs;  r.input_x1 = input_x1_abs;
+        r.input_y0 = y + 1.f;        r.input_y1 = y + 19.f;
 
         // [−][+]：数值型是增减，枚举型是上一个/下一个候选
-        L.buttons.push_back(ParamButton{ (int)i, btn_minus_x0, btn_minus_x0 + 16.f, y + 2.f, y + 18.f, 0 });
-        L.buttons.push_back(ParamButton{ (int)i, btn_plus_x0,  btn_plus_x0  + 16.f, y + 2.f, y + 18.f, 1 });
+        L.buttons.push_back(ParamButton{ (int)i, btn_minus_abs, btn_minus_abs + 16.f, y + 2.f, y + 18.f, 0 });
+        L.buttons.push_back(ParamButton{ (int)i, btn_plus_abs,  btn_plus_abs  + 16.f, y + 2.f, y + 18.f, 1 });
 
-        if (spec.type == indicator_catalog::ParamType::PeriodList) {
-            const std::vector<int>& list = set.slots[(size_t)binding.param_index].list;
-            // 列表项可删除（至少保留一项）
-            r.has_del = (list.size() > 1);
-            r.del_x0 = del_x0;  r.del_x1 = del_x0 + 14.f;
-            r.del_y0 = y + 2.f;  r.del_y1 = y + 18.f;
-            // 最后一项行右侧放"追加"按钮
-            if ((size_t)binding.item_index + 1 == list.size() && spec.list_max > 0) {
-                r.has_add = true;
-                r.add_x0 = add_x0;  r.add_x1 = add_x0 + 26.f;
-                r.add_y0 = y + 2.f;  r.add_y1 = y + 18.f;
-            }
+        if (row_has_del[i]) {
+            r.has_del = true;
+            r.del_x0 = del_abs;  r.del_x1 = del_abs + 14.f;
+            r.del_y0 = y + 2.f;   r.del_y1 = y + 18.f;
         }
+        if (row_has_add[i]) {
+            r.has_add = true;
+            r.add_x0 = add_abs;  r.add_x1 = add_abs + 26.f;
+            r.add_y0 = y + 2.f;   r.add_y1 = y + 18.f;
+        }
+        L.rows.push_back(r);        // 必须最后压栈：has_del/has_add 在上面才被填好
         y += row_h;
     }
 
@@ -696,10 +817,11 @@ static void BuildFrame(AppState& state, const MarketData& md,
         const float row_h   = 20.f;
         const int   max_rows = 8;
         const int   row_count = std::min((int)state.palette_matches.size(), max_rows);
-        const float panel_w = 320.f;
-        const float panel_h = row_h * (float)(row_count + 1) + 8.f;
-        const float panel_x = w - panel_w - 8.f;
-        const float panel_y = (h - AppState::kAxisBottom - 6.f) - panel_h;
+        const PaletteRect palette = ComputePaletteRect(state);
+        const float panel_x = palette.x0;
+        const float panel_y = palette.y0;
+        const float panel_w = palette.x1 - palette.x0;
+        const float panel_h = palette.y1 - palette.y0;
 
         commands.push_back(MakeFillRect(panel_x, panel_y, panel_x + panel_w, panel_y + panel_h,
                                         AppState::kPanel, drawcmd::Z_CURSOR));
@@ -746,10 +868,8 @@ static void BuildFrame(AppState& state, const MarketData& md,
             commands.push_back(MakeStrokeRect(L.x0, L.y0, L.x1, L.y1, AppState::kCross, 1.f,
                                               drawcmd::Z_CURSOR));
 
-            // 标题（含当前参数）
-            const std::wstring title =
-                L"参数: " + indicator_catalog::ParamTitle(catalog, state.indicator_params[(size_t)catalog]);
-            text_pool.push_back(title);
+            // 标题（含当前参数；过长已在布局阶段截断）
+            text_pool.push_back(L.title);
             commands.push_back(MakeText(L.x0 + 4.f, L.y0 + 2.f, text_pool.back().c_str(),
                                         AppState::kGold, drawcmd::Z_CURSOR));
 
@@ -777,11 +897,7 @@ static void BuildFrame(AppState& state, const MarketData& md,
                                           state.param_edit_catalog == catalog);
 
                     // 名称（列表型带序号）
-                    std::wstring label = spec.name;
-                    if (spec.type == indicator_catalog::ParamType::PeriodList) {
-                        label += L" " + std::to_wstring(binding.item_index + 1);
-                    }
-                    text_pool.push_back(label + L":");
+                    text_pool.push_back(ParamRowLabel(spec, binding.item_index));
                     commands.push_back(MakeText(L.x0 + 4.f, r.input_y0 + 2.f,
                                                 text_pool.back().c_str(), AppState::kText, drawcmd::Z_CURSOR));
 
@@ -811,22 +927,9 @@ static void BuildFrame(AppState& state, const MarketData& md,
                                                       editing ? AppState::kGold : AppState::kText, 1.f,
                                                       drawcmd::Z_CURSOR));
 
-                    std::wstring shown;
-                    if (editing) {
-                        shown = state.param_edit_text + L"|";        // 编辑中：键入内容 + 光标
-                    } else if (spec.type == indicator_catalog::ParamType::Enum) {
-                        shown = slot.text;
-                    } else if (spec.type == indicator_catalog::ParamType::PeriodList) {
-                        shown = std::to_wstring(slot.list[(size_t)binding.item_index]);
-                    } else {
-                        const float v = slot.num;
-                        wchar_t vb[32];
-                        if (std::fabs(v - std::round(v)) < 1e-4f) swprintf_s(vb, L"%d", (int)std::round(v));
-                        else                                       swprintf_s(vb, L"%.2f", v);
-                        shown = vb;
-                    }
-                    text_pool.push_back(shown);
-                    commands.push_back(MakeText(r.input_x0 + 4.f, r.input_y0 + 2.f,
+                    // 输入框内文本（与布局测宽共用 ParamRowValueText，保证宽度与内容一致）
+                    const std::wstring* edit_text = editing ? &state.param_edit_text : nullptr;
+                    text_pool.push_back(ParamRowValueText(spec, slot, binding.item_index, edit_text));                    commands.push_back(MakeText(r.input_x0 + 4.f, r.input_y0 + 2.f,
                                                 text_pool.back().c_str(), AppState::kText, drawcmd::Z_CURSOR));
                 }
 

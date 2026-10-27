@@ -60,6 +60,7 @@ struct ParamPanelLayout {
     bool  visible = false;
     float x0 = 0.f, y0 = 0.f, x1 = 0.f, y1 = 0.f;
     float close_x0 = 0.f, close_y0 = 0.f, close_x1 = 0.f, close_y1 = 0.f;
+    std::wstring title;                           // 标题文本（已按面板宽度截断）
     std::vector<ParamButton>   buttons;    // 每行的 +/- 快速微调
     std::vector<ParamRowRects> rows;       // 每行的输入框 / 删除按钮
     float add_x0 = 0.f, add_y0 = 0.f, add_x1 = 0.f, add_y1 = 0.f;
