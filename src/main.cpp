@@ -115,6 +115,18 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
         else            MessageBoxA(nullptr, "Columnar frame mismatch: frame differs from bars", "Data", MB_ICONWARNING);
     }
 
+    // 参数 schema 与参考库适配器默认值的一致性自检
+    {
+        const std::string check = indicator_catalog::SelfCheck();
+        if (!check.empty()) {
+            if (dump_mode) printf("[warn] schema self-check failed: %s\n", check.c_str());
+            else            MessageBoxA(nullptr, ("Schema self-check failed: " + check).c_str(),
+                                          "Data", MB_ICONWARNING);
+        } else if (dump_mode) {
+            printf("[ok] schema self-check passed (20 indicators)\n");
+        }
+    }
+
     // 默认：主图叠加 MA，子图 [VOL]
     {
         ActiveIndicator ma_item;

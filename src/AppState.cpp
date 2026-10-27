@@ -19,7 +19,6 @@ bool AppState::PublishMarketData(KLineSeries&& bars) {
     // 同时构造列式 frame（指标计算入口），一次构造、随快照发布。
     auto sp = std::make_shared<MarketData>();
     sp->bars = std::move(bars);
-    sp->fn_ctx = formula::FnCtx{ &sp->bars, (int)sp->bars.size() };
     sp->frame = BuildFrame(sp->bars);
 
     const bool frame_ok = VerifyFrame(sp->bars, sp->frame);

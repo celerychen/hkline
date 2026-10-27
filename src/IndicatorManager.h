@@ -43,10 +43,23 @@ void ToggleIndicator(AppState& state, int catalog_index);
 // 移除某指标（参数面板右上 × 调用）
 void DeactivateIndicator(AppState& state, int catalog_index);
 
-// 新增一条均线参数（MA/EMA/VOL 这类条数可变的指标）
-void AddParam(AppState& state, int catalog_index);
-// 删除一条均线参数（至少保留一条）
-void RemoveParam(AppState& state, int catalog_index, int pi);
+// ── 参数操作（参数已类型化：Int / Float / Bool / Enum / PeriodList）──
+// 调整某个逻辑参数的值：数值型按步长增减、枚举型在候选里循环、布尔型取反。
+// item_index 仅对 PeriodList 有意义（指向列表内第几项），其余类型传 0。
+void AdjustSlot(AppState& state, int catalog_index, int param_index, int item_index, int dir);
+
+// 给 PeriodList 型参数追加一项（初值 = 末项 + 1；受 list_max 限制）
+void AddListItem(AppState& state, int catalog_index, int param_index);
+// 删除 PeriodList 型参数的某一项
+void RemoveListItem(AppState& state, int catalog_index, int param_index, int item_index);
+
+// 直接写入文本（输入框提交）：Int / Float / PeriodList 的一项
+bool SetSlotFromText(AppState& state, int catalog_index, int param_index, int item_index,
+                      const std::wstring& text);
+// 布尔开关
+void SetSlotBool(AppState& state, int catalog_index, int param_index, bool value);
+// 枚举选择（value 必须在候选集内，否则忽略）
+void SetSlotEnum(AppState& state, int catalog_index, int param_index, const std::wstring& value);
 // 退出参数输入框的编辑态
 void ResetParamEdit(AppState& state);
 // 关闭参数面板（仅收起面板，不删除指标；删指标走菜单取消勾选 / 右键"删除指标"）

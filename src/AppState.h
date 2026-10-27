@@ -45,12 +45,17 @@ struct ActiveIndicator {
 struct ToolbarButton { float x0 = 0.f, x1 = 0.f; int id = 0; const wchar_t* label = nullptr; };
 
 // 参数面板命中区域（绘制与命中共用）
-struct ParamButton { int pi = 0; float x0 = 0.f, x1 = 0.f, y0 = 0.f, y1 = 0.f; bool plus = false; };
-// 参数面板一行的控件：可直接填写的输入框 + 删除该条均线的按钮
+// 参数面板命中区域（绘制与命中共用）
+//   action = 0 → 减 / 枚举上一个候选
+//   action = 1 → 加 / 枚举下一个候选
+struct ParamButton { int pi = 0; float x0 = 0.f, x1 = 0.f, y0 = 0.f, y1 = 0.f; int action = 0; };
+// 参数面板一行的控件：输入框（数字/枚举/开关共用）+ 删除按钮 + 追加按钮
 struct ParamRowRects {
     float input_x0 = 0.f, input_y0 = 0.f, input_x1 = 0.f, input_y1 = 0.f;
     float del_x0 = 0.f,   del_y0 = 0.f,   del_x1 = 0.f,   del_y1 = 0.f;
     bool  has_del = false;
+    float add_x0 = 0.f,   add_y0 = 0.f,   add_x1 = 0.f,   add_y1 = 0.f;
+    bool  has_add = false;
 };
 struct ParamPanelLayout {
     bool  visible = false;
@@ -67,9 +72,8 @@ struct ParamPanelLayout {
 //   bars  : 行式（AoS），Painter / 光标 / 日期显示用
 //   frame : 列式（SoA），参考 C++ 指标库的计算入口用（构造一次，随快照发布）
 struct MarketData {
-    KLineSeries            bars;
-    formula::FnCtx         fn_ctx;     // 阶段 2 随 STICKLINE 路径一并退役
-    Frame           frame;
+    KLineSeries  bars;      // AoS：Painter / 光标 / 日期显示
+    Frame        frame;     // SoA：参考指标库的计算入口
 };
 
 class AppState {
@@ -144,7 +148,8 @@ public:
 
     int                period = kPeriodDay;
 
-    std::vector<std::vector<float>> indicator_params;   // 每个指标的"当前参数值"（跨激活保持）
+    // 每个指标的"当前参数值"（类型化，跨激活保持）
+    std::vector<indicator_catalog::ParamSet> indicator_params;
     int                param_panel_catalog = -1;        // 参数面板聚焦的指标（<0 不显示）
     int                context_catalog = -1;            // 右键菜单当前针对的指标（<0 无）
 
@@ -152,6 +157,17 @@ public:
     int                param_edit_row = -1;             // 正在编辑的参数行（-1 无）
     int                param_edit_catalog = -1;         // 编辑属于哪个指标
     std::wstring       param_edit_text;                 // 输入框文本缓冲
+
+    // 参数面板的"行"与"逻辑参数"的映射（行 = 展平后的参数单元）
+    //   param_index : schema 里的第几个逻辑参数
+    //   item_index  : PeriodList 内的第几项（其它类型恒 0）
+    //   kind        : ParamType 快照，绘制时按它决定控件
+    struct ParamRowBinding {
+        int param_index = 0;
+        int item_index  = 0;
+        int kind        = 0;
+    };
+    std::vector<ParamRowBinding> param_row_bindings;
 
     // 参数面板位置（可拖到窗体内任意位置；未拖动过则默认左下角并随窗口自适应）
     float              param_panel_x = 0.f;

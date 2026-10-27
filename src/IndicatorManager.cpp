@@ -8,21 +8,18 @@ namespace indicator_manager {
 static constexpr int kMaxOverlays = 4;
 
 void EnsureParams(AppState& state) {
-    const int n = indicator_catalog::Count();
-    if ((int)state.indicator_params.size() != n) {
-        state.indicator_params.assign((size_t)n, {});
+    const int count = indicator_catalog::Count();
+    if ((int)state.indicator_params.size() != count) {
+        state.indicator_params.assign((size_t)count, indicator_catalog::ParamSet{});
     }
-    for (int i = 0; i < n; ++i) {
-        const auto schema = indicator_catalog::ParamSchema(i);
-        std::vector<float>& cur = state.indicator_params[(size_t)i];
-        // 可变长指标（MA/EMA/VOL）：用户增删后的条数要保留，不强制回到默认条数
-        if (indicator_catalog::ParamCountEditable(i) && !cur.empty() &&
-            cur.size() <= (size_t)indicator_catalog::ParamMaxCount(i)) {
-            continue;
+    for (int i = 0; i < count; ++i) {
+        const std::vector<indicator_catalog::ParamSpec>& schema = indicator_catalog::ParamSchema(i);
+        indicator_catalog::ParamSet& current = state.indicator_params[(size_t)i];
+        // 槽数与 schema 不一致（首次初始化或 schema 变更）→ 重建为默认值；
+        // 槽数一致则原样保留，用户改过的值不丢。
+        if (current.slots.size() != schema.size()) {
+            current = indicator_catalog::DefaultParams(i);
         }
-        if (cur.size() == schema.size()) continue;
-        cur.clear();
-        for (const auto& s : schema) cur.push_back(s.def);
     }
 }
 
@@ -52,11 +49,11 @@ void GenerateFakeData(AppState& state, int count) {
 void RebuildIndicator(AppState& state, ActiveIndicator& target, const MarketData& md) {
     target.result = indicator_catalog::Result{};
     target.bar_colors.clear();
-    if (target.catalog < 0 || md.fn_ctx.n <= 0) return;
+    if (target.catalog < 0 || md.frame.close.empty()) return;
     EnsureParams(state);   // 防御：参数表未初始化时按目录补齐默认值
 
     indicator_catalog::Result result;
-    if (!indicator_catalog::Build(target.catalog, md.fn_ctx,
+    if (!indicator_catalog::Build(target.catalog, md.frame,
                                   state.indicator_params[(size_t)target.catalog], result)) return;
 
     // 柱状线的每根取色（按正负 或 按 K 线涨跌）
@@ -223,38 +220,75 @@ void DeactivateIndicator(AppState& state, int catalog_index) {
     RefreshMenuChecks(state);
 }
 
-void AdjustParam(AppState& state, int catalog_index, int pi, int dir) {
-    if (catalog_index < 0) return;
+void AdjustSlot(AppState& state, int catalog_index, int param_index, int item_index, int dir) {
+    if (catalog_index < 0 || param_index < 0) return;
     EnsureParams(state);
-    std::vector<float>& params = state.indicator_params[(size_t)catalog_index];
-    if (pi < 0 || pi >= (int)params.size()) return;
+    const std::vector<indicator_catalog::ParamSpec>& schema = indicator_catalog::ParamSchema(catalog_index);
+    if ((size_t)param_index >= schema.size()) return;
+    indicator_catalog::ParamSet& set = state.indicator_params[(size_t)catalog_index];
+    if ((size_t)param_index >= set.slots.size()) return;
 
-    const indicator_catalog::ParamSpec spec =
-        indicator_catalog::ParamSpecAt(catalog_index, pi);   // 支持用户新增出来的参数行
-    float v = params[(size_t)pi] + (float)dir * spec.step;
-    if (v < spec.min) v = spec.min;
-    if (v > spec.max) v = spec.max;
-    v = std::round(v / spec.step) * spec.step;   // 对齐步长
-    params[(size_t)pi] = v;
+    const indicator_catalog::ParamSpec& spec = schema[(size_t)param_index];
+    indicator_catalog::ParamSlot& slot = set.slots[(size_t)param_index];
+
+    switch (spec.type) {
+        case indicator_catalog::ParamType::Int:
+        case indicator_catalog::ParamType::Float: {
+            float value = slot.num + (float)dir * spec.num_step;
+            if (value < spec.num_min) value = spec.num_min;
+            if (value > spec.num_max) value = spec.num_max;
+            if (spec.num_step > 0.f) {
+                value = std::round(value / spec.num_step) * spec.num_step;   // 对齐步长
+            }
+            slot.num = value;
+            break;
+        }
+        case indicator_catalog::ParamType::Bool:
+            slot.flag = !slot.flag;
+            break;
+        case indicator_catalog::ParamType::Enum: {
+            const std::vector<std::wstring>& options = spec.enum_opts;
+            if (options.empty()) return;
+            int pos = -1;
+            for (size_t k = 0; k < options.size(); ++k) {
+                if (options[k] == slot.text) { pos = (int)k; break; }
+            }
+            if (pos < 0) pos = 0;
+            const int count = (int)options.size();
+            pos = ((pos + dir) % count + count) % count;
+            slot.text = options[(size_t)pos];
+            break;
+        }
+        case indicator_catalog::ParamType::PeriodList: {
+            if (item_index < 0 || item_index >= (int)slot.list.size()) return;
+            int value = slot.list[(size_t)item_index] + dir;
+            if (value < 1) value = 1;
+            slot.list[(size_t)item_index] = value;
+            break;
+        }
+    }
 
     RebuildCatalog(state, catalog_index);
     UpdateWindowTitle(state);
     InvalidateRect(state.hwnd, nullptr, FALSE);
 }
 
-// 新增一条均线参数（仅 MA/EMA/VOL 这类条数可变的指标）
-void AddParam(AppState& state, int catalog_index) {
-    if (catalog_index < 0 || !indicator_catalog::ParamCountEditable(catalog_index)) return;
+void AddListItem(AppState& state, int catalog_index, int param_index) {
+    if (catalog_index < 0 || param_index < 0) return;
     EnsureParams(state);
-    std::vector<float>& params = state.indicator_params[(size_t)catalog_index];
-    if ((int)params.size() >= indicator_catalog::ParamMaxCount(catalog_index)) return;
+    const std::vector<indicator_catalog::ParamSpec>& schema = indicator_catalog::ParamSchema(catalog_index);
+    if ((size_t)param_index >= schema.size()) return;
+    const indicator_catalog::ParamSpec& spec = schema[(size_t)param_index];
+    if (spec.type != indicator_catalog::ParamType::PeriodList) return;
 
-    const indicator_catalog::ParamSpec spec =
-        indicator_catalog::ParamSpecAt(catalog_index, (int)params.size());
-    float v = params.empty() ? spec.def : params.back() + spec.step * 5.f;
-    if (v < spec.min) v = spec.min;
-    if (v > spec.max) v = spec.max;
-    params.push_back(v);
+    indicator_catalog::ParamSet& set = state.indicator_params[(size_t)catalog_index];
+    if ((size_t)param_index >= set.slots.size()) return;
+    std::vector<int>& list = set.slots[(size_t)param_index].list;
+    if (spec.list_max > 0 && (int)list.size() >= spec.list_max) return;
+
+    int value = list.empty() ? (spec.list_def.empty() ? 5 : spec.list_def.back()) : list.back() + 1;
+    if (value < 1) value = 1;
+    list.push_back(value);
 
     ResetParamEdit(state);
     RebuildCatalog(state, catalog_index);
@@ -262,14 +296,15 @@ void AddParam(AppState& state, int catalog_index) {
     InvalidateRect(state.hwnd, nullptr, FALSE);
 }
 
-// 删除一条均线参数（至少保留一条）
-void RemoveParam(AppState& state, int catalog_index, int pi) {
-    if (catalog_index < 0 || !indicator_catalog::ParamCountEditable(catalog_index)) return;
-    std::vector<float>& params = state.indicator_params[(size_t)catalog_index];
-    if (pi < 0 || pi >= (int)params.size()) return;
-    if (params.size() <= 1) return;
+void RemoveListItem(AppState& state, int catalog_index, int param_index, int item_index) {
+    if (catalog_index < 0 || param_index < 0 || item_index < 0) return;
+    indicator_catalog::ParamSet& set = state.indicator_params[(size_t)catalog_index];
+    if ((size_t)param_index >= set.slots.size()) return;
+    std::vector<int>& list = set.slots[(size_t)param_index].list;
+    if (item_index >= (int)list.size()) return;
+    if (list.size() <= 1) return;   // 至少保留一项
 
-    params.erase(params.begin() + pi);
+    list.erase(list.begin() + item_index);
 
     ResetParamEdit(state);
     RebuildCatalog(state, catalog_index);
@@ -277,7 +312,91 @@ void RemoveParam(AppState& state, int catalog_index, int pi) {
     InvalidateRect(state.hwnd, nullptr, FALSE);
 }
 
-// 退出参数输入框的编辑态（切换指标 / 增删条数时调用）
+bool SetSlotFromText(AppState& state, int catalog_index, int param_index, int item_index,
+                     const std::wstring& text) {
+    if (catalog_index < 0 || param_index < 0 || text.empty()) return false;
+    EnsureParams(state);
+    const std::vector<indicator_catalog::ParamSpec>& schema = indicator_catalog::ParamSchema(catalog_index);
+    if ((size_t)param_index >= schema.size()) return false;
+    indicator_catalog::ParamSet& set = state.indicator_params[(size_t)catalog_index];
+    if ((size_t)param_index >= set.slots.size()) return false;
+
+    const indicator_catalog::ParamSpec& spec = schema[(size_t)param_index];
+    indicator_catalog::ParamSlot& slot = set.slots[(size_t)param_index];
+
+    // 严格解析：整串必须是合法数字（double 仅作解析中间量，随即转 float）
+    wchar_t* end = nullptr;
+    const double parsed = std::wcstod(text.c_str(), &end);
+    if (end == text.c_str() || *end != L'\0') return false;
+
+    switch (spec.type) {
+        case indicator_catalog::ParamType::Int: {
+            int value = (int)std::lround(parsed);
+            if (value < (int)spec.num_min) value = (int)spec.num_min;
+            if (value > (int)spec.num_max) value = (int)spec.num_max;
+            slot.num = (float)value;
+            break;
+        }
+        case indicator_catalog::ParamType::Float: {
+            float value = (float)parsed;
+            if (value < spec.num_min) value = spec.num_min;
+            if (value > spec.num_max) value = spec.num_max;
+            slot.num = value;
+            break;
+        }
+        case indicator_catalog::ParamType::PeriodList: {
+            if (item_index < 0 || item_index >= (int)slot.list.size()) return false;
+            int value = (int)std::lround(parsed);
+            if (value < 1) value = 1;
+            slot.list[(size_t)item_index] = value;
+            break;
+        }
+        default:
+            return false;
+    }
+
+    RebuildCatalog(state, catalog_index);
+    UpdateWindowTitle(state);
+    InvalidateRect(state.hwnd, nullptr, FALSE);
+    return true;
+}
+
+void SetSlotBool(AppState& state, int catalog_index, int param_index, bool value) {
+    if (catalog_index < 0 || param_index < 0) return;
+    EnsureParams(state);
+    indicator_catalog::ParamSet& set = state.indicator_params[(size_t)catalog_index];
+    if ((size_t)param_index >= set.slots.size()) return;
+    set.slots[(size_t)param_index].flag = value;
+
+    RebuildCatalog(state, catalog_index);
+    UpdateWindowTitle(state);
+    InvalidateRect(state.hwnd, nullptr, FALSE);
+}
+
+void SetSlotEnum(AppState& state, int catalog_index, int param_index, const std::wstring& value) {
+    if (catalog_index < 0 || param_index < 0) return;
+    EnsureParams(state);
+    const std::vector<indicator_catalog::ParamSpec>& schema = indicator_catalog::ParamSchema(catalog_index);
+    if ((size_t)param_index >= schema.size()) return;
+    const indicator_catalog::ParamSpec& spec = schema[(size_t)param_index];
+    if (spec.type != indicator_catalog::ParamType::Enum) return;
+
+    // 候选集之外的取值一律忽略（fivts::Params::get_str 不校验，靠这里保证）
+    bool allowed = false;
+    for (const std::wstring& option : spec.enum_opts) {
+        if (option == value) { allowed = true; break; }
+    }
+    if (!allowed) return;
+
+    indicator_catalog::ParamSet& set = state.indicator_params[(size_t)catalog_index];
+    if ((size_t)param_index >= set.slots.size()) return;
+    set.slots[(size_t)param_index].text = value;
+
+    RebuildCatalog(state, catalog_index);
+    UpdateWindowTitle(state);
+    InvalidateRect(state.hwnd, nullptr, FALSE);
+}
+
 void ResetParamEdit(AppState& state) {
     state.param_edit_row = -1;
     state.param_edit_catalog = -1;

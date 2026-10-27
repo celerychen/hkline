@@ -14,19 +14,35 @@
 namespace input_controller {
 
 // ---- 参数输入框（用户直接填写数值）----
-// 进入编辑态：预填当前值
+// 进入编辑态：按行的类型预填当前值。
+// 只有数值型（Int / Float）和 PeriodList 的某一项才进文本编辑态；
+// Bool 走点击切换，Enum 走候选弹层。
 static void BeginParamEdit(AppState& state, int row) {
     const int catalog = state.param_panel_catalog;
-    if (catalog < 0) return;
-    if (row < 0 || row >= (int)state.indicator_params[(size_t)catalog].size()) return;
+    if (catalog < 0 || row < 0) return;
+    if (row >= (int)state.param_row_bindings.size()) return;
 
-    state.param_edit_catalog = catalog;
-    state.param_edit_row = row;
-    const float v = state.indicator_params[(size_t)catalog][(size_t)row];
-    wchar_t buf[32];
-    if (std::fabs(v - std::round(v)) < 1e-4f) swprintf_s(buf, L"%d", (int)std::round(v));
-    else                                       swprintf_s(buf, L"%.2f", v);
-    state.param_edit_text = buf;
+    const AppState::ParamRowBinding& binding = state.param_row_bindings[(size_t)row];
+    const indicator_catalog::ParamSet& set = state.indicator_params[(size_t)catalog];
+    if ((size_t)binding.param_index >= set.slots.size()) return;
+    const indicator_catalog::ParamSlot& slot = set.slots[(size_t)binding.param_index];
+
+    if (binding.kind == (int)indicator_catalog::ParamType::Int ||
+        binding.kind == (int)indicator_catalog::ParamType::Float) {
+        wchar_t buf[32];
+        const float v = slot.num;
+        if (std::fabs(v - std::round(v)) < 1e-4f) swprintf_s(buf, L"%d", (int)std::round(v));
+        else                                       swprintf_s(buf, L"%.2f", v);
+        state.param_edit_catalog = catalog;
+        state.param_edit_row = row;
+        state.param_edit_text = buf;
+    } else if (binding.kind == (int)indicator_catalog::ParamType::PeriodList) {
+        if (binding.item_index < 0 || binding.item_index >= (int)slot.list.size()) return;
+        state.param_edit_catalog = catalog;
+        state.param_edit_row = row;
+        state.param_edit_text = std::to_wstring(slot.list[(size_t)binding.item_index]);
+    }
+    // Bool / Enum 不进文本编辑态
 }
 
 // 解析输入框文本并立即应用（夹到合法范围）；无法解析则保留原值
@@ -34,26 +50,41 @@ static void ApplyParamEditText(AppState& state) {
     const int catalog = state.param_edit_catalog;
     const int row     = state.param_edit_row;
     if (catalog < 0 || row < 0) return;
-    std::vector<float>& params = state.indicator_params[(size_t)catalog];
-    if (row >= (int)params.size() || state.param_edit_text.empty()) return;
+    if (row >= (int)state.param_row_bindings.size()) return;
+    if (state.param_edit_text.empty()) return;
 
-    wchar_t* end = nullptr;
-    const double dv = wcstod(state.param_edit_text.c_str(), &end);
-    if (end == state.param_edit_text.c_str()) return;        // 无法解析
-
-    const indicator_catalog::ParamSpec spec = indicator_catalog::ParamSpecAt(catalog, row);
-    float v = (float)dv;
-    if (v < spec.min) v = spec.min;
-    if (v > spec.max) v = spec.max;
-    params[(size_t)row] = v;
-
-    indicator_manager::RebuildCatalog(state, catalog);
-    indicator_manager::UpdateWindowTitle(state);
+    const AppState::ParamRowBinding& binding = state.param_row_bindings[(size_t)row];
+    indicator_manager::SetSlotFromText(state, catalog, binding.param_index,
+                                        binding.item_index, state.param_edit_text);
 }
 
 static void CommitParamEdit(AppState& state) {
     ApplyParamEditText(state);
     indicator_manager::ResetParamEdit(state);
+}
+
+// 枚举参数：点击后弹出候选列表（与主菜单同一套 Win32 机制）
+static void ShowEnumPicker(AppState& state, int param_index, HWND hwnd) {
+    const int catalog = state.param_panel_catalog;
+    if (catalog < 0 || param_index < 0) return;
+    const std::vector<indicator_catalog::ParamSpec>& schema = indicator_catalog::ParamSchema(catalog);
+    if ((size_t)param_index >= schema.size()) return;
+    const indicator_catalog::ParamSpec& spec = schema[(size_t)param_index];
+    if (spec.type != indicator_catalog::ParamType::Enum || spec.enum_opts.empty()) return;
+
+    HMENU menu = CreatePopupMenu();
+    for (size_t i = 0; i < spec.enum_opts.size(); ++i) {
+        AppendMenuW(menu, MF_STRING, 1000 + (int)i, spec.enum_opts[i].c_str());
+    }
+    POINT pt;
+    GetCursorPos(&pt);          // GetMessagePos 返回的是打包的 DWORD，需拆成 POINT
+    const int choice = TrackPopupMenu(menu, TPM_LEFTALIGN | TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                                      pt.x, pt.y, 0, hwnd, nullptr);
+    DestroyMenu(menu);
+    if (choice >= 1000 && choice < 1000 + (int)spec.enum_opts.size()) {
+        indicator_manager::SetSlotEnum(state, catalog, param_index,
+                                       spec.enum_opts[(size_t)(choice - 1000)]);
+    }
 }
 
 LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -238,36 +269,58 @@ LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     InvalidateRect(hwnd, nullptr, FALSE);
                     return 0;
                 }
-                // 点击输入框 -> 进入直接编辑
+                // 参数控件：按类型分派（复选框直接切换 / 枚举弹候选 / 数值进编辑态）
                 for (size_t i = 0; i < L.rows.size(); ++i) {
                     const ParamRowRects& r = L.rows[i];
-                    if (x >= (int)r.input_x0 && x <= (int)r.input_x1 &&
-                        y >= (int)r.input_y0 && y <= (int)r.input_y1) {
+                    if (x < (int)r.input_x0 || x > (int)r.input_x1) continue;
+                    if (y < (int)r.input_y0 || y > (int)r.input_y1) continue;
+                    const AppState::ParamRowBinding& binding = state.param_row_bindings[i];
+                    if (binding.kind == (int)indicator_catalog::ParamType::Bool) {
+                        const indicator_catalog::ParamSet& set =
+                            state.indicator_params[(size_t)state.param_panel_catalog];
+                        const bool value = !set.slots[(size_t)binding.param_index].flag;
+                        indicator_manager::SetSlotBool(state, state.param_panel_catalog,
+                                                       binding.param_index, value);
+                    } else if (binding.kind == (int)indicator_catalog::ParamType::Enum) {
+                        ShowEnumPicker(state, binding.param_index, hwnd);
+                    } else {
                         BeginParamEdit(state, (int)i);
-                        InvalidateRect(hwnd, nullptr, FALSE);
-                        return 0;
                     }
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
                 }
-                // 删除该条均线
+                // 删除该列表项
                 for (size_t i = 0; i < L.rows.size(); ++i) {
                     const ParamRowRects& r = L.rows[i];
                     if (!r.has_del) continue;
                     if (x >= (int)r.del_x0 && x <= (int)r.del_x1 &&
                         y >= (int)r.del_y0 && y <= (int)r.del_y1) {
-                        indicator_manager::RemoveParam(state, state.param_panel_catalog, (int)i);
+                        const AppState::ParamRowBinding& binding = state.param_row_bindings[i];
+                        indicator_manager::RemoveListItem(state, state.param_panel_catalog,
+                                                          binding.param_index, binding.item_index);
                         return 0;
                     }
                 }
-                // 添加一条均线
-                if (L.has_add && x >= (int)L.add_x0 && x <= (int)L.add_x1 &&
-                    y >= (int)L.add_y0 && y <= (int)L.add_y1) {
-                    indicator_manager::AddParam(state, state.param_panel_catalog);
-                    return 0;
+                // 追加一个列表项
+                for (size_t i = 0; i < L.rows.size(); ++i) {
+                    const ParamRowRects& r = L.rows[i];
+                    if (!r.has_add) continue;
+                    if (x >= (int)r.add_x0 && x <= (int)r.add_x1 &&
+                        y >= (int)r.add_y0 && y <= (int)r.add_y1) {
+                        const AppState::ParamRowBinding& binding = state.param_row_bindings[i];
+                        indicator_manager::AddListItem(state, state.param_panel_catalog,
+                                                       binding.param_index);
+                        return 0;
+                    }
                 }
+                // [−][+] 快速微调
                 for (const auto& b : L.buttons) {
                     if (x >= (int)b.x0 && x <= (int)b.x1 &&
                         y >= (int)b.y0 && y <= (int)b.y1) {
-                        indicator_manager::AdjustParam(state, state.param_panel_catalog, b.pi, b.plus ? 1 : -1);
+                        const AppState::ParamRowBinding& binding = state.param_row_bindings[(size_t)b.pi];
+                        indicator_manager::AdjustSlot(state, state.param_panel_catalog,
+                                                     binding.param_index, binding.item_index,
+                                                     b.action == 1 ? 1 : -1);
                         return 0;
                     }
                 }

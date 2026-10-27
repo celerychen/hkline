@@ -1,7 +1,21 @@
+// ============================================================
+// 指标目录实现
+//   * 20 个指标（来自参考 C++ 指标库，src/indicators/fiv_ts/）
+//   * 三级组织：4 分类 -> 15 组 -> 20 指标（对齐参考前端 FACTOR_CATEGORIES）
+//   * 类型化参数 schema（Int / Float / Bool / Enum / PeriodList）
+//   * Build 走 fivts::Registry，Table -> Result
+// ============================================================
 #include "IndicatorCatalog.h"
+
 #include <algorithm>
 #include <cmath>
-#include <cwctype>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <string>
+
+#include "indicators/fiv_ts/fiv_ts_indicator.h"
+#include "indicators/fiv_ts/fiv_ts_zigzag.h"
 
 namespace indicator_catalog {
 
@@ -11,436 +25,658 @@ D2D1_COLOR_F Col(unsigned r, unsigned g, unsigned b, float a = 1.f) {
     return D2D1::ColorF(r / 255.f, g / 255.f, b / 255.f, a);
 }
 
-// 常用线色（与主程序保持同一套观感）
 const D2D1_COLOR_F kYellow = Col(255, 220, 120);
 const D2D1_COLOR_F kCyan   = Col(120, 200, 255);
 const D2D1_COLOR_F kPurple = Col(220, 130, 255);
 const D2D1_COLOR_F kWhite  = Col(225, 230, 240);
-const D2D1_COLOR_F kPink   = Col(255, 120, 200);   // EMA 第三线（与 MA 的紫色区分）
-const D2D1_COLOR_F kBlue   = Col( 60, 110, 230);   // BOLL 上下轨（深蓝，与 MA 的浅天蓝区分）
+const D2D1_COLOR_F kBlue   = Col( 60, 110, 230);
+const D2D1_COLOR_F kSky    = Col( 90, 170, 255);
 const D2D1_COLOR_F kOrange = Col(255, 160, 60);
 const D2D1_COLOR_F kRed    = Col(230, 60, 60);
-const D2D1_COLOR_F kGreen  = Col(0, 180, 120);
+const D2D1_COLOR_F kGreen  = Col(  0, 180, 120);
 
-// ---------------- 小工具 ----------------
-formula::Series MakeSeries(const formula::FnCtx& ctx, char which) {
-    formula::Series series;
-    series.Alloc(ctx.n);
-    for (int i = 0; i < ctx.n; ++i) {
-        switch (which) {
-            case 'O': series[i] = ctx.Open(i);   break;
-            case 'H': series[i] = ctx.High(i);   break;
-            case 'L': series[i] = ctx.Low(i);    break;
-            case 'V': series[i] = ctx.Volume(i); break;
-            default:  series[i] = ctx.Close(i);  break;
-        }
-    }
-    return series;
+const D2D1_COLOR_F kMaPalette[] = {
+    Col(120, 200, 255), Col(255, 200,  60), Col(220, 130, 255), Col( 90, 230, 160),
+    Col(255, 140, 100), Col(160, 160, 255), Col(240, 220, 120), Col(120, 230, 230),
+    Col(230, 160, 200), Col(180, 200, 140),
+};
+const D2D1_COLOR_F kEmaPalette[] = {
+    Col(255, 160,  60), Col(255, 120, 200), Col(120, 230, 180), Col(200, 160, 255),
+    Col(255, 220, 120), Col(140, 200, 255), Col(230, 130, 130), Col(170, 230, 160),
+    Col(220, 200, 140), Col(150, 180, 240),
+};
+const D2D1_COLOR_F kVolPalette[] = {
+    Col(255, 200,  80), Col(120, 200, 255), Col(220, 130, 255), Col(160, 230, 160),
+    Col(255, 150, 120), Col(170, 170, 255), Col(230, 210, 130), Col(130, 220, 220),
+    Col(230, 160, 200), Col(190, 210, 150),
+};
+
+template <size_t N>
+D2D1_COLOR_F PaletteAt(const D2D1_COLOR_F (&pal)[N], size_t idx) {
+    return pal[idx % N];
 }
 
-void RunMA(const formula::FnCtx& ctx, const formula::Series& source, int period,
-           std::vector<float>& out) {
-    formula::Series result;
-    result.Alloc(ctx.n);
-    formula::Arg args[2] = { formula::Arg::S(&source), formula::Arg::C((float)period) };
-    formula::ma::MA(ctx, args, 2, result.v.data(), ctx.n);
-    out = result.v;
-}
-
-void RunEMA(const formula::FnCtx& ctx, const formula::Series& source, int period,
-            std::vector<float>& out) {
-    formula::Series result;
-    result.Alloc(ctx.n);
-    formula::Arg args[2] = { formula::Arg::S(&source), formula::Arg::C((float)period) };
-    formula::ma::EMA(ctx, args, 2, result.v.data(), ctx.n);
-    out = result.v;
-}
-
-void AddLine(Result& result, const std::vector<float>& values, D2D1_COLOR_F color,
-             LineStyle style = LineStyle::Line) {
-    result.lines.push_back(values);
-    result.colors.push_back(color);
-    result.styles.push_back(style);
-}
-
-// 把参数值格式化成可读字符串（整数去小数，否则保留两位）
-std::wstring FmtParam(float v) {
-    if (std::fabs(v - std::round(v)) < 1e-4f) {
-        wchar_t b[32]; swprintf_s(b, L"%d", (int)std::round(v)); return b;
-    }
-    wchar_t b[32]; swprintf_s(b, L"%.2f", v); return b;
-}
-
-int AsInt(float v) { return (int)std::round(v); }
-
-// ---------------- 目录表 ----------------
+// ── 目录表：20 个指标 ──
 const Entry kEntries[] = {
-    { L"MA",   L"均线 MA(5,10,20)",       Placement::MainOverlay },
-    { L"EMA",  L"指数均线 EMA(12,26)",    Placement::MainOverlay },
-    { L"BOLL", L"布林带 BOLL(20,2)",      Placement::MainOverlay },
-    { L"VOL",  L"成交量 VOL(5,10,20)",    Placement::SubPane },
-    { L"MACD", L"MACD(12,26,9)",          Placement::SubPane },
-    { L"KDJ",  L"随机指标 KDJ(9,3,3)",    Placement::SubPane },
-    { L"RSI",  L"相对强弱 RSI(6,12,24)",  Placement::SubPane },
-    { L"DMI",  L"趋向指标 DMI(14,6)",     Placement::SubPane },
-    { L"CCI",  L"顺势指标 CCI(14)",       Placement::SubPane },
-    { L"WR",   L"威廉指标 WR(10)",        Placement::SubPane },
-    { L"BIAS", L"乖离率 BIAS(6,12,24)",   Placement::SubPane },
-    { L"OBV",  L"能量潮 OBV",             Placement::SubPane },
-    { L"TRIX", L"三重指数 TRIX(12,9)",    Placement::SubPane },
-    { L"PSY",  L"心理线 PSY(12,6)",       Placement::SubPane },
-    { L"ATR",  L"真实波幅 ATR(14)",       Placement::SubPane },
-    { L"ROC",  L"变动率 ROC(12,6)",       Placement::SubPane },
-    { L"MTM",  L"动量 MTM(12,6)",         Placement::SubPane },
+    // code          name                    placement           style
+    { L"MA",         L"普通MA均线",          Placement::MainOverlay, StyleKind::Ma },
+    { L"EMA",        L"指数EMA均线",         Placement::MainOverlay, StyleKind::Ema },
+    { L"IIR",        L"低通IIR滤波",         Placement::MainOverlay, StyleKind::Ema },
+    { L"ONE_EURO",   L"OneEuro自适应",       Placement::MainOverlay, StyleKind::Ema },
+    { L"JMA",        L"JMA 自适应均线",      Placement::MainOverlay, StyleKind::Ema },
+    { L"MA_SLOPE",   L"均线斜率",            Placement::MainOverlay, StyleKind::MaSlope },
+    { L"SUPERTREND", L"超级趋势",            Placement::MainOverlay, StyleKind::Supertrend },
+
+    { L"MACD",       L"MACD 因子",           Placement::SubPane, StyleKind::Macd },
+    { L"RSI",        L"RSI动量",             Placement::SubPane, StyleKind::Ma },
+    { L"KDJ",        L"KDJ因子",             Placement::SubPane, StyleKind::Kdj },
+    { L"DMX",        L"DMX 双极性方向指标",  Placement::SubPane, StyleKind::Single },
+
+    { L"BOLL",       L"BOLL带",              Placement::MainOverlay, StyleKind::Boll },
+    { L"DONCHIAN",   L"唐奇安通道",          Placement::MainOverlay, StyleKind::Donchian },
+    { L"VOL",        L"成交量VOL",           Placement::SubPane, StyleKind::Vol },
+    { L"YZ_VOLATILITY", L"YZ波动率",          Placement::SubPane, StyleKind::Single },
+    { L"CHOP",       L"CHOP 震荡指标",       Placement::SubPane, StyleKind::Single },
+
+    { L"MA_INVERSE", L"均值回归",            Placement::MainOverlay, StyleKind::MaInverse },
+    { L"RSRS",       L"RSRS因子",            Placement::SubPane, StyleKind::Rsrs },
+    { L"ZIGZAG",     L"ZigZag 之字转向",     Placement::MainOverlay, StyleKind::Zigzag },
+
+    { L"ATR",        L"ATR 波动率",          Placement::SubPane, StyleKind::Atr },
 };
 const int kEntryCount = (int)(sizeof(kEntries) / sizeof(kEntries[0]));
 
-// ---------------- 参数表 ----------------
-// 顺序与 Build* 读取 p[0],p[1]... 一一对应
-const ParamSpec* SchemaOf(int index, std::vector<ParamSpec>& storage) {
-    storage.clear();
-    switch (index) {
-        case 0:  storage = { {L"M1",1,250,1,5}, {L"M2",1,250,1,10}, {L"M3",1,250,1,20} }; break;
-        case 1:  storage = { {L"M1",1,250,1,12}, {L"M2",1,250,1,26} }; break;
-        case 2:  storage = { {L"N",2,120,1,20}, {L"P",0.5f,5.f,0.5f,2.f} }; break;
-        case 3:  storage = { {L"M1",1,250,1,5}, {L"M2",1,250,1,10}, {L"M3",1,250,1,20} }; break; // 成交均量线（同 MA 参数，叠加到成交量子图）
-        case 4:  storage = { {L"SHORT",2,100,1,12}, {L"LONG",3,200,1,26}, {L"M",2,60,1,9} }; break;
-        case 5:  storage = { {L"N",2,100,1,9}, {L"M1",2,30,1,3}, {L"M2",2,30,1,3} }; break;
-        case 6:  storage = { {L"M1",2,100,1,6}, {L"M2",2,100,1,12}, {L"M3",2,100,1,24} }; break;
-        case 7:  storage = { {L"N",2,60,1,14}, {L"M",2,30,1,6} }; break;
-        case 8:  storage = { {L"N",2,100,1,14} }; break;
-        case 9:  storage = { {L"N",2,100,1,10} }; break;
-        case 10: storage = { {L"M1",2,100,1,6}, {L"M2",2,100,1,12}, {L"M3",2,100,1,24} }; break;
-        case 11: break; // OBV 无参数
-        case 12: storage = { {L"N",2,60,1,12}, {L"M",2,30,1,9} }; break;
-        case 13: storage = { {L"N",2,60,1,12}, {L"M",2,30,1,6} }; break;
-        case 14: storage = { {L"N",2,100,1,14} }; break;
-        case 15: storage = { {L"N",2,100,1,12}, {L"M",2,30,1,6} }; break;
-        case 16: storage = { {L"N",2,100,1,12}, {L"M",2,30,1,6} }; break;
-        default: break;
+// ── 指标组表（内含 Entry 索引）──
+const Group kGroups[] = {
+    { L"avg",           L"均线类因子",         { 0, 1, 2, 3, 4 } },  // MA EMA IIR ONE_EURO JMA
+    { L"MA_SLOPE",      L"均线斜率",           { 5 } },
+    { L"SUPERTREND",    L"超级趋势",           { 6 } },
+    { L"macd",          L"MACD 因子",          { 7 } },
+    { L"RSI",           L"RSI动量",            { 8 } },
+    { L"KDJ",           L"KDJ因子",            { 9 } },
+    { L"DMX",           L"DMX 双极性方向指标", { 10 } },
+    { L"BOLL",          L"BOLL带",             { 11 } },
+    { L"DONCHIAN",      L"唐奇安通道",         { 12 } },
+    { L"VOL",           L"成交量VOL",          { 13 } },
+    { L"YZ_VOLATILITY", L"YZ波动率",           { 14 } },
+    { L"CHOP",          L"CHOP 震荡指标",      { 15 } },
+    { L"MA_INVERSE",    L"均值回归",           { 16 } },
+    { L"RSRS",          L"RSRS因子",           { 17 } },
+    { L"ZIGZAG",        L"ZigZag 之字转向",    { 18 } },
+};
+const int kGroupCount = (int)(sizeof(kGroups) / sizeof(kGroups[0]));
+
+// ── 分类表（4 类，对齐 frontend/main.js:1369）──
+const Category kCategories[] = {
+    { L"trend",    L"均线与趋势类", { 0, 1, 2 } },
+    { L"momentum", L"动量与摆动类", { 3, 4, 5, 6 } },
+    { L"channel",  L"通道与波动类", { 7, 8, 9, 10, 11 } },
+    { L"pattern",  L"形态与统计类", { 12, 13, 14 } },
+};
+const int kCategoryCount = (int)(sizeof(kCategories) / sizeof(kCategories[0]));
+
+// ── 参数 schema ──
+// 默认值来源：src/indicators/fiv_ts/fiv_ts_adapters.cpp 的 p.get_xxx(key, def)
+// 枚举候选只列 C++ 实际支持的取值（缺失分支见文档 13_ §1.4 / 14_ §4）。
+std::vector<ParamSpec> MakeSchema(int index) {
+    const std::wstring code = kEntries[index].code;
+    std::vector<ParamSpec> schema;
+
+    if (code == L"MA" || code == L"EMA" || code == L"RSI" || code == L"MA_SLOPE" || code == L"VOL") {
+        schema.push_back(MakePeriodList(L"周期", "periods", {5, 10, 20, 30, 60}, 10));
+    } else if (code == L"IIR") {
+        schema.push_back(MakePeriodList(L"周期", "periods", {5, 10, 20, 30, 60}, 10));
+        schema.push_back(MakeFloat(L"beta", "beta", 0.25f, 0.f, 0.99f, 0.05f));
+    } else if (code == L"ONE_EURO") {
+        schema.push_back(MakePeriodList(L"周期", "periods", {5, 10, 20, 30, 60}, 10));
+        schema.push_back(MakeFloat(L"beta", "beta", 0.05f, 0.f, 0.99f, 0.01f));
+    } else if (code == L"JMA") {
+        schema.push_back(MakePeriodList(L"周期", "periods", {7, 14, 28}, 10));
+        schema.push_back(MakeFloat(L"phase", "phase", 0.f, -100.f, 100.f, 1.f));
+    } else if (code == L"BOLL") {
+        schema.push_back(MakeInt(L"周期", "period", 20.f, 2.f, 500.f));
+        schema.push_back(MakeFloat(L"标准差倍数", "std_dev", 2.f, 0.1f, 5.f, 0.1f));
+    } else if (code == L"DONCHIAN") {
+        schema.push_back(MakeInt(L"周期", "window", 20.f, 2.f, 500.f));
+    } else if (code == L"MACD") {
+        schema.push_back(MakeInt(L"快线", "fast", 12.f, 1.f, 500.f));
+        schema.push_back(MakeInt(L"慢线", "slow", 26.f, 1.f, 500.f));
+        schema.push_back(MakeInt(L"信号", "signal", 9.f, 1.f, 500.f));
+    } else if (code == L"KDJ") {
+        schema.push_back(MakeInt(L"N周期", "period", 9.f, 2.f, 500.f));
+    } else if (code == L"YZ_VOLATILITY") {
+        schema.push_back(MakeInt(L"窗口周期", "window", 20.f, 2.f, 500.f));
+        schema.push_back(MakeBool(L"年化", "annualize", false));
+    } else if (code == L"CHOP") {
+        schema.push_back(MakeInt(L"窗口周期", "window", 14.f, 2.f, 500.f));
+        schema.push_back(MakeEnum(L"均线类型", "ma_type", {L"MA", L"EMA", L"NONE"}, L"MA"));
+        schema.push_back(MakeInt(L"均线周期", "ma_period", 9.f, 1.f, 500.f));
+    } else if (code == L"DMX") {
+        schema.push_back(MakeInt(L"窗口周期", "window", 14.f, 2.f, 500.f));
+        schema.push_back(MakeEnum(L"平滑类型", "ma_type", {L"MA", L"EMA"}, L"EMA"));
+    } else if (code == L"MA_INVERSE") {
+        schema.push_back(MakeEnum(L"均线类型", "ma_type", {L"MA", L"EMA", L"JMA"}, L"MA"));
+        schema.push_back(MakeInt(L"均线周期 N", "N", 20.f, 1.f, 500.f));
+        schema.push_back(MakeInt(L"统计窗口 M", "M", 60.f, 2.f, 1000.f));
+        schema.push_back(MakeEnum(L"分布假设", "dist",
+                                  {L"GAUSS", L"LOGGAUSS", L"NONPARAM"}, L"GAUSS"));
+        schema.push_back(MakeEnum(L"平滑方式", "smooth", {L"JMA", L"NONE"}, L"JMA"));
+        schema.push_back(MakeFloat(L"beta", "beta", 0.25f, 0.f, 0.99f, 0.05f));
+        schema.push_back(MakeFloat(L"phase", "phase", 0.f, -100.f, 100.f, 1.f));
+    } else if (code == L"RSRS") {
+        schema.push_back(MakeInt(L"回归窗口 N", "N", 18.f, 3.f, 500.f));
+        schema.push_back(MakeInt(L"标准化窗口 M", "M", 600.f, 10.f, 2000.f));
+    } else if (code == L"ZIGZAG") {
+        schema.push_back(MakeInt(L"深度", "depth", 12.f, 1.f, 500.f));
+        schema.push_back(MakeFloat(L"偏离百分比", "deviation", 5.f, 0.1f, 100.f, 0.5f));
+        schema.push_back(MakeInt(L"回退根数", "backstep", 3.f, 1.f, 100.f));
+    } else if (code == L"SUPERTREND") {
+        schema.push_back(MakeInt(L"ATR周期", "atr_period", 10.f, 1.f, 500.f));
+        schema.push_back(MakeFloat(L"倍数", "multiplier", 3.f, 0.1f, 10.f, 0.1f));
+    } else if (code == L"ATR") {
+        schema.push_back(MakeInt(L"周期", "period", 14.f, 1.f, 500.f));
     }
-    return storage.data();
+    return schema;
+}
+
+const std::vector<ParamSpec>& SchemaRef(int index) {
+    static std::vector<std::vector<ParamSpec>> cache;
+    static bool built = false;
+    if (!built) {
+        cache.resize((size_t)kEntryCount);
+        for (int i = 0; i < kEntryCount; ++i) cache[(size_t)i] = MakeSchema(i);
+        built = true;
+    }
+    return cache[(size_t)index];
+}
+
+// ── 宽字符 → UTF-8（fivts::Params 用 std::string）──
+std::string NarrowUtf8(const std::wstring& text) {
+    if (text.empty()) return std::string();
+    const int need = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    if (need <= 1) return std::string();
+    std::string out((size_t)(need - 1), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1, &out[0], need, nullptr, nullptr);
+    return out;
+}
+
+// ASCII 窄串 -> 宽串（MSVC 不允许 const char* 隐式转 wstring）
+std::wstring AsciiToWide(const char* text) {
+    if (text == nullptr) return std::wstring();
+    const int need = MultiByteToWideChar(CP_UTF8, 0, text, -1, nullptr, 0);
+    if (need <= 1) return std::wstring();
+    std::wstring out((size_t)(need - 1), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text, -1, &out[0], need - 1);
+    return out;
 }
 
 std::wstring Upper(const std::wstring& text) {
-    std::wstring result = text;
-    for (wchar_t& ch : result) ch = (wchar_t)std::towupper(ch);
-    return result;
-}
-
-// ---------------- 各指标的计算（参数化）----------------
-// 可变长均线类指标（MA/EMA/VOL）的配色：按参数顺序依次取用，超出则循环
-// 最多 10 条：每组起始色不同（MA 黄起、EMA 橙起、VOL 白起），叠加时互不撞色
-static const D2D1_COLOR_F kMaPalette[]  = {
-    kYellow, kCyan, kPurple, Col(255,140,90), Col(140,250,180),
-    Col(210,215,230), Col(255,130,200), Col(80,220,220), Col(180,220,100), Col(170,150,255)
-};
-static const D2D1_COLOR_F kEmaPalette[] = {
-    kOrange, kPink, Col(140,250,180), Col(210,215,230), kPurple,
-    Col(255,140,90), Col(80,220,220), Col(255,220,120), Col(180,220,100), Col(140,180,255)
-};
-static const D2D1_COLOR_F kVolPalette[] = {
-    kWhite, kYellow, kPurple, Col(140,250,180), Col(255,140,90),
-    Col(210,215,230), Col(255,130,200), Col(80,220,220), Col(180,220,100), Col(170,150,255)
-};
-template <size_t N>
-static D2D1_COLOR_F PaletteAt(const D2D1_COLOR_F (&pal)[N], size_t i) { return pal[i % N]; }
-
-// 把参数值列表拼成 "5,10,20"（支持用户增删后的可变条数）
-static std::wstring FmtParams(const std::vector<float>& p) {
-    std::wstring s;
-    for (size_t i = 0; i < p.size(); ++i) { if (i) s += L"," ; s += FmtParam(p[i]); }
-    return s;
-}
-
-bool BuildMA(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
-    const formula::Series close = MakeSeries(ctx, 'C');
-    std::vector<float> line;
-    // 均线条数由用户增删决定（默认 3 条）；p 为空时回退默认
-    const std::vector<float> pv = p.empty() ? std::vector<float>{ 5.f, 10.f, 20.f } : p;
-    for (size_t i = 0; i < pv.size(); ++i) {
-        RunMA(ctx, close, AsInt(pv[i]), line);
-        AddLine(out, line, PaletteAt(kMaPalette, i));
+    std::wstring out = text;
+    for (wchar_t& ch : out) {
+        if (ch >= L'a' && ch <= L'z') ch = (wchar_t)(ch - L'a' + L'A');
     }
-    out.title = L"MA(" + FmtParams(pv) + L")";
-    return true;
+    return out;
 }
 
-bool BuildEMA(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
-    const formula::Series close = MakeSeries(ctx, 'C');
-    std::vector<float> line;
-    // EMA 换一套色系（橙/粉…）；不用绿色，避免与 K 线绿混淆；条数可变
-    const std::vector<float> pv = p.empty() ? std::vector<float>{ 12.f, 26.f } : p;
-    for (size_t i = 0; i < pv.size(); ++i) {
-        RunEMA(ctx, close, AsInt(pv[i]), line);
-        AddLine(out, line, PaletteAt(kEmaPalette, i));
+// 把一个参数槽序列化成 kv 字符串（自检与 fivts 序列化共用同一套规则）
+std::string SerializeSlot(const ParamSpec& spec, const ParamSlot& slot) {
+    char buf[64];
+    switch (spec.type) {
+        case ParamType::Int:
+            std::snprintf(buf, sizeof(buf), "%d", (int)std::lround(slot.num));
+            return std::string(buf);
+        case ParamType::Float:
+            std::snprintf(buf, sizeof(buf), "%g", (double)slot.num);
+            return std::string(buf);
+        case ParamType::Bool:
+            return slot.flag ? std::string("true") : std::string("false");
+        case ParamType::Enum:
+            return NarrowUtf8(slot.text);
+        case ParamType::PeriodList: {
+            std::string joined;
+            for (size_t k = 0; k < slot.list.size(); ++k) {
+                if (k) joined += ",";
+                joined += std::to_string(slot.list[k]);
+            }
+            return joined;
+        }
     }
-    out.title = L"EMA(" + FmtParams(pv) + L")";
-    return true;
-}
-
-bool BuildBOLL(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
-    const formula::ind::BOLLResult boll = formula::ind::CalcBOLL(ctx, p[0], p[1]);
-    // BOLL 用蓝/白/蓝，与 MA、EMA 叠加时可分辨
-    AddLine(out, boll.up.v,  kBlue);
-    AddLine(out, boll.mid.v, kWhite);
-    AddLine(out, boll.dn.v,  kBlue);
-    out.title = L"BOLL(" + FmtParam(p[0]) + L"," + FmtParam(p[1]) + L")";
-    return true;
-}
-
-bool BuildVOL(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
-    const formula::Series volume = MakeSeries(ctx, 'V');
-    // 成交量柱（按 K 线涨跌取色：红涨绿跌）
-    AddLine(out, volume.v, kCyan, LineStyle::BarByUpDown);
-    // 成交均量线：用与均线相同的参数（M1/M2/M3 周期），叠加到成交量子图
-    std::vector<float> line;
-    // 均量线条数由用户增删决定（默认 3 条）
-    const std::vector<float> pv = p.empty() ? std::vector<float>{ 5.f, 10.f, 20.f } : p;
-    for (size_t i = 0; i < pv.size(); ++i) {
-        RunMA(ctx, volume, AsInt(pv[i]), line);
-        AddLine(out, line, PaletteAt(kVolPalette, i));
-    }
-    out.title = L"VOL(" + FmtParams(pv) + L")";
-    out.from_zero = true;          // 量程从 0 起
-    out.baseline = 0.f;
-    return true;
-}
-
-bool BuildMACD(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
-    const formula::ind::MACDResult macd = formula::ind::CalcMACD(ctx, p[0], p[1], p[2]);
-
-    // MACD 柱走 STICKLINE（通达信经典画法）：0 → MACD 值，按正负双色
-    // 这也是"用 STICKLINE 把特定指标画到子图"的落地样例
-    const int n = ctx.n;
-    out.stick.used   = true;
-    out.stick.cond.Alloc(n);
-    out.stick.price1.Alloc(n);
-    out.stick.price2 = macd.bar;
-    for (int i = 0; i < n; ++i) {
-        out.stick.cond[i]   = 1.f;    // 每根都画（无效值由 STICKLINE 侧逐根过滤）
-        out.stick.price1[i] = 0.f;    // 从 0 起画
-    }
-    out.stick.width   = 6.f;
-    out.stick.empty   = false;
-    out.stick.by_sign = true;
-    out.stick.color   = kRed;         // 正
-    out.stick.color2  = kGreen;       // 负
-
-    AddLine(out, macd.dif.v, kYellow);
-    AddLine(out, macd.dea.v, kCyan);
-    out.title = L"MACD(" + FmtParam(p[0]) + L"," + FmtParam(p[1]) + L"," + FmtParam(p[2]) + L")";
-    out.baseline = 0.f;
-    out.show_zero_line = true;
-    return true;
-}
-
-bool BuildKDJ(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
-    const formula::ind::KDJResult kdj = formula::ind::CalcKDJ(ctx, p[0], p[1], p[2]);
-    AddLine(out, kdj.k.v, kYellow);
-    AddLine(out, kdj.d.v, kCyan);
-    AddLine(out, kdj.j.v, kPurple);
-    out.title = L"KDJ(" + FmtParam(p[0]) + L"," + FmtParam(p[1]) + L"," + FmtParam(p[2]) + L")";
-    return true;
-}
-
-bool BuildRSI(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
-    AddLine(out, formula::ind::RSI(ctx, p[0]).v,  kYellow);
-    AddLine(out, formula::ind::RSI(ctx, p[1]).v,  kCyan);
-    AddLine(out, formula::ind::RSI(ctx, p[2]).v,  kPurple);
-    out.title = L"RSI(" + FmtParam(p[0]) + L"," + FmtParam(p[1]) + L"," + FmtParam(p[2]) + L")";
-    out.fixed_range = true;        // RSI 天然 0~100
-    out.range_min = 0.f;
-    out.range_max = 100.f;
-    return true;
-}
-
-bool BuildDMI(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
-    const formula::ind::DMIResult dmi = formula::ind::CalcDMI(ctx, p[0], p[1]);
-    AddLine(out, dmi.pdi.v,  kYellow);
-    AddLine(out, dmi.mdi.v,  kCyan);
-    AddLine(out, dmi.adx.v,  kPurple);
-    AddLine(out, dmi.adxr.v, kGreen);
-    out.title = L"DMI(" + FmtParam(p[0]) + L"," + FmtParam(p[1]) + L")";
-    return true;
-}
-
-bool BuildCCI(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
-    AddLine(out, formula::ind::CCI(ctx, p[0]).v, kYellow);
-    out.title = L"CCI(" + FmtParam(p[0]) + L")";
-    out.show_zero_line = true;
-    return true;
-}
-
-bool BuildWR(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
-    AddLine(out, formula::ind::WR(ctx, p[0]).v, kCyan);
-    out.title = L"WR(" + FmtParam(p[0]) + L")";
-    out.fixed_range = true;        // WR 天然 0~100
-    out.range_min = 0.f;
-    out.range_max = 100.f;
-    return true;
-}
-
-bool BuildBIAS(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
-    AddLine(out, formula::ind::BIAS(ctx, p[0]).v,  kYellow);
-    AddLine(out, formula::ind::BIAS(ctx, p[1]).v,  kCyan);
-    AddLine(out, formula::ind::BIAS(ctx, p[2]).v,  kPurple);
-    out.title = L"BIAS(" + FmtParam(p[0]) + L"," + FmtParam(p[1]) + L"," + FmtParam(p[2]) + L")";
-    out.show_zero_line = true;
-    return true;
-}
-
-bool BuildOBV(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
-    (void)p;
-    AddLine(out, formula::ind::OBV(ctx).v, kYellow);
-    out.title = L"OBV";
-    return true;
-}
-
-bool BuildTRIX(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
-    const formula::ind::TRIXResult trix = formula::ind::CalcTRIX(ctx, p[0], p[1]);
-    AddLine(out, trix.trix.v, kYellow);
-    AddLine(out, trix.ma.v,   kCyan);
-    out.title = L"TRIX(" + FmtParam(p[0]) + L"," + FmtParam(p[1]) + L")";
-    out.show_zero_line = true;
-    return true;
-}
-
-bool BuildPSY(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
-    const formula::ind::PSYResult psy = formula::ind::CalcPSY(ctx, p[0], p[1]);
-    AddLine(out, psy.psy.v, kYellow);
-    AddLine(out, psy.ma.v,  kCyan);
-    out.title = L"PSY(" + FmtParam(p[0]) + L"," + FmtParam(p[1]) + L")";
-    out.fixed_range = true;
-    out.range_min = 0.f;
-    out.range_max = 100.f;
-    return true;
-}
-
-bool BuildATR(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
-    AddLine(out, formula::ind::ATR(ctx, p[0]).v, kOrange);
-    out.title = L"ATR(" + FmtParam(p[0]) + L")";
-    out.from_zero = true;
-    return true;
-}
-
-bool BuildROC(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
-    const formula::ind::ROCResult roc = formula::ind::CalcROC(ctx, p[0], p[1]);
-    AddLine(out, roc.roc.v, kYellow);
-    AddLine(out, roc.ma.v,  kCyan);
-    out.title = L"ROC(" + FmtParam(p[0]) + L"," + FmtParam(p[1]) + L")";
-    out.show_zero_line = true;
-    return true;
-}
-
-bool BuildMTM(const formula::FnCtx& ctx, const std::vector<float>& p, Result& out) {
-    const formula::ind::MTMResult mtm = formula::ind::CalcMTM(ctx, p[0], p[1]);
-    AddLine(out, mtm.mtm.v, kYellow);
-    AddLine(out, mtm.ma.v,  kCyan);
-    out.title = L"MTM(" + FmtParam(p[0]) + L"," + FmtParam(p[1]) + L")";
-    out.show_zero_line = true;
-    return true;
+    return std::string();
 }
 
 } // namespace
 
+// ============================================================
+// ParamSpec 工厂
+// ============================================================
+ParamSpec MakeInt(std::wstring name, std::string key, float def,
+                  float min_val, float max_val, float step) {
+    ParamSpec spec;
+    spec.name = std::move(name);
+    spec.key = std::move(key);
+    spec.type = ParamType::Int;
+    spec.num_def = def; spec.num_min = min_val; spec.num_max = max_val; spec.num_step = step;
+    return spec;
+}
+
+ParamSpec MakeFloat(std::wstring name, std::string key, float def,
+                    float min_val, float max_val, float step) {
+    ParamSpec spec;
+    spec.name = std::move(name);
+    spec.key = std::move(key);
+    spec.type = ParamType::Float;
+    spec.num_def = def; spec.num_min = min_val; spec.num_max = max_val; spec.num_step = step;
+    return spec;
+}
+
+ParamSpec MakeBool(std::wstring name, std::string key, bool def) {
+    ParamSpec spec;
+    spec.name = std::move(name);
+    spec.key = std::move(key);
+    spec.type = ParamType::Bool;
+    spec.bool_def = def;
+    return spec;
+}
+
+ParamSpec MakeEnum(std::wstring name, std::string key,
+                   std::vector<std::wstring> options, std::wstring def) {
+    ParamSpec spec;
+    spec.name = std::move(name);
+    spec.key = std::move(key);
+    spec.type = ParamType::Enum;
+    spec.enum_opts = std::move(options);
+    spec.enum_def = std::move(def);
+    return spec;
+}
+
+ParamSpec MakePeriodList(std::wstring name, std::string key,
+                         std::vector<int> defaults, int max_count) {
+    ParamSpec spec;
+    spec.name = std::move(name);
+    spec.key = std::move(key);
+    spec.type = ParamType::PeriodList;
+    spec.list_def = std::move(defaults);
+    spec.list_max = max_count;
+    return spec;
+}
+
+// ============================================================
+// 目录查询
+// ============================================================
 int Count() { return kEntryCount; }
 
 const Entry& At(int index) {
-    if (index < 0 || index >= kEntryCount) return kEntries[0];
-    return kEntries[index];
+    const int clamped = (index < 0) ? 0 : (index >= kEntryCount ? kEntryCount - 1 : index);
+    return kEntries[clamped];
 }
 
 int FindByCode(const std::wstring& text) {
-    const std::wstring upper = Upper(text);
+    const std::wstring key = Upper(text);
     for (int i = 0; i < kEntryCount; ++i) {
-        if (upper == kEntries[i].code) return i;
+        if (Upper(kEntries[i].code) == key) return i;
     }
     return -1;
 }
 
 std::vector<int> Search(const std::wstring& text) {
-    std::vector<int> matched;
-    const std::wstring upper = Upper(text);
+    std::vector<int> hits;
+    if (text.empty()) return hits;
+    const std::wstring key = Upper(text);
     for (int i = 0; i < kEntryCount; ++i) {
         const std::wstring code = Upper(kEntries[i].code);
-        if (upper.empty() || code.find(upper) != std::wstring::npos)
-            matched.push_back(i);
+        const std::wstring name = kEntries[i].name;
+        if (code.find(key) != std::wstring::npos || name.find(text) != std::wstring::npos) {
+            hits.push_back(i);
+        }
     }
-    return matched;
+    return hits;
 }
 
-std::vector<ParamSpec> ParamSchema(int index) {
-    std::vector<ParamSpec> storage;
-    SchemaOf(index, storage);
-    return storage;
+int CategoryCount() { return kCategoryCount; }
+const Category& CategoryAt(int index) {
+    const int clamped = (index < 0) ? 0 : (index >= kCategoryCount ? kCategoryCount - 1 : index);
+    return kCategories[clamped];
+}
+int GroupCount() { return kGroupCount; }
+const Group& GroupAt(int index) {
+    const int clamped = (index < 0) ? 0 : (index >= kGroupCount ? kGroupCount - 1 : index);
+    return kGroups[clamped];
 }
 
-bool ParamCountEditable(int index) {
-    // MA(0) / EMA(1) / VOL(3)：本质都是"N 条均线"，条数由用户增删
-    return index == 0 || index == 1 || index == 3;
-}
+// ============================================================
+// 参数
+// ============================================================
+const std::vector<ParamSpec>& ParamSchema(int index) { return SchemaRef(index); }
 
-int ParamMaxCount(int index) {
-    if (!ParamCountEditable(index)) return (int)ParamSchema(index).size();
-    return 10;                       // 均线最多 10 根
-}
-
-ParamSpec ParamSpecAt(int index, int i) {
-    static const wchar_t* kNames[] = { L"M1", L"M2", L"M3", L"M4",  L"M5",
-                                       L"M6", L"M7", L"M8", L"M9", L"M10" };
-    std::vector<ParamSpec> schema;
-    SchemaOf(index, schema);
-    if (schema.empty()) return ParamSpec{ L"", 0.f, 0.f, 0.f, 0.f };
-    if (i >= 0 && i < (int)schema.size()) return schema[(size_t)i];
-    // 超出静态定义的部分（用户新增的均线）：按模板生成名称与取值范围
-    const ParamSpec& tpl = schema.back();
-    const wchar_t* nm = (i >= 0 && i < 10) ? kNames[i] : L"M?";
-    return ParamSpec{ nm, tpl.min, tpl.max, tpl.step, tpl.def };
-}
-
-std::wstring ParamTitle(int index, const std::vector<float>& params) {
-    const Entry& e = At(index);
-    std::vector<ParamSpec> schema;
-    SchemaOf(index, schema);
-    if (schema.empty()) return std::wstring(e.code);
-    // 条数以用户当前参数个数为准（MA/EMA/VOL 可增删均线条数）
-    const size_t count = params.empty() ? schema.size()
-                       : (std::max)(schema.size(), params.size());
-    std::wstring s = std::wstring(e.code) + L"(";
-    for (size_t i = 0; i < count; ++i) {
-        if (i) s += L",";
-        s += (i < params.size()) ? FmtParam(params[i]) : FmtParam(schema[i].def);
+ParamSet DefaultParams(int index) {
+    const std::vector<ParamSpec>& schema = SchemaRef(index);
+    ParamSet set;
+    set.slots.resize(schema.size());
+    for (size_t i = 0; i < schema.size(); ++i) {
+        const ParamSpec& spec = schema[i];
+        ParamSlot& slot = set.slots[i];
+        switch (spec.type) {
+            case ParamType::Int:
+            case ParamType::Float: slot.num = spec.num_def; break;
+            case ParamType::Bool:  slot.flag = spec.bool_def; break;
+            case ParamType::Enum:  slot.text = spec.enum_def; break;
+            case ParamType::PeriodList: slot.list = spec.list_def; break;
+        }
     }
-    s += L")";
-    return s;
+    return set;
 }
 
-bool Build(int index, const formula::FnCtx& ctx, const std::vector<float>& params,
-          Result& out) {
+fivts::Params ToFivtsParams(const std::vector<ParamSpec>& schema, const ParamSet& set) {
+    fivts::Params params;
+    for (size_t i = 0; i < schema.size() && i < set.slots.size(); ++i) {
+        params.set(schema[i].key, SerializeSlot(schema[i], set.slots[i]));
+    }
+    return params;
+}
+
+std::wstring ParamTitle(int index, const ParamSet& set) {
+    const std::vector<ParamSpec>& schema = SchemaRef(index);
+    std::wstring title = kEntries[index].code;
+    title += L"(";
+    bool first = true;
+    for (size_t i = 0; i < schema.size() && i < set.slots.size(); ++i) {
+        const ParamSpec& spec = schema[i];
+        const ParamSlot& slot = set.slots[i];
+        if (!first) title += L",";
+        first = false;
+        switch (spec.type) {
+            case ParamType::Int: {
+                wchar_t buf[32];
+                std::swprintf(buf, 32, L"%d", (int)std::lround(slot.num));
+                title += buf;
+                break;
+            }
+            case ParamType::Float: {
+                wchar_t buf[32];
+                std::swprintf(buf, 32, L"%g", (double)slot.num);
+                title += buf;
+                break;
+            }
+            case ParamType::Bool:
+                title += slot.flag ? L"年化" : L"不年化";
+                break;
+            case ParamType::Enum:
+                title += slot.text;
+                break;
+            case ParamType::PeriodList:
+                for (size_t k = 0; k < slot.list.size(); ++k) {
+                    if (k) title += L",";
+                    title += std::to_wstring(slot.list[k]);
+                }
+                break;
+        }
+    }
+    title += L")";
+    return title;
+}
+
+// ============================================================
+// 计算
+// ============================================================
+namespace {
+
+// ZIGZAG：适配器只输出了字符串列，结构化转折点在 ZigZagResult::points 里，
+// 这里直接调内核，把点序列展开成一条连续折线（段内线性插值）。
+bool BuildZigzag(const Frame& frame, const ParamSet& set, Result& out) {
+    if (set.slots.size() < 3) return false;
+
+    const int depth    = (int)std::lround(set.slots[0].num);
+    const float dev    = set.slots[1].num;
+    const int backstep = (int)std::lround(set.slots[2].num);
+
+    const ZigZagResult res = compute_zigzag(frame.high, frame.low, frame.close,
+                                             depth, dev, backstep);
+    const size_t count = frame.close.size();
+    std::vector<float> line(count, (float)NAN);
+
+    for (size_t i = 0; i + 1 < res.points.size(); ++i) {
+        const ZigZagPoint& from = res.points[i];
+        const ZigZagPoint& to   = res.points[i + 1];
+        if (from.index < 0 || to.index < 0) continue;
+        if ((size_t)from.index >= count || (size_t)to.index >= count) continue;
+        if (to.index == from.index) {
+            line[(size_t)from.index] = from.price;
+            continue;
+        }
+        const float span = (float)(to.index - from.index);
+        for (int k = from.index; k <= to.index; ++k) {
+            const float t = (float)(k - from.index) / span;
+            line[(size_t)k] = from.price + (to.price - from.price) * t;
+        }
+    }
+
+    out.lines.push_back(std::move(line));
+    out.colors.push_back(kYellow);
+    out.styles.push_back(LineStyle::Line);
+    out.zigzag_points.reserve(res.points.size());
+    for (const ZigZagPoint& point : res.points) {
+        out.zigzag_points.emplace_back(point.index, point.price);
+    }
+    return true;
+}
+
+// 某列是否需要跳过（不绘制）
+bool SkipColumn(const std::string& name) {
+    return name == "SUPERTREND_DIR";     // 方向值 1/-1，画出来无意义
+}
+
+// 按 StyleKind 决定第 idx 列的颜色与线型
+void ApplyStyle(StyleKind style, size_t idx, D2D1_COLOR_F& color, LineStyle& line_style) {
+    switch (style) {
+        case StyleKind::Ma:
+        case StyleKind::MaSlope:
+            color = PaletteAt(kMaPalette, idx);
+            line_style = LineStyle::Line;
+            break;
+        case StyleKind::Ema:
+            color = PaletteAt(kEmaPalette, idx);
+            line_style = LineStyle::Line;
+            break;
+        case StyleKind::Single:
+        case StyleKind::Atr:
+            color = kCyan;
+            line_style = LineStyle::Line;
+            break;
+        case StyleKind::Boll:
+            color = (idx == 0) ? kWhite : (idx == 1 ? kBlue : kSky);
+            line_style = LineStyle::Line;
+            break;
+        case StyleKind::Donchian:
+            color = (idx == 0) ? kGreen : (idx == 1 ? kWhite : kRed);
+            line_style = LineStyle::Line;
+            break;
+        case StyleKind::Macd:
+            if (idx == 0)      { color = kYellow; line_style = LineStyle::Line; }
+            else if (idx == 1) { color = kWhite;  line_style = LineStyle::Line; }
+            else               { color = kRed;    line_style = LineStyle::BarBySign; }
+            break;
+        case StyleKind::Kdj:
+            color = (idx == 0) ? kYellow : (idx == 1 ? kCyan : kPurple);
+            line_style = LineStyle::Line;
+            break;
+        case StyleKind::Vol:
+            if (idx == 0) { color = kCyan; line_style = LineStyle::BarByUpDown; }
+            else          { color = PaletteAt(kVolPalette, idx - 1); line_style = LineStyle::Line; }
+            break;
+        case StyleKind::MaInverse:
+            color = (idx == 0) ? kPurple : (idx == 1 ? kWhite : kOrange);
+            line_style = LineStyle::Line;
+            break;
+        case StyleKind::Rsrs:
+            color = (idx == 0) ? kYellow : (idx == 1 ? kCyan : kPurple);
+            line_style = LineStyle::Line;
+            break;
+        case StyleKind::Zigzag:
+            color = kYellow;
+            line_style = LineStyle::Line;
+            break;
+        case StyleKind::Supertrend:
+            if (idx == 0)      { color = kYellow; line_style = LineStyle::Line; }
+            else if (idx == 1) { color = kWhite;  line_style = LineStyle::Line; }
+            else if (idx == 2) { color = kGreen;  line_style = LineStyle::Line; }
+            else if (idx == 3) { color = kRed;    line_style = LineStyle::Line; }
+            else               { color = kOrange; line_style = LineStyle::Line; }
+            break;
+    }
+}
+
+} // namespace
+
+bool Build(int index, const Frame& frame, const ParamSet& set, Result& out) {
+    if (index < 0 || index >= kEntryCount) return false;
+    const Entry& entry = At(index);
+    const std::wstring code = entry.code;
+
     out = Result{};
-    if (ctx.n <= 0 || ctx.bars == nullptr) return false;
+    out.title = ParamTitle(index, set);
 
-    switch (index) {
-        case 0:  return BuildMA(ctx, params, out);
-        case 1:  return BuildEMA(ctx, params, out);
-        case 2:  return BuildBOLL(ctx, params, out);
-        case 3:  return BuildVOL(ctx, params, out);
-        case 4:  return BuildMACD(ctx, params, out);
-        case 5:  return BuildKDJ(ctx, params, out);
-        case 6:  return BuildRSI(ctx, params, out);
-        case 7:  return BuildDMI(ctx, params, out);
-        case 8:  return BuildCCI(ctx, params, out);
-        case 9:  return BuildWR(ctx, params, out);
-        case 10: return BuildBIAS(ctx, params, out);
-        case 11: return BuildOBV(ctx, params, out);
-        case 12: return BuildTRIX(ctx, params, out);
-        case 13: return BuildPSY(ctx, params, out);
-        case 14: return BuildATR(ctx, params, out);
-        case 15: return BuildROC(ctx, params, out);
-        case 16: return BuildMTM(ctx, params, out);
-        default: return false;
+    // ZIGZAG 特判：需要结构化转折点，适配器不提供
+    if (code == L"ZIGZAG") {
+        if (!BuildZigzag(frame, set, out)) return false;
+        return true;
     }
+
+    std::unique_ptr<fivts::Indicator> indicator;
+    try {
+        indicator = fivts::Registry::instance().create(NarrowUtf8(code));
+    } catch (...) {
+        return false;
+    }
+    if (!indicator) return false;
+
+    const fivts::Params params = ToFivtsParams(SchemaRef(index), set);
+    const fivts::Table table = indicator->compute(frame, params);
+
+    // float 列
+    for (const fivts::Column& column : table.num) {
+        if (SkipColumn(column.name)) continue;
+        const std::vector<float>& values = (column.ref != nullptr) ? *column.ref : column.values;
+        D2D1_COLOR_F color = kCyan;
+        LineStyle line_style = LineStyle::Line;
+        ApplyStyle(entry.style, out.lines.size(), color, line_style);
+        out.lines.push_back(values);
+        out.colors.push_back(color);
+        out.styles.push_back(line_style);
+    }
+
+    // double 列（仅 VOL）：原始值存 vol_lines，同时拷一份 float 供绘制
+    for (const fivts::VolColumn& column : table.vol) {
+        if (SkipColumn(column.name)) continue;
+        const std::vector<double>& values = (column.ref != nullptr) ? *column.ref : column.values;
+        out.vol_lines.push_back(values);
+        std::vector<float> as_float(values.size());
+        for (size_t i = 0; i < values.size(); ++i) as_float[i] = (float)values[i];
+        D2D1_COLOR_F color = kCyan;
+        LineStyle line_style = LineStyle::Line;
+        ApplyStyle(entry.style, out.lines.size(), color, line_style);
+        out.lines.push_back(std::move(as_float));
+        out.colors.push_back(color);
+        out.styles.push_back(line_style);
+    }
+
+    // 量程与基线的约定
+    if (code == L"RSI") {
+        out.fixed_range = true;
+        out.range_min = 0.f;
+        out.range_max = 100.f;
+    } else if (code == L"VOL") {
+        out.from_zero = true;
+    } else if (code == L"MACD") {
+        out.show_zero_line = true;
+        out.baseline = 0.f;
+    }
+    return true;
+}
+
+// ============================================================
+// 一致性自检：schema 默认值 vs 参考库适配器默认值
+// 两份数据独立来源（手抄自 fiv_ts_adapters.cpp），不一致即报错。
+// ============================================================
+std::string SelfCheck() {
+    struct RefDefault { const char* code; const char* key; const char* value; };
+    static const RefDefault kRefDefaults[] = {
+        { "ATR",           "period",        "14" },
+        { "MA",            "periods",       "5,10,20,30,60" },
+        { "EMA",           "periods",       "5,10,20,30,60" },
+        { "IIR",           "periods",       "5,10,20,30,60" },
+        { "IIR",           "beta",          "0.25" },
+        { "ONE_EURO",      "periods",       "5,10,20,30,60" },
+        { "ONE_EURO",      "beta",          "0.05" },
+        { "JMA",           "periods",       "7,14,28" },
+        { "JMA",           "phase",         "0" },
+        { "BOLL",          "period",        "20" },
+        { "BOLL",          "std_dev",       "2" },
+        { "DONCHIAN",      "window",        "20" },
+        { "MACD",          "fast",          "12" },
+        { "MACD",          "slow",          "26" },
+        { "MACD",          "signal",        "9" },
+        { "RSI",           "periods",       "5,10,20,30,60" },
+        { "KDJ",           "period",        "9" },
+        { "MA_SLOPE",      "periods",       "5,10,20,30,60" },
+        { "VOL",           "periods",       "5,10,20,30,60" },
+        { "YZ_VOLATILITY", "window",        "20" },
+        { "YZ_VOLATILITY", "annualize",     "false" },
+        { "CHOP",          "window",        "14" },
+        { "CHOP",          "ma_type",       "MA" },
+        { "CHOP",          "ma_period",     "9" },
+        { "DMX",           "window",        "14" },
+        { "DMX",           "ma_type",       "EMA" },
+        { "MA_INVERSE",    "ma_type",       "MA" },
+        { "MA_INVERSE",    "N",             "20" },
+        { "MA_INVERSE",    "M",             "60" },
+        { "MA_INVERSE",    "dist",          "GAUSS" },
+        { "MA_INVERSE",    "smooth",        "JMA" },
+        { "MA_INVERSE",    "beta",          "0.25" },
+        { "MA_INVERSE",    "phase",         "0" },
+        { "RSRS",          "N",             "18" },
+        { "RSRS",          "M",             "600" },
+        { "ZIGZAG",        "depth",         "12" },
+        { "ZIGZAG",        "deviation",     "5" },
+        { "ZIGZAG",        "backstep",      "3" },
+        { "SUPERTREND",    "atr_period",    "10" },
+        { "SUPERTREND",    "multiplier",    "3" },
+    };
+    const int ref_count = (int)(sizeof(kRefDefaults) / sizeof(kRefDefaults[0]));
+
+    // 1) 参考表里的每一项都必须在 schema 中存在且默认值相同
+    for (int i = 0; i < ref_count; ++i) {
+        const RefDefault& ref = kRefDefaults[i];
+        const int index = FindByCode(AsciiToWide(ref.code));
+        if (index < 0) return std::string("unknown indicator: ") + ref.code;
+
+        const std::vector<ParamSpec>& schema = SchemaRef(index);
+        const ParamSet defaults = DefaultParams(index);
+        bool found = false;
+        for (size_t k = 0; k < schema.size(); ++k) {
+            if (schema[k].key != ref.key) continue;
+            found = true;
+            const std::string actual = SerializeSlot(schema[k], defaults.slots[k]);
+            if (actual != ref.value) {
+                return std::string(ref.code) + "." + ref.key + ": schema=" + actual +
+                       " reference=" + ref.value;
+            }
+        }
+        if (!found) return std::string(ref.code) + ": missing key " + ref.key;
+    }
+
+    // 2) schema 里不应有参考表之外的键
+    for (int i = 0; i < kEntryCount; ++i) {
+        const std::vector<ParamSpec>& schema = SchemaRef(i);
+        const std::string code = NarrowUtf8(kEntries[i].code);   // 宽字符 -> UTF-8
+        for (const ParamSpec& spec : schema) {
+            bool found = false;
+            for (int k = 0; k < ref_count; ++k) {
+                if (code == kRefDefaults[k].code && spec.key == kRefDefaults[k].key) { found = true; break; }
+            }
+            if (!found) return code + ": extra key not in reference: " + spec.key;
+        }
+    }
+    return std::string();
 }
 
 } // namespace indicator_catalog

@@ -1,100 +1,160 @@
 #pragma once
-// 指标目录（对应通达信的"指标树 / 键盘精灵"）
+// ============================================================
+// 指标目录（对应通达信的"指标树 / 键盘精灵"与参考前端"因子库面板"）
 // ------------------------------------------------------------
-// 每个条目声明三件事：
-//   1) code       键盘输入的名字（KDJ / MACD / MA ...）
-//   2) placement  放哪里：叠在主图（均线/布林等价格类）还是占一个子图
-//   3) builder    怎么算：调用 formula 库（P1/P2）得到多条线
+// 计算内核来自参考 C++ 指标库（src/indicators/fiv_ts/）：
+//   Frame（列式行情） -> fivts::Registry::create(code)->compute(frame, Params)
+//   -> fivts::Table（float 列 / double 列 / 字符串列）-> 本文件的 Result
 //
-// 通达信的行为约定（这里照做）：
-//   * 均线、布林这类"价格同量纲"的指标 → 默认叠加到 K 线主图
-//   * MACD / KDJ / RSI 这类"独立量纲"的指标 → 默认占一个子图
+// 目录组织为三级（对齐参考前端 frontend/main.js:1369 的 FACTOR_CATEGORIES）：
+//   分类 Category（4 类）-> 指标组 Group（15 组）-> 指标 Entry（20 个）
+//
+// 参数模型为类型化（5 种）：
+//   Int / Float / Bool / Enum / PeriodList
+// 另有"条件显示"（visible_when_*，对齐前端 onMaTypeChange 的联动）。
+// ============================================================
 #include <windows.h>
 #include <d2d1.h>
 #include <string>
 #include <vector>
-#include "formula/Formula.h"
+
+#include "KLineData.h"     // Bar / KLineSeries / Frame
 
 namespace indicator_catalog {
 
+// ── 放置位置 ──
 enum class Placement {
     MainOverlay,   // 叠加在主图（价格轴）
     SubPane,       // 独立子图（独立量程）
 };
 
-// 一条线的画法
+// ── 一条线的画法 ──
 enum class LineStyle {
     Line,          // 折线
     BarBySign,     // 柱：按数值正负取色（MACD 柱）
     BarByUpDown,   // 柱：按 K 线涨跌取色（成交量）
 };
 
-// STICKLINE 绘制描述：让指标可以把一段数据用 STICKLINE 画到子图
-// （对齐通达信：STICKLINE(COND, PRICE1, PRICE2, WIDTH, EMPTY) 由绘图引擎负责画柱，
-//   TCalc64 只把 5 段参数打包输出，真正的矩形在 TDXCtrlMore100 的 CChartBarSerie 里画）
-struct StickLineSpec {
-    bool            used = false;
-    formula::Series cond;       // 条件：非 0 才画该根
-    formula::Series price1;     // 柱起点（通常为 0）
-    formula::Series price2;     // 柱终点（数值）
-    float           width = 6.f;                       // 0~10（10 ≈ 满宽）
-    bool            empty = false;                     // 空心
-    D2D1_COLOR_F    color  { 1.f, 1.f, 1.f, 1.f };     // 主色（正 / up）
-    D2D1_COLOR_F    color2 { 1.f, 1.f, 1.f, 1.f };     // 次色（负 / down）
-    bool            by_sign = false;                   // 按 price2 正负取色（对应 COLORSTICK）
+// ── 配色方案（决定各列的颜色/线型）──
+enum class StyleKind {
+    Ma, MaSlope, Ema, Single, Boll, Donchian, Macd, Kdj, Vol,
+    Atr, MaInverse, Rsrs, Zigzag, Supertrend,
 };
 
-// 计算结果
-struct Result {
-    std::vector<std::vector<float>> lines;      // 每条线的数值序列
-    std::vector<D2D1_COLOR_F>       colors;     // 与 lines 等长
-    std::vector<LineStyle>          styles;     // 与 lines 等长
-    std::wstring                    title;      // 子图/叠加头部文字，如 L"KDJ(9,3,3)"
-
-    bool  fixed_range   = false;                // true → 量程固定（RSI/WR 的 0~100）
-    float range_min     = 0.f;
-    float range_max     = 100.f;
-    bool  from_zero     = false;                // true → 量程下界强制取 0（成交量）
-    float baseline      = 0.f;                  // 柱状线的基准值
-    bool  show_zero_line = false;               // 是否画 0 轴线（MACD）
-
-    StickLineSpec stick;                        // used=true → 该段数据用 STICKLINE 绘制
+// ── 参数类型 ──
+enum class ParamType {
+    Int,          // 整数：输入框 + [−][+]（步长 1）
+    Float,        // 小数：输入框 + [−][+]
+    Bool,         // 开关：复选框，点击切换
+    Enum,         // 枚举：点击弹候选列表
+    PeriodList,   // 周期列表：每项一行 + [x] + [+ 添加]
 };
 
-struct Entry {
-    const wchar_t* code;         // 键盘输入的名字
-    const wchar_t* name;         // 显示名（中文）
-    Placement      placement;
-};
-
-// 单个可调参数（如 MA 的 M1/M2/M3、BOLL 的 N/P）
+// 一个逻辑参数的描述（与 fivts::Params 的键一一对应）
 struct ParamSpec {
-    const wchar_t* name;         // 参数名（显示用）
-    float          min;          // 最小值
-    float          max;          // 最大值
-    float          step;         // 单步增量（点击 +/- 一次的变化量）
-    float          def;          // 默认值
+    std::wstring name;                 // 显示名，如 L"周期"
+    std::string  key;                  // fivts 键名，如 "periods"
+    ParamType    type = ParamType::Int;
+
+    float num_def = 0.f;               // Int / Float 默认值
+    float num_min = 0.f;               // Int / Float 取值范围
+    float num_max = 0.f;
+    float num_step = 1.f;              // [−][+] 单步增量
+
+    bool bool_def = false;             // Bool 默认值
+
+    std::vector<std::wstring> enum_opts;   // Enum 候选（按 C++ 实际支持集过滤）
+    std::wstring enum_def;                 // Enum 默认值
+
+    std::vector<int> list_def;         // PeriodList 默认值
+    int  list_max = 0;                 // PeriodList 条数上限（0 = 条数固定）
+
+    // 条件显示：依赖另一个参数取特定值时才显示（空 = 恒显示）
+    std::string              visible_when_key;
+    std::vector<std::wstring> visible_when_values;
 };
 
-int               Count();
-const Entry&      At(int index);
-int               FindByCode(const std::wstring& text);   // 精确匹配（忽略大小写）
-// 模糊匹配：code 包含 text（忽略大小写），返回匹配到的目录索引
-std::vector<int>  Search(const std::wstring& text);
+// 参数工厂（避免聚合初始化的字段顺序陷阱）
+ParamSpec MakeInt(std::wstring name, std::string key, float def,
+                  float min_val, float max_val, float step = 1.f);
+ParamSpec MakeFloat(std::wstring name, std::string key, float def,
+                    float min_val, float max_val, float step = 0.01f);
+ParamSpec MakeBool(std::wstring name, std::string key, bool def);
+ParamSpec MakeEnum(std::wstring name, std::string key,
+                   std::vector<std::wstring> options, std::wstring def);
+ParamSpec MakePeriodList(std::wstring name, std::string key,
+                         std::vector<int> defaults, int max_count);
 
-// 指标的参数表（无参数返回空 vector，如 OBV）
-std::vector<ParamSpec> ParamSchema(int index);
-// 参数个数是否可由用户增删（MA / EMA / VOL 这类"N 条均线"指标为 true）
-bool                   ParamCountEditable(int index);
-// 参数个数上限（可变长指标为 6；其余等于 schema 条数）
-int                    ParamMaxCount(int index);
-// 取第 i 个参数的 spec；可变长指标超出静态定义时按模板生成（M4/M5/M6）
-ParamSpec              ParamSpecAt(int index, int i);
-// 把当前参数值拼成标题，如 L"MA(5,10,20)"；无参数则返回 code
-std::wstring           ParamTitle(int index, const std::vector<float>& params);
+// 一个逻辑参数的当前值
+struct ParamSlot {
+    float            num  = 0.f;       // Int / Float
+    bool             flag = false;     // Bool
+    std::wstring     text;             // Enum
+    std::vector<int> list;             // PeriodList
+};
 
-// 计算某个指标（失败返回 false）；params 长度需与 ParamSchema 一致
-bool Build(int index, const formula::FnCtx& ctx, const std::vector<float>& params,
-          Result& out);
+struct ParamSet {
+    std::vector<ParamSlot> slots;      // 与 schema 一一对应
+};
+
+// ── 目录 / 分类 / 组 ──
+struct Entry {
+    const wchar_t* code;        // 键盘输入名 & fivts 注册名，如 L"MA"
+    const wchar_t* name;        // 显示名（取自参考前端原文）
+    Placement      placement;
+    StyleKind      style;
+};
+
+struct Group {
+    const wchar_t* id;          // 如 L"avg"
+    const wchar_t* title;       // 如 L"均线类因子"
+    std::vector<int> entries;   // Entry 索引
+};
+
+struct Category {
+    const wchar_t* id;          // 如 L"trend"
+    const wchar_t* title;       // 如 L"均线与趋势类"
+    std::vector<int> groups;    // Group 索引
+};
+
+// ── 计算结果 ──
+struct Result {
+    std::vector<std::vector<float>>  lines;      // 供绘制的 float 列
+    std::vector<std::vector<double>> vol_lines;  // 原始 double 列（VOL 专属，保留精度）
+    std::vector<D2D1_COLOR_F>        colors;     // 与 lines 等长
+    std::vector<LineStyle>           styles;     // 与 lines 等长
+    std::wstring                    title;      // 头部文字，如 L"MA(5,10,20)"
+
+    bool  fixed_range    = false;  // true → 量程固定（RSI 的 0~100）
+    float range_min      = 0.f;
+    float range_max      = 100.f;
+    bool  from_zero      = false;  // true → 量程下界强制取 0（成交量）
+    float baseline       = 0.f;    // 柱状线的基准值
+    bool  show_zero_line = false;  // 是否画 0 轴线（MACD）
+
+    std::vector<std::pair<int, float>> zigzag_points;  // ZIGZAG 转折点（画折线用）
+};
+
+// ── 目录查询 ──
+int                Count();
+const Entry&       At(int index);
+int                FindByCode(const std::wstring& text);      // 精确匹配（忽略大小写）
+std::vector<int>   Search(const std::wstring& text);          // code 或中文名模糊匹配
+int                CategoryCount();
+const Category&    CategoryAt(int index);
+int                GroupCount();
+const Group&       GroupAt(int index);
+
+// ── 参数 ──
+const std::vector<ParamSpec>& ParamSchema(int index);
+ParamSet                       DefaultParams(int index);       // 按 schema 建默认参数集
+std::wstring                   ParamTitle(int index, const ParamSet& set);
+
+// 计算某个指标；失败返回 false
+bool Build(int index, const Frame& frame, const ParamSet& set, Result& out);
+
+// 一致性自检：schema 的默认值是否与参考库适配器一致（阶段 2 验收用）
+// 返回空串表示全部通过；否则返回首个不一致项的描述。
+std::string SelfCheck();
 
 } // namespace indicator_catalog
