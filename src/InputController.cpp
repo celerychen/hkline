@@ -36,11 +36,13 @@ static void BeginParamEdit(AppState& state, int row) {
         state.param_edit_catalog = catalog;
         state.param_edit_row = row;
         state.param_edit_text = buf;
+        state.param_edit_prev_num = slot.num;          // 快照：放弃编辑时回滚
     } else if (binding.kind == (int)indicator_catalog::ParamType::PeriodList) {
         if (binding.item_index < 0 || binding.item_index >= (int)slot.list.size()) return;
         state.param_edit_catalog = catalog;
         state.param_edit_row = row;
         state.param_edit_text = std::to_wstring(slot.list[(size_t)binding.item_index]);
+        state.param_edit_prev_item = slot.list[(size_t)binding.item_index];   // 快照
     }
     // Bool / Enum 不进文本编辑态
 }
@@ -121,10 +123,16 @@ LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             const wchar_t ch = (wchar_t)wp;
             if (ch == L'\b') {
                 if (!state.param_edit_text.empty()) {
+                    state.param_edit_any = true;
                     state.param_edit_text.pop_back();
                     ApplyParamEditText(state);
                 }
             } else if (std::iswdigit((wint_t)ch) || ch == L'.') {
+                // 首次键入替换掉预填的旧值（等同"全选后输入"），
+                // 免得 "0.07" 被追加成 "0.070.12"
+                if (!state.param_edit_any) state.param_edit_text.clear();
+                state.param_edit_any = true;
+                if (std::iswdigit((wint_t)ch)) state.param_edit_digit = true;
                 state.param_edit_text.push_back(ch);
                 ApplyParamEditText(state);
             }
@@ -145,7 +153,7 @@ LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 return 0;
             }
             if (wp == VK_ESCAPE) {
-                indicator_manager::ResetParamEdit(state);
+                indicator_manager::RevertParamEdit(state);   // Esc = 取消，回滚到编辑前的值
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
@@ -232,6 +240,10 @@ LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_LBUTTONDOWN: {
         const int x = GET_X_LPARAM(lp);
         const int y = GET_Y_LPARAM(lp);
+        // 点到任何地方都先结束输入框编辑：
+        // 完整数值保留；半截文本（清空到一半的 "0." / ""）回滚到编辑前的值，
+        // 否则"清空重输"的中间值会被下一次操作（如添加均线）固化下来。
+        indicator_manager::FinishParamEdit(state);
         if (y < (int)AppState::kTopBand) {                       // 命中顶部工具栏
             const auto tbtns = painter::ComputeToolbar(state, (float)state.client_w);
             for (const auto& b : tbtns) {

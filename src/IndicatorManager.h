@@ -65,6 +65,11 @@ void SetSlotBool(AppState& state, int catalog_index, int param_index, bool value
 void SetSlotEnum(AppState& state, int catalog_index, int param_index, const std::wstring& value);
 // 退出参数输入框的编辑态
 void ResetParamEdit(AppState& state);
+// 放弃输入框编辑：把参数值回滚到进入编辑前的快照（ESC / 点别处 / 切换控件时用）。
+// 与 ResetParamEdit 的区别：ResetParamEdit 只清编辑态，值保持（回车确认走这条）。
+void RevertParamEdit(AppState& state);
+// 结束编辑：文本完整则保留，半截文本（"0." "" 这类）回滚到编辑前的值
+void FinishParamEdit(AppState& state);
 // 关闭参数面板（仅收起面板，不删除指标；删指标走菜单取消勾选 / 右键"删除指标"）
 void CloseParamPanel(AppState& state);
 

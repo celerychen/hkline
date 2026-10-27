@@ -1,11 +1,29 @@
 #include "IndicatorManager.h"
 #include <algorithm>
 #include <cmath>
+#include <cwctype>
 
 namespace indicator_manager {
 
 // 主图最多同时叠加的指标组数（超出则挤掉最早的一组）
 static constexpr int kMaxOverlays = 4;
+
+namespace {
+
+// 文本是否是"完整"数值：至少含一个数字，且末尾不是小数点 / 正负号。
+// 用于把"退格清空到一半"的中间态文本挡在参数之外（"0." "-" "" 都不算完整）。
+bool IsCompleteNumberText(const std::wstring& text) {
+    if (text.empty()) return false;
+    bool has_digit = false;
+    for (wchar_t ch : text) {
+        if (std::iswdigit((wint_t)ch)) { has_digit = true; break; }
+    }
+    if (!has_digit) return false;
+    const wchar_t tail = text.back();
+    return tail != L'.' && tail != L'-' && tail != L'+';
+}
+
+} // namespace
 
 void EnsureParams(AppState& state) {
     const int count = indicator_catalog::Count();
@@ -185,7 +203,7 @@ void ActivateIndicator(AppState& state, int catalog_index) {
     }
 
     state.param_panel_catalog = catalog_index;   // 弹出（聚焦）该指标的参数面板
-    ResetParamEdit(state);                       // 切换指标时退出上一个输入框的编辑态
+    FinishParamEdit(state);                      // 切换指标时结束上一个输入框的编辑态
     LayoutPanes(state, state.client_w, state.client_h);
     state.view().RecalcPriceRange();
     UpdateWindowTitle(state);
@@ -212,7 +230,7 @@ void DeactivateIndicator(AppState& state, int catalog_index) {
     }
     if (state.param_panel_catalog == catalog_index) {
         state.param_panel_catalog = -1;
-        ResetParamEdit(state);
+        FinishParamEdit(state);
     }
     LayoutPanes(state, state.client_w, state.client_h);
     state.view().RecalcPriceRange();
@@ -290,7 +308,7 @@ void AddListItem(AppState& state, int catalog_index, int param_index) {
     if (value < 1) value = 1;
     list.push_back(value);
 
-    ResetParamEdit(state);
+    FinishParamEdit(state);        // 追加前先结束可能存在的半截编辑，避免把中间值写死
     RebuildCatalog(state, catalog_index);
     UpdateWindowTitle(state);
     InvalidateRect(state.hwnd, nullptr, FALSE);
@@ -306,7 +324,7 @@ void RemoveListItem(AppState& state, int catalog_index, int param_index, int ite
 
     list.erase(list.begin() + item_index);
 
-    ResetParamEdit(state);
+    FinishParamEdit(state);
     RebuildCatalog(state, catalog_index);
     UpdateWindowTitle(state);
     InvalidateRect(state.hwnd, nullptr, FALSE);
@@ -328,6 +346,10 @@ bool SetSlotFromText(AppState& state, int catalog_index, int param_index, int it
     wchar_t* end = nullptr;
     const double parsed = std::wcstod(text.c_str(), &end);
     if (end == text.c_str() || *end != L'\0') return false;
+
+    // 中间态文本不提交：空串 / 没有数字 / 末尾是小数点或正负号（"0." "-" "+"）。
+    // 否则"退格清空再重输"的过程会把参数实时写死成 0。
+    if (!IsCompleteNumberText(text)) return false;
 
     switch (spec.type) {
         case indicator_catalog::ParamType::Int: {
@@ -401,11 +423,53 @@ void ResetParamEdit(AppState& state) {
     state.param_edit_row = -1;
     state.param_edit_catalog = -1;
     state.param_edit_text.clear();
+    state.param_edit_any = false;
+    state.param_edit_digit = false;
+}
+
+void RevertParamEdit(AppState& state) {
+    const int catalog = state.param_edit_catalog;
+    const int row     = state.param_edit_row;
+    if (catalog >= 0 && row >= 0 && row < (int)state.param_row_bindings.size()) {
+        const AppState::ParamRowBinding& binding = state.param_row_bindings[(size_t)row];
+        if (catalog < (int)state.indicator_params.size()) {
+            indicator_catalog::ParamSet& set = state.indicator_params[(size_t)catalog];
+            if ((size_t)binding.param_index < set.slots.size()) {
+                indicator_catalog::ParamSlot& slot = set.slots[(size_t)binding.param_index];
+                if (binding.kind == (int)indicator_catalog::ParamType::PeriodList) {
+                    if (binding.item_index >= 0 &&
+                        binding.item_index < (int)slot.list.size()) {
+                        slot.list[(size_t)binding.item_index] = state.param_edit_prev_item;
+                    }
+                } else {
+                    slot.num = state.param_edit_prev_num;
+                }
+                RebuildCatalog(state, catalog);
+                UpdateWindowTitle(state);
+                InvalidateRect(state.hwnd, nullptr, FALSE);
+            }
+        }
+    }
+    ResetParamEdit(state);
+}
+
+// 结束输入框编辑：文本完整就保留（回车 / 点到别处正常提交），
+// 半截文本（清空到一半）则回滚到进入编辑前的值。
+void FinishParamEdit(AppState& state) {
+    if (state.param_edit_row < 0) return;
+    // 只有"键入过数字 + 文本完整"才算有效提交。
+    // 纯退格把输入框清成 "0" / "0.0" / "" 这类中间态一律回滚 ——
+    // 这正是"点开 beta 清空后去点添加均线，beta 被清零"的根因。
+    if (!state.param_edit_digit || !IsCompleteNumberText(state.param_edit_text)) {
+        RevertParamEdit(state);        // 内部会 ResetParamEdit
+        return;
+    }
+    ResetParamEdit(state);
 }
 
 void CloseParamPanel(AppState& state) {
     state.param_panel_catalog = -1;
-    ResetParamEdit(state);
+    FinishParamEdit(state);
 }
 
 void ApplyIndicatorList(AppState& state, const std::wstring& list) {

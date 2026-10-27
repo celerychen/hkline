@@ -157,6 +157,12 @@ public:
     int                param_edit_row = -1;             // 正在编辑的参数行（-1 无）
     int                param_edit_catalog = -1;         // 编辑属于哪个指标
     std::wstring       param_edit_text;                 // 输入框文本缓冲
+    // 进入编辑前的值快照：文本被清空到一半（"0." / "" / "0"）时放弃编辑，
+    // 必须回滚到这个快照 —— 否则"清空重输"的中间值会被写死成 0
+    float              param_edit_prev_num = 0.f;       // Int / Float 旧值
+    int                param_edit_prev_item = 0;        // PeriodList 列表项旧值
+    bool               param_edit_any   = false;        // 本次编辑是否动过文本
+    bool               param_edit_digit = false;        // 本次编辑是否键入过数字（纯退格不算）
 
     // 参数面板的"行"与"逻辑参数"的映射（行 = 展平后的参数单元）
     //   param_index : schema 里的第几个逻辑参数
