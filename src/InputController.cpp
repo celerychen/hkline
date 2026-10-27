@@ -29,20 +29,20 @@ static void BeginParamEdit(AppState& state, int row) {
 
     if (binding.kind == (int)indicator_catalog::ParamType::Int ||
         binding.kind == (int)indicator_catalog::ParamType::Float) {
-        wchar_t buf[32];
-        const float v = slot.num;
-        if (std::fabs(v - std::round(v)) < 1e-4f) swprintf_s(buf, L"%d", (int)std::round(v));
-        else                                       swprintf_s(buf, L"%.2f", v);
         state.param_edit_catalog = catalog;
         state.param_edit_row = row;
-        state.param_edit_text = buf;
+        state.param_edit_text.clear();                 // 点开即清空：旧值不参与拼接
         state.param_edit_prev_num = slot.num;          // 快照：放弃编辑时回滚
+        state.param_edit_any = false;
+        state.param_edit_digit = false;
     } else if (binding.kind == (int)indicator_catalog::ParamType::PeriodList) {
         if (binding.item_index < 0 || binding.item_index >= (int)slot.list.size()) return;
         state.param_edit_catalog = catalog;
         state.param_edit_row = row;
-        state.param_edit_text = std::to_wstring(slot.list[(size_t)binding.item_index]);
+        state.param_edit_text.clear();                 // 同上：点开即清空
         state.param_edit_prev_item = slot.list[(size_t)binding.item_index];   // 快照
+        state.param_edit_any = false;
+        state.param_edit_digit = false;
     }
     // Bool / Enum 不进文本编辑态
 }

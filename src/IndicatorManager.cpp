@@ -304,8 +304,12 @@ void AddListItem(AppState& state, int catalog_index, int param_index) {
     std::vector<int>& list = set.slots[(size_t)param_index].list;
     if (spec.list_max > 0 && (int)list.size() >= spec.list_max) return;
 
-    int value = list.empty() ? (spec.list_def.empty() ? 5 : spec.list_def.back()) : list.back() + 1;
+    // 新周期的默认值 = 前一条均线的周期翻倍（不是 +1）：
+    //   5,10,20,30,60 -> 追加得 120；空列表才回落到 schema 默认值
+    int value = list.empty() ? (spec.list_def.empty() ? 5 : spec.list_def.back())
+                             : list.back() * 2;
     if (value < 1) value = 1;
+    if (value > 9999) value = 9999;        // 上限保护：避免连点追加时数值失控
     list.push_back(value);
 
     FinishParamEdit(state);        // 追加前先结束可能存在的半截编辑，避免把中间值写死
