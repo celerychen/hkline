@@ -47,6 +47,11 @@ public:
     float PriceMax() const { return priceMax_; }
     float BarWidth() const { return barWidth_; }
 
+    // 最小柱宽：放开到"全部历史刚好铺满一屏"（与通达信一致：
+    // 缩小可以一直缩到把历史上所有 K 线都塞进视图里）。
+    // 数据很少时给一个绝对下限，避免柱宽趋 0 导致坐标换算失去精度。
+    float MinBarWidth() const;
+
     float PlotLeft()   const { return plotLeft_; }
     float PlotTop()    const { return plotTop_; }
     float PlotRight()  const { return plotRight_; }
@@ -73,7 +78,7 @@ private:
     float crossX_ = 0.f, crossY_ = 0.f;
     bool  hasCross_ = false;
 
-    static constexpr float kMinBarWidth = 1.5f;
+    static constexpr float kAbsMinBarWidth = 0.02f;   // 绝对下限（数据极少时兜底）
     static constexpr float kMaxBarWidth = 60.f;
     static constexpr float kPricePadRatio = 0.06f;
 

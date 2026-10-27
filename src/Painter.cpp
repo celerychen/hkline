@@ -819,7 +819,8 @@ static void BuildFrame(AppState& state, const MarketData& md,
     // ---- 底部时间轴 ----
     {
         const float plot_w = w - AppState::kAxisRight;
-        int step = std::max(1, (int)std::ceil(96.f / (bar_w > 1.f ? bar_w : 1.f)));
+        // 间隔按真实柱宽算：缩到全历史时柱宽可小于 1px，用 1px 兜底会让日期挤成一团
+        int step = std::max(1, (int)std::ceil(96.f / std::max(bar_w, 0.01f)));
         int index = (first / step) * step;
         if (index < first) index += step;
         const float text_y = (float)state.client_h - AppState::kAxisBottom + 2.f;

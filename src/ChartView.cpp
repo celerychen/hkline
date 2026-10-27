@@ -15,12 +15,21 @@ void ChartView::SetPlotRect(float left, float top, float right, float bottom) {
     plotBottom_ = bottom;
 }
 
+float ChartView::MinBarWidth() const {
+    // 全部历史刚好铺满一屏所需的柱宽；再小就没有意义了（与通达信一致）
+    if (!bars_ || bars_->empty()) return kAbsMinBarWidth;
+    const float n = (float)bars_->size();
+    const float w = PlotWidth();
+    if (n <= 1.f || w <= 0.f) return kAbsMinBarWidth;
+    return std::max(w / n, kAbsMinBarWidth);
+}
+
 void ChartView::ShowLastBars(int count) {
     if (!bars_ || bars_->empty()) return;
     int n = (int)bars_->size();
     int c = std::max(1, std::min(count, n));
     barWidth_ = PlotWidth() / (float)c;
-    barWidth_ = std::clamp(barWidth_, kMinBarWidth, kMaxBarWidth);
+    barWidth_ = std::clamp(barWidth_, MinBarWidth(), kMaxBarWidth);
     float margin = barWidth_ * 2.f;   // 右侧留一点空
     offsetX_ = PlotRight() - margin - (float)(n - 1) * barWidth_;
     ClampOffset();
@@ -51,7 +60,7 @@ int ChartView::LastVisibleIndex() const {
 
 void ChartView::ZoomAtPixel(float xPixel, float factor) {
     float idxAtMouse = XToIndex(xPixel);
-    float newW = std::clamp(barWidth_ * factor, kMinBarWidth, kMaxBarWidth);
+    float newW = std::clamp(barWidth_ * factor, MinBarWidth(), kMaxBarWidth);
     if (newW == barWidth_) return;
     barWidth_ = newW;
     // 锚点不动：offsetX = mouseX - anchorIndex * newWidth
@@ -64,7 +73,7 @@ void ChartView::ZoomToIndexRange(float a, float b) {
     if (b < a) { float t = a; a = b; b = t; }
     float span = b - a;
     if (span < 1.f) span = 1.f;
-    barWidth_ = std::clamp(PlotWidth() / span, kMinBarWidth, kMaxBarWidth);
+    barWidth_ = std::clamp(PlotWidth() / span, MinBarWidth(), kMaxBarWidth);
     offsetX_ = PlotLeft() - a * barWidth_;
     ClampOffset();
     RecalcPriceRange();
@@ -79,7 +88,7 @@ void ChartView::PanByPixels(float dx) {
 void ChartView::Reflow(int visibleBars, float anchorIndexAtRight) {
     if (!bars_ || bars_->empty()) return;
     if (visibleBars < 1) visibleBars = 1;
-    barWidth_ = std::clamp(PlotWidth() / (float)visibleBars, kMinBarWidth, kMaxBarWidth);
+    barWidth_ = std::clamp(PlotWidth() / (float)visibleBars, MinBarWidth(), kMaxBarWidth);
     // 让 anchorIndexAtRight 落在当前右边缘（保持用户视点）
     offsetX_ = PlotRight() - anchorIndexAtRight * barWidth_;
     ClampOffset();
@@ -87,15 +96,22 @@ void ChartView::Reflow(int visibleBars, float anchorIndexAtRight) {
 
 void ChartView::ClampOffset() {
     if (!bars_ || bars_->empty()) return;
-    float n = (float)bars_->size();
-    // 最左：最后一根刚好在绘图区左边；最右：第一根刚好在绘图区右边
-    float minOffset = PlotLeft() - (n - 1) * barWidth_;
-    float maxOffset = PlotRight() - barWidth_;
-    if (minOffset > maxOffset) {   // 数据不足一屏
-        offsetX_ = std::clamp(offsetX_, maxOffset, minOffset);
-    } else {
-        offsetX_ = std::clamp(offsetX_, minOffset, maxOffset);
+    const float n      = (float)bars_->size();
+    const float bw     = std::max(barWidth_, 1e-6f);
+    const float data_w = n * bw;              // 全部 K 线占的横向像素
+    const float plot_w = PlotWidth();
+
+    if (data_w <= plot_w) {
+        // 全部历史都装得下：居中对齐并固定，不再允许左右滑动
+        // （与通达信一致：缩到底后整段历史就铺在视图里，不会滑出屏幕）
+        offsetX_ = PlotLeft() + (plot_w - data_w) * 0.5f + bw * 0.5f;
+        return;
     }
+
+    // 第一根贴左边缘 / 最后一根贴右边缘，两端都不露白
+    const float maxOffset = PlotLeft() + bw * 0.5f;
+    const float minOffset = PlotRight() - (n - 0.5f) * bw;
+    offsetX_ = std::clamp(offsetX_, minOffset, maxOffset);
 }
 
 float ChartView::PriceToY(float price) const {
