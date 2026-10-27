@@ -2,10 +2,14 @@
 obj/
 obj_formula/
 obj_bench/
+obj_gcc/
 *.exe
 *.obj
 *.pdb
 *.ilk
+
+# 离屏截图（可由 --dump 重新生成）
+dump_*.png
 
 # Ghidra analysis project (~160MB, regenerable)
 _ghidra_proj/

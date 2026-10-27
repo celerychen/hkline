@@ -17,12 +17,24 @@ if exist obj rmdir /s /q obj
 if exist kline.exe del /q kline.exe
 mkdir obj 2>nul
 
-cl /nologo /std:c++17 /EHsc /O2 /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /I src ^
-   /Fo:obj\ ^
+rem NOTE: /D_USE_MATH_DEFINES is required because the vendored indicator
+rem library (src/indicators/fiv_ts/fiv_ts_ma_slope.cpp) uses M_PI, which is
+rem not part of the Windows/MSVC standard headers.
+cl /nologo /std:c++17 /EHsc /O2 /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /D_USE_MATH_DEFINES ^
+   /I src /I src\indicators\fiv_ts /Fo:obj\ ^
    src\main.cpp src\AppState.cpp src\ChartView.cpp src\Renderer.cpp src\LocalDataLoader.cpp src\DrawCommand.cpp src\IndicatorCatalog.cpp ^
    src\IndicatorManager.cpp src\KeyboardWizard.cpp src\Painter.cpp src\InputController.cpp src\AppMenu.cpp ^
    src\formula\FormulaCore.cpp src\formula\FnMaMath.cpp src\formula\FnStat.cpp ^
    src\formula\FnRef.cpp src\formula\FnLogic.cpp src\formula\FnIndicator.cpp src\formula\DrawFunctions.cpp ^
+   src\indicators\fiv_ts\csv.cpp src\indicators\fiv_ts\fiv_ts_indicator.cpp src\indicators\fiv_ts\fiv_ts_adapters.cpp ^
+   src\indicators\fiv_ts\fiv_ts_atr.cpp src\indicators\fiv_ts\fiv_ts_boll.cpp src\indicators\fiv_ts\fiv_ts_chop.cpp ^
+   src\indicators\fiv_ts\fiv_ts_dmx.cpp src\indicators\fiv_ts\fiv_ts_donchian.cpp src\indicators\fiv_ts\fiv_ts_ema.cpp ^
+   src\indicators\fiv_ts\fiv_ts_iir.cpp src\indicators\fiv_ts\fiv_ts_jma.cpp src\indicators\fiv_ts\fiv_ts_kdj.cpp ^
+   src\indicators\fiv_ts\fiv_ts_ma.cpp src\indicators\fiv_ts\fiv_ts_ma_inverse.cpp src\indicators\fiv_ts\fiv_ts_ma_slope.cpp ^
+   src\indicators\fiv_ts\fiv_ts_macd.cpp src\indicators\fiv_ts\fiv_ts_max.cpp src\indicators\fiv_ts\fiv_ts_min.cpp ^
+   src\indicators\fiv_ts\fiv_ts_one_euro.cpp src\indicators\fiv_ts\fiv_ts_rsi.cpp ^
+   src\indicators\fiv_ts\fiv_ts_rsrs.cpp src\indicators\fiv_ts\fiv_ts_supertrend.cpp src\indicators\fiv_ts\fiv_ts_vol.cpp ^
+   src\indicators\fiv_ts\fiv_ts_yz_volatility.cpp src\indicators\fiv_ts\fiv_ts_zigzag.cpp ^
    /Fe:kline.exe ^
    /link /SUBSYSTEM:WINDOWS d2d1.lib dwrite.lib windowscodecs.lib ole32.lib user32.lib gdi32.lib
 

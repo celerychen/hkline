@@ -1,0 +1,60 @@
+@echo off
+rem ============================================================
+rem gcc cross-compile check (paired with the MSVC build.bat).
+rem
+rem Two hard-won notes:
+rem   1) -D_USE_MATH_DEFINES is required because the vendored indicator
+rem      library (src/indicators/fiv_ts/fiv_ts_ma_slope.cpp) uses M_PI,
+rem      which is not in the Windows standard headers.
+rem   2) -static-libstdc++ -static-libgcc is required on this machine:
+rem      C:\Users\Administrator\miniconda3\Library\mingw-w64\bin sits
+rem      earlier on PATH and ships an ABI-incompatible libstdc++-6.dll,
+rem      which makes the program segfault (exit 139) during static
+rem      initialisation. Static linking avoids it entirely.
+rem
+rem NOTE: keep this file pure ASCII. cmd.exe parses .bat with cp936 and
+rem non-ASCII bytes in comments break the command stream.
+rem ============================================================
+setlocal
+
+set GXX=C:\winlibs-x86_64-posix-seh-gcc-15.2.0-mingw-w64msvcrt-13.0.0-r1\mingw64\bin\g++.exe
+if not exist "%GXX%" (
+  echo [ERROR] g++ not found: %GXX%
+  exit /b 1
+)
+
+pushd "%~dp0"
+
+rem clean before rebuild
+if exist obj_gcc rmdir /s /q obj_gcc
+if exist kline_gcc.exe del /q kline_gcc.exe
+mkdir obj_gcc 2>nul
+
+"%GXX%" -std=c++17 -O2 -Wall -municode -mwindows ^
+  -DUNICODE -D_UNICODE -D_USE_MATH_DEFINES ^
+  -static-libstdc++ -static-libgcc ^
+  -I src -I src/indicators/fiv_ts ^
+  src/main.cpp src/AppState.cpp src/ChartView.cpp src/Renderer.cpp src/LocalDataLoader.cpp ^
+  src/DrawCommand.cpp src/IndicatorCatalog.cpp src/IndicatorManager.cpp src/KeyboardWizard.cpp ^
+  src/Painter.cpp src/InputController.cpp src/AppMenu.cpp ^
+  src/formula/FormulaCore.cpp src/formula/FnMaMath.cpp src/formula/FnStat.cpp ^
+  src/formula/FnRef.cpp src/formula/FnLogic.cpp src/formula/FnIndicator.cpp src/formula/DrawFunctions.cpp ^
+  src/indicators/fiv_ts/csv.cpp src/indicators/fiv_ts/fiv_ts_indicator.cpp src/indicators/fiv_ts/fiv_ts_adapters.cpp ^
+  src/indicators/fiv_ts/fiv_ts_atr.cpp src/indicators/fiv_ts/fiv_ts_boll.cpp src/indicators/fiv_ts/fiv_ts_chop.cpp ^
+  src/indicators/fiv_ts/fiv_ts_dmx.cpp src/indicators/fiv_ts/fiv_ts_donchian.cpp src/indicators/fiv_ts/fiv_ts_ema.cpp ^
+  src/indicators/fiv_ts/fiv_ts_iir.cpp src/indicators/fiv_ts/fiv_ts_jma.cpp src/indicators/fiv_ts/fiv_ts_kdj.cpp ^
+  src/indicators/fiv_ts/fiv_ts_ma.cpp src/indicators/fiv_ts/fiv_ts_ma_inverse.cpp src/indicators/fiv_ts/fiv_ts_ma_slope.cpp ^
+  src/indicators/fiv_ts/fiv_ts_macd.cpp src/indicators/fiv_ts/fiv_ts_max.cpp src/indicators/fiv_ts/fiv_ts_min.cpp ^
+  src/indicators/fiv_ts/fiv_ts_one_euro.cpp src/indicators/fiv_ts/fiv_ts_rsi.cpp ^
+  src/indicators/fiv_ts/fiv_ts_rsrs.cpp src/indicators/fiv_ts/fiv_ts_supertrend.cpp src/indicators/fiv_ts/fiv_ts_vol.cpp ^
+  src/indicators/fiv_ts/fiv_ts_yz_volatility.cpp src/indicators/fiv_ts/fiv_ts_zigzag.cpp ^
+  -o kline_gcc.exe ^
+  -ld2d1 -ldwrite -lwindowscodecs -lole32 -luser32 -lgdi32
+
+set RC=%errorlevel%
+popd
+if %RC% neq 0 (
+  echo [FAIL] gcc build failed
+  exit /b %RC%
+)
+echo [OK] kline_gcc.exe generated
