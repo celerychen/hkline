@@ -64,7 +64,7 @@ const Entry kEntries[] = {
     { L"IIR",        L"低通IIR滤波",         Placement::MainOverlay, StyleKind::Ema },
     { L"ONE_EURO",   L"OneEuro自适应",       Placement::MainOverlay, StyleKind::Ema },
     { L"JMA",        L"JMA 自适应均线",      Placement::MainOverlay, StyleKind::Ema },
-    { L"MA_SLOPE",   L"均线斜率",            Placement::MainOverlay, StyleKind::MaSlope },
+    { L"MA_SLOPE",   L"均线斜率",            Placement::SubPane,     StyleKind::MaSlope },
     { L"SUPERTREND", L"超级趋势",            Placement::MainOverlay, StyleKind::Supertrend },
 
     { L"MACD",       L"MACD 因子",           Placement::SubPane, StyleKind::Macd },
@@ -78,7 +78,7 @@ const Entry kEntries[] = {
     { L"YZ_VOLATILITY", L"YZ波动率",          Placement::SubPane, StyleKind::Single },
     { L"CHOP",       L"CHOP 震荡指标",       Placement::SubPane, StyleKind::Single },
 
-    { L"MA_INVERSE", L"均值回归",            Placement::MainOverlay, StyleKind::MaInverse },
+    { L"MA_INVERSE", L"均值回归",            Placement::SubPane,     StyleKind::MaInverse },
     { L"RSRS",       L"RSRS因子",            Placement::SubPane, StyleKind::Rsrs },
     { L"ZIGZAG",     L"ZigZag 之字转向",     Placement::MainOverlay, StyleKind::Zigzag },
 
@@ -453,6 +453,7 @@ bool BuildZigzag(const Frame& frame, const ParamSet& set, Result& out) {
     out.lines.push_back(std::move(line));
     out.colors.push_back(kYellow);
     out.styles.push_back(LineStyle::Line);
+    out.column_names.push_back("zigzag");
     out.zigzag_points.reserve(res.points.size());
     for (const ZigZagPoint& point : res.points) {
         out.zigzag_points.emplace_back(point.index, point.price);
@@ -462,7 +463,12 @@ bool BuildZigzag(const Frame& frame, const ParamSet& set, Result& out) {
 
 // 某列是否需要跳过（不绘制）
 bool SkipColumn(const std::string& name) {
-    return name == "SUPERTREND_DIR";     // 方向值 1/-1，画出来无意义
+    // "close" 是参考适配器的 close 回显列（只为让 CSV 基准输出带 close），
+    // 绘图时不需要：它是 K 线本身，且量纲是价格，会把副图量程拉爆
+    // （例如均线斜率的 ±90° 会被 close 的几千点价格压成一条平线）。
+    if (name == "close") return true;
+    // 方向值 1/-1，画成折线无意义
+    return name == "SUPERTREND_DIR";
 }
 
 // 按 StyleKind 决定第 idx 列的颜色与线型
@@ -562,6 +568,7 @@ bool Build(int index, const Frame& frame, const ParamSet& set, Result& out) {
         out.lines.push_back(values);
         out.colors.push_back(color);
         out.styles.push_back(line_style);
+        out.column_names.push_back(column.name);
     }
 
     // double 列（仅 VOL）：原始值存 vol_lines，同时拷一份 float 供绘制
@@ -577,18 +584,32 @@ bool Build(int index, const Frame& frame, const ParamSet& set, Result& out) {
         out.lines.push_back(std::move(as_float));
         out.colors.push_back(color);
         out.styles.push_back(line_style);
+        out.column_names.push_back(column.name);
     }
 
-    // 量程与基线的约定
-    if (code == L"RSI") {
-        out.fixed_range = true;
+    // 量程与基线的约定（对齐参考前端 INDICATOR_WINDOWS 的 yAxis 配置）
+    if (code == L"RSI" || code == L"CHOP") {
+        out.fixed_range = true;          // 前端 min:0 max:100
         out.range_min = 0.f;
         out.range_max = 100.f;
+    } else if (code == L"MA_INVERSE") {
+        out.fixed_range = true;          // 前端 min:0 max:1（分位值）
+        out.range_min = 0.f;
+        out.range_max = 1.f;
     } else if (code == L"VOL") {
         out.from_zero = true;
     } else if (code == L"MACD") {
         out.show_zero_line = true;
         out.baseline = 0.f;
+    }
+
+    // 副图 Y 轴刻度格式（对齐参考前端的 formatter）
+    if (code == L"MA_SLOPE") {
+        out.axis_format = AxisFormat::Degree;      // 前端 v.toFixed(1)+'°'
+    } else if (code == L"YZ_VOLATILITY") {
+        out.axis_format = AxisFormat::Percent;     // 前端 (v*100).toFixed(2)+'%'
+    } else if (code == L"VOL") {
+        out.axis_format = AxisFormat::Volume;       // 前端 亿/万
     }
     return true;
 }

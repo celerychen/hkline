@@ -60,6 +60,8 @@ struct PaneMapping {
 
     float IndexToX(float index) const { return x_origin + index * bar_spacing; }
     float ValueToY(float value) const;
+    // 由像素 Y 反解数值（副图 Y 轴刻度用；与 ValueToY 互逆）
+    float YToValue(float y) const;
 };
 
 struct Values {

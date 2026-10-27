@@ -19,6 +19,13 @@ float PaneMapping::ValueToY(float value) const {
     return bottom - (value - vmin) / range * (bottom - top);
 }
 
+float PaneMapping::YToValue(float y) const {
+    const float range = vmax - vmin;
+    const float height = bottom - top;
+    if (range <= 0.f || height <= 0.f) return vmin;
+    return vmin + (bottom - y) / height * range;
+}
+
 namespace {
 
 // 一条 K 线序列

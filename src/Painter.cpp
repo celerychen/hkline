@@ -152,6 +152,27 @@ static void FormatDate(int64_t t, wchar_t* buf, size_t n) {
     }
 }
 
+// 副图 Y 轴刻度的数值格式（对齐参考前端 INDICATOR_WINDOWS 的 formatter）
+static void FormatAxisValue(indicator_catalog::AxisFormat format, float value,
+                            wchar_t* buf, size_t n) {
+    switch (format) {
+        case indicator_catalog::AxisFormat::Degree:
+            swprintf_s(buf, n, L"%.1f°", (double)value);          // 角度
+            break;
+        case indicator_catalog::AxisFormat::Percent:
+            swprintf_s(buf, n, L"%.2f%%", (double)value * 100.0); // 百分比
+            break;
+        case indicator_catalog::AxisFormat::Volume:
+            if (value >= 1e8f)      swprintf_s(buf, n, L"%.1f亿", (double)value / 1e8);
+            else if (value >= 1e4f) swprintf_s(buf, n, L"%.0f万", (double)value / 1e4);
+            else                    swprintf_s(buf, n, L"%.0f", (double)value);
+            break;
+        default:
+            swprintf_s(buf, n, L"%.2f", (double)value);
+            break;
+    }
+}
+
 // ============================================================
 // 工具栏按钮布局（绘制与命中共用，避免状态不同步）
 // ============================================================
@@ -470,6 +491,18 @@ static void BuildFrame(AppState& state, const MarketData& md,
         const ActiveIndicator& item = state.sub_panes[(size_t)s];
         const int pane = s + 1;
         const drawcmd::PaneMapping& mapping = state.pane_maps[(size_t)pane];
+
+        // 副图网格 + 右侧 Y 轴刻度（对齐参考前端：每个副图都有 splitLine 与 yAxis）
+        // 只画 1..3 三档：避开上下边界，否则会与主图 / 相邻副图的刻度文字重叠
+        for (int i = 1; i <= 3; ++i) {
+            const float y = mapping.top + (mapping.bottom - mapping.top) * (float)i / 4.f;
+            commands.push_back(MakeLineSeg(0, y, w - AppState::kAxisRight, y, AppState::kGrid, drawcmd::Z_GRID));
+            wchar_t buffer[32];
+            FormatAxisValue(item.result.axis_format, mapping.YToValue(y), buffer, 32);
+            text_pool.emplace_back(buffer);
+            commands.push_back(MakeText(w - AppState::kAxisRight + 4.f, y - 7.f, text_pool.back().c_str(),
+                                        AppState::kText, drawcmd::Z_OVERLAY));
+        }
 
         commands.push_back(MakeClip(0, mapping.top, w, mapping.bottom));
 

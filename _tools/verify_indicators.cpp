@@ -56,7 +56,7 @@ int main(int argc, char** argv) {
     printf("schema self-check : %s\n", check.empty() ? "PASS" : check.c_str());
     if (!check.empty()) return 1;
 
-    printf("%-15s %-6s %-38s %-8s %s\n", "指标", "行数", "输出列", "有效点", "列名比对");
+    printf("%-15s %-6s %-8s %-12s %s\n", "指标", "列数", "有效点", "列名比对", "每列取值范围");
     printf("%s\n", "--------------------------------------------------------------------------------------");
 
     int failures = 0;
@@ -80,6 +80,16 @@ int main(int argc, char** argv) {
         size_t valid = 0;
         for (const std::vector<float>& line : result.lines) valid += CountValid(line);
 
+        // 每列的取值范围（排查量程异常）
+        std::string ranges;
+        for (const std::vector<float>& line : result.lines) {
+            float lo = 1e30f, hi = -1e30f;
+            for (float v : line) { if (v != v) continue; if (v < lo) lo = v; if (v > hi) hi = v; }
+            char rb[48];
+            snprintf(rb, sizeof(rb), "[%.4g..%.4g]", (double)lo, (double)hi);
+            ranges += rb;
+        }
+
         // 与参考库 baseline 的列数比对
         std::vector<std::string> ref_header;
         // 宽字符代码 -> 窄串（ASCII）
@@ -95,9 +105,23 @@ int main(int argc, char** argv) {
             //                （方向值 1/-1 画成折线无意义）
             //   ZIGZAG     : 参考库输出 3 个字符串列，我们用 ZigZagResult::points
             //                直接画成 1 条折线（结构化信息比字符串列更完整）
-            const bool expected_diff = (code == "SUPERTREND" && ref_cols == 6 && result.lines.size() == 5) ||
-                                       (code == "ZIGZAG"     && ref_cols == 3 && result.lines.size() == 1);
-            if (ref_cols == result.lines.size()) {
+            // baseline 的指标列 = 去掉 "date" 与 "close 回显列"后的全部列
+            // （VOL / RSRS 的适配器本来就不回显 close，所以不能固定跳 2 列）
+            std::vector<std::string> ref_indicator_cols;
+            for (size_t i = 0; i < ref_header.size(); ++i) {
+                if (i == 0 && ref_header[i] == "date") continue;
+                if (ref_header[i] == "close") continue;
+                ref_indicator_cols.push_back(ref_header[i]);
+            }
+            bool same = (ref_indicator_cols.size() == result.column_names.size());
+            if (same) {
+                for (size_t k = 0; k < result.column_names.size(); ++k) {
+                    if (ref_indicator_cols[k] != result.column_names[k]) { same = false; break; }
+                }
+            }
+            // 两个有意差异：SUPERTREND 额外跳过方向值列；ZIGZAG 改用转折点画折线
+            const bool expected_diff = (code == "SUPERTREND") || (code == "ZIGZAG");
+            if (same) {
                 compare = "MATCH";
             } else if (expected_diff) {
                 compare = "BY-DESIGN ref=" + std::to_string(ref_cols);
@@ -107,8 +131,8 @@ int main(int argc, char** argv) {
             }
         }
 
-        printf("%-15s %-6zu %-38s %-8zu %s\n",
-               code.c_str(), result.lines.size(), columns.c_str(), valid, compare.c_str());
+        printf("%-15s %-6zu %-8zu %-12s %s\n",
+               code.c_str(), result.lines.size(), valid, compare.c_str(), ranges.c_str());
     }
 
     printf("\n结论: %s\n", failures == 0 ? "ALL PASS" : "HAS FAILURE");

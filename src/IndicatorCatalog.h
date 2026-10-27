@@ -117,8 +117,17 @@ struct Category {
     std::vector<int> groups;    // Group 索引
 };
 
+// 副图 Y 轴刻度的数值格式（对齐参考前端 INDICATOR_WINDOWS 的 formatter）
+enum class AxisFormat {
+    Default,    // 通用数字
+    Degree,     // 角度（°）—— 均线斜率
+    Percent,    // 百分比（%）—— YZ 波动率
+    Volume,     // 成交量（万 / 亿）
+};
+
 // ── 计算结果 ──
 struct Result {
+    std::vector<std::string>          column_names;  // 各列名（与 lines 等长）
     std::vector<std::vector<float>>  lines;      // 供绘制的 float 列
     std::vector<std::vector<double>> vol_lines;  // 原始 double 列（VOL 专属，保留精度）
     std::vector<D2D1_COLOR_F>        colors;     // 与 lines 等长
@@ -133,6 +142,8 @@ struct Result {
     bool  show_zero_line = false;  // 是否画 0 轴线（MACD）
 
     std::vector<std::pair<int, float>> zigzag_points;  // ZIGZAG 转折点（画折线用）
+
+    AxisFormat axis_format = AxisFormat::Default;      // 副图 Y 轴刻度格式
 };
 
 // ── 目录查询 ──
