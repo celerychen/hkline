@@ -359,6 +359,24 @@ static std::wstring ParamRowValueText(const indicator_catalog::ParamSpec& spec,
     return FormatParamNumber(slot.num);
 }
 
+// ---- UTF-8（窄）-> 宽字符，用于显示指标列名 ----
+static std::wstring Utf8ToWide(const std::string& text) {
+    if (text.empty()) return std::wstring();
+    const int need = MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, nullptr, 0);
+    if (need <= 1) return std::wstring();
+    std::wstring out((size_t)need - 1, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, &out[0], need);
+    return out;
+}
+
+// ---- 图例里的数值文本：无效值（NaN）显示 "--"，避免印出 nan ----
+static std::wstring FormatLegendValue(indicator_catalog::AxisFormat format, float value) {
+    if (!IsValid(value)) return L"--";
+    wchar_t buffer[32];
+    FormatAxisValue(format, value, buffer, 32);
+    return buffer;
+}
+
 // ---- 文本像素宽度估算：Consolas 12pt（96dpi 字号 16px）
 //      拉丁字符约 9px，CJK 全角约 16px（DirectWrite 中文回退为全角）----
 static float EstimateTextWidth(const std::wstring& text) {
@@ -767,9 +785,43 @@ static void BuildFrame(AppState& state, const MarketData& md,
             }
         }
 
-        if (!item.result.title.empty()) {
-            commands.push_back(MakeText(4, mapping.top + 1.f, item.result.title.c_str(),
-                                        AppState::kText, drawcmd::Z_OVERLAY));
+        // ---- 图例：指标标题 + 各条线在"光标处"的数值 ----
+        // 跟随十字光标动态变化；没有光标时取最右一根（静态显示最新值，与通达信一致）
+        {
+            const int probe = view.HasCrosshair() ? view.CrossIndex() : last;
+            float legend_x = 4.f;
+            const float legend_right = w - AppState::kAxisRight - 6.f;   // 不压到右侧坐标轴
+
+            if (!item.result.title.empty()) {
+                commands.push_back(MakeText(legend_x, mapping.top + 1.f, item.result.title.c_str(),
+                                            AppState::kText, drawcmd::Z_OVERLAY));
+                legend_x += EstimateTextWidth(item.result.title) + 8.f;
+            }
+
+            for (size_t line = 0; line < item.result.lines.size(); ++line) {
+                const std::vector<float>& values = item.result.lines[line];
+                if (values.empty()) continue;
+
+                int idx = probe;
+                if (idx < 0) idx = 0;
+                if (idx >= (int)values.size()) idx = (int)values.size() - 1;
+
+                std::wstring entry;
+                if (line < item.result.column_names.size())
+                    entry = Utf8ToWide(item.result.column_names[line]);
+                entry += L":";
+                entry += FormatLegendValue(item.result.axis_format, values[(size_t)idx]);
+
+                const float entry_w = EstimateTextWidth(entry);
+                if (legend_x + entry_w > legend_right) break;      // 放不下就不画了
+                text_pool.push_back(entry);
+                const D2D1_COLOR_F color = (line < item.result.colors.size())
+                                               ? item.result.colors[line]
+                                               : AppState::kText;
+                commands.push_back(MakeText(legend_x, mapping.top + 1.f, text_pool.back().c_str(),
+                                            color, drawcmd::Z_OVERLAY));
+                legend_x += entry_w + 10.f;
+            }
         }
 
         commands.push_back(MakeClipPop());
