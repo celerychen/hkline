@@ -58,5 +58,22 @@ int main() {
 
     painter::DumpFrame(st, L"shots/zoom_all.png");
     printf("已渲染 shots/zoom_all.png\n");
+
+    // 放大到 2001-10 看成交量异常是否已消除
+    {
+        int target = -1;
+        auto snap = st.LockMarketData();
+        for (int i = 0; i < (int)snap->bars.size(); ++i) {
+            if (snap->bars[(size_t)i].time == 20011023LL) { target = i; break; }
+        }
+        if (target >= 0) {
+            st.view().ZoomToIndexRange((float)(target - 60), (float)(target + 60));
+            printf("2001-10-23 附近：柱宽=%.2f 可见 %d..%d  当日量=%.3f 亿股\n",
+                   (double)st.view().BarWidth(), st.view().FirstVisibleIndex(),
+                   st.view().LastVisibleIndex(),
+                   (double)snap->bars[(size_t)target].volume / 1e8);
+            painter::DumpFrame(st, L"shots/zoom_2001.png");
+        }
+    }
     return ok ? 0 : 1;
 }
