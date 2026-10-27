@@ -320,6 +320,33 @@ static std::wstring ParamRowLabel(const indicator_catalog::ParamSpec& spec, int 
     return label;
 }
 
+// ---- 参数数值的显示文本 ----
+// 按量级选小数位，小数不能被截成 0（beta=0.0005 曾显示成 "0.00"，看着像被清零）：
+//   |v| >= 1 -> 整数直接印整数，否则 2 位
+//   0.1~1 -> 3 位；0.01~0.1 -> 4 位；0.001~0.01 -> 5 位；更小 -> 6 位
+// 末尾多余的 0 去掉（0.0500 -> 0.05）
+static std::wstring FormatParamNumber(float v) {
+    wchar_t buf[32];
+    if (std::fabs(v - std::round(v)) < 1e-6f && std::fabs(v) < 1e9f) {
+        swprintf_s(buf, L"%d", (int)std::lround(v));
+        return buf;
+    }
+    const float a = std::fabs(v);
+    int decimals = 2;
+    if      (a < 0.001f) decimals = 6;
+    else if (a < 0.01f)  decimals = 5;
+    else if (a < 0.1f)   decimals = 4;
+    else if (a < 1.f)    decimals = 3;
+    swprintf_s(buf, L"%.*f", decimals, (double)v);
+
+    std::wstring text = buf;
+    if (text.find(L'.') != std::wstring::npos) {
+        while (!text.empty() && text.back() == L'0') text.pop_back();
+        if (!text.empty() && text.back() == L'.') text.pop_back();
+    }
+    return text;
+}
+
 // ---- 参数行输入框内显示的文本（布局测宽与绘制共用同一份逻辑）----
 static std::wstring ParamRowValueText(const indicator_catalog::ParamSpec& spec,
                                       const indicator_catalog::ParamSlot& slot,
@@ -329,11 +356,7 @@ static std::wstring ParamRowValueText(const indicator_catalog::ParamSpec& spec,
     if (spec.type == indicator_catalog::ParamType::Enum) return slot.text;
     if (spec.type == indicator_catalog::ParamType::PeriodList)
         return std::to_wstring(slot.list[(size_t)item_index]);
-    const float v = slot.num;
-    wchar_t vb[32];
-    if (std::fabs(v - std::round(v)) < 1e-4f) swprintf_s(vb, L"%d", (int)std::round(v));
-    else                                       swprintf_s(vb, L"%.2f", v);
-    return vb;
+    return FormatParamNumber(slot.num);
 }
 
 // ---- 文本像素宽度估算：Consolas 12pt（96dpi 字号 16px）
