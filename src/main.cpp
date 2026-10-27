@@ -102,12 +102,17 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     // 加载本地数据；失败则生成假数据降级
     std::string csvPath = AppState::GetExeDir() + "\\data\\sh000001_daily.csv";
     KLineSeries loaded;
+    bool frame_ok = true;
     if (LoadBaostockCsv(csvPath, loaded) && !loaded.empty()) {
-        state.PublishMarketData(std::move(loaded));
+        frame_ok = state.PublishMarketData(std::move(loaded));
     } else {
         indicator_manager::GenerateFakeData(state, 500);
         if (!dump_mode)
             MessageBoxA(nullptr, ("CSV load failed: " + csvPath).c_str(), "Data", MB_ICONWARNING);
+    }
+    if (!frame_ok) {
+        if (dump_mode) printf("[warn] columnar frame mismatch: frame differs from bars\n");
+        else            MessageBoxA(nullptr, "Columnar frame mismatch: frame differs from bars", "Data", MB_ICONWARNING);
     }
 
     // 默认：主图叠加 MA，子图 [VOL]

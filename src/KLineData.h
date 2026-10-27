@@ -7,6 +7,10 @@
 #include <vector>
 #include <string>
 #include <limits>
+#include <cstdio>
+
+// 参考 C++ 指标库的数据帧（列式 SoA）。搬自 src/indicators/fiv_ts/ohlc.h。
+#include "indicators/fiv_ts/ohlc.h"
 
 struct Bar {
     int64_t time   = 0;   // K 线时间（Unix 秒 / YYYYMMDDHHMM 自定）
@@ -21,6 +25,68 @@ using KLineSeries = std::vector<Bar>;
 
 inline float NaNf() { return std::numeric_limits<float>::quiet_NaN(); }
 inline bool  IsValid(float v) { return v == v; }   // NaN != NaN
+
+// ============================================================
+// 行式 Bar -> 列式 Frame（指标计算用）
+//   * date 用 "YYYY-MM-DD" 字符串（对齐 csv::read_frame 读到的 CSV date 列格式）
+//   * 价格列 float32、成交量/成交额列 float64（对齐参考库规范）
+//   * amount 暂无来源（Bar 无该字段），填 0
+// 一次构造、随 MarketData 一起发布，避免每次调参都重建。
+// ============================================================
+inline Frame BuildFrame(const KLineSeries& bars) {
+    Frame frame;
+    const size_t count = bars.size();
+    frame.date.reserve(count);
+    frame.open.reserve(count);
+    frame.high.reserve(count);
+    frame.low.reserve(count);
+    frame.close.reserve(count);
+    frame.volume.reserve(count);
+    frame.amount.reserve(count);
+
+    for (size_t i = 0; i < count; ++i) {
+        const Bar& bar = bars[i];
+        const int64_t day = bar.time;
+        char text[16];
+        std::snprintf(text, sizeof(text), "%04d-%02d-%02d",
+                      (int)(day / 10000), (int)((day / 100) % 100), (int)(day % 100));
+        frame.date.emplace_back(text);
+        frame.open.push_back(bar.open);
+        frame.high.push_back(bar.high);
+        frame.low.push_back(bar.low);
+        frame.close.push_back(bar.close);
+        frame.volume.push_back((double)bar.volume);
+        frame.amount.push_back(0.0);
+    }
+    return frame;
+}
+
+// 校验 frame 与 bars 一致（首/四分位/中位/四分之三/尾 共 5 个探针点）。
+// 阶段 1 验收用：列式帧必须逐值等于行式源。
+inline bool VerifyFrame(const KLineSeries& bars, const Frame& frame) {
+    if (bars.size() != frame.date.size()) return false;
+    if (bars.size() != frame.close.size()) return false;
+    if (bars.size() != frame.volume.size()) return false;
+    if (bars.empty()) return true;
+
+    const size_t count = bars.size();
+    const size_t probes[5] = { 0, count / 4, count / 2, (3 * count) / 4, count - 1 };
+    for (int k = 0; k < 5; ++k) {
+        const size_t idx = probes[k];
+        if (frame.open[idx]   != bars[idx].open)   return false;
+        if (frame.high[idx]   != bars[idx].high)   return false;
+        if (frame.low[idx]    != bars[idx].low)    return false;
+        if (frame.close[idx]  != bars[idx].close)  return false;
+        if (frame.volume[idx] != (double)bars[idx].volume) return false;
+
+        char expect[16];
+        const int64_t day = bars[idx].time;
+        std::snprintf(expect, sizeof(expect), "%04d-%02d-%02d",
+                      (int)(day / 10000), (int)((day / 100) % 100), (int)(day % 100));
+        if (frame.date[idx] != expect) return false;
+    }
+    return true;
+}
 
 namespace indicator {
 

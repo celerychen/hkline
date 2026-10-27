@@ -64,9 +64,12 @@ struct ParamPanelLayout {
 };
 
 // 市场数据快照：后台/加载线程发布、UI 线程原子读取（无锁双缓冲）
+//   bars  : 行式（AoS），Painter / 光标 / 日期显示用
+//   frame : 列式（SoA），参考 C++ 指标库的计算入口用（构造一次，随快照发布）
 struct MarketData {
     KLineSeries            bars;
-    formula::FnCtx         fn_ctx;
+    formula::FnCtx         fn_ctx;     // 阶段 2 随 STICKLINE 路径一并退役
+    Frame           frame;
 };
 
 class AppState {
@@ -125,7 +128,8 @@ public:
     // ---- 市场数据（线程安全发布/订阅）----
     // 接收 KLineSeries（已加载/生成的 bars），在堆对象上就地构造 fn_ctx，
     // 使 fn_ctx.data 指向该对象自身的 bars（与 fn_ctx 同生命周期，杜绝悬空指针）。
-    void PublishMarketData(KLineSeries&& bars);
+    // 同时构造列式 frame。返回 frame 与 bars 的一致性校验结果。
+    bool PublishMarketData(KLineSeries&& bars);
     std::shared_ptr<const MarketData> LockMarketData() const;
 
     // ---- 交互状态（UI 线程独占；后台线程若需读取应持 mtx_）----

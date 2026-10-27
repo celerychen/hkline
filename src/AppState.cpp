@@ -13,14 +13,20 @@ D2D1_COLOR_F AppState::Col(unsigned r, unsigned g, unsigned b, float a) {
     return D2D1_COLOR_F{ r / 255.f, g / 255.f, b / 255.f, a };
 }
 
-void AppState::PublishMarketData(KLineSeries&& bars) {
+bool AppState::PublishMarketData(KLineSeries&& bars) {
     // 在堆对象上就地构造 fn_ctx，使其 data 指向本对象内部的 bars：
     //   fn_ctx 与 bars 同生命周期，后台发布 / UI 读取都不会悬空。
+    // 同时构造列式 frame（指标计算入口），一次构造、随快照发布。
     auto sp = std::make_shared<MarketData>();
     sp->bars = std::move(bars);
     sp->fn_ctx = formula::FnCtx{ &sp->bars, (int)sp->bars.size() };
+    sp->frame = BuildFrame(sp->bars);
+
+    const bool frame_ok = VerifyFrame(sp->bars, sp->frame);
+
     std::lock_guard<std::mutex> lk(market_mtx_);
     market_ = std::move(sp);   // shared_ptr<MarketData> -> shared_ptr<const MarketData>
+    return frame_ok;
 }
 
 std::shared_ptr<const MarketData> AppState::LockMarketData() const {
