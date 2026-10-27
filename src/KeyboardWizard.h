@@ -11,6 +11,7 @@ namespace keyboard_wizard {
 void PaletteOpen(AppState& state);
 void PaletteRefresh(AppState& state);
 void PaletteConfirm(AppState& state);
+void PaletteClose(AppState& state);      // Esc 关闭（清空输入与候选）
 
 // 键盘输入的唯一样板：WM_CHAR 和 --keys（自动化验证）都走这里
 void HandleCommandChar(AppState& state, wchar_t ch);

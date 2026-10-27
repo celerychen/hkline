@@ -66,6 +66,13 @@ void PaletteConfirm(AppState& state) {
     state.palette_active = false;
 }
 
+void PaletteClose(AppState& state) {
+    state.palette_active = false;
+    state.palette_text.clear();
+    state.palette_matches.clear();
+    state.palette_sel = 0;
+}
+
 void HandleCommandChar(AppState& state, wchar_t ch) {
     if (!state.palette_active) {
         if (std::iswalnum((wint_t)ch)) {          // 敲字母/数字即唤起键盘精灵
@@ -82,7 +89,7 @@ void HandleCommandChar(AppState& state, wchar_t ch) {
         if (!state.palette_text.empty()) state.palette_text.pop_back();
         PaletteRefresh(state);
     } else if (ch == 0x1B) {
-        state.palette_active = false;
+        PaletteClose(state);
     } else if (std::iswalnum((wint_t)ch)) {
         state.palette_text.push_back((wchar_t)std::towupper(ch));
         PaletteRefresh(state);

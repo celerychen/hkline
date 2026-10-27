@@ -164,7 +164,10 @@ LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 return 0;
             }
             if (wp == VK_ESCAPE) {
-                indicator_manager::RevertParamEdit(state);   // Esc = 取消，回滚到编辑前的值
+                // Esc = 取消：本次编辑动过文本 -> 回滚到编辑前的值、面板留着；
+                // 只是点开了输入框却什么都没输 -> 直接关掉面板（省一次按键）
+                if (state.param_edit_any) indicator_manager::RevertParamEdit(state);
+                else                      indicator_manager::CloseParamPanel(state);
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
@@ -184,11 +187,18 @@ LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 return 0;
             }
             if (wp == VK_ESCAPE) {
-                state.palette_active = false;
+                keyboard_wizard::PaletteClose(state);
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
             // 其它键交给下面的视图态处理（字母键由 WM_CHAR 处理键盘精灵输入）
+        }
+
+        // 参数面板打开但没在编辑输入框：Esc 直接关闭面板（不用去点右上角 ×）
+        if (wp == VK_ESCAPE && state.param_panel_catalog >= 0) {
+            indicator_manager::CloseParamPanel(state);
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
         }
 
         // 视图态：方向键缩放 / 移动光标，与通达信一致
