@@ -14,9 +14,12 @@
 // 3) +DI = 100 * sm(+DM) / sm(TR)，-DI = 100 * sm(-DM) / sm(TR)（sm(TR)=0 时为 NaN）
 //    DMX = (+DI - -DI) / (+DI + -DI)；两侧 DI 恰为 0 时取 0；预热段保留 NaN。
 //
-// ma_type 取值（大写）："MA"（rolling(window).mean()）/ "EMA"（ewm(span=window, adjust=False)）。
+// ma_type 取值（大写）："MA" / "EMA" / "IIR" / "ONE_EURO" / "JMA"。
+//   IIR / ONE_EURO 用 ma_beta，JMA 用 ma_phase；其余类型忽略这两个参数。
 std::vector<float> compute_dmx(const std::vector<float>& high,
                                const std::vector<float>& low,
                                const std::vector<float>& close,
                                int window,
-                               const std::string& ma_type);
+                               const std::string& ma_type,
+                               float ma_beta = 0.25f,
+                               float ma_phase = 0.f);

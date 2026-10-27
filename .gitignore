@@ -23,3 +23,10 @@ tdx_chart
 
 # 离屏截图回归的原始像素（体积大，可由 --dump 重新生成）
 *.raw
+
+# 阶段 G 的分支矩阵产物（可由 run_branch_matrix.bat + Python 基线重新生成）
+_tools/obj_g/
+_tools/refbin/
+src/reference_code/cpp/out_ext/
+src/reference_code/cpp/out_reg/
+src/reference_code/cpp/out_tmp/

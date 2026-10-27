@@ -1,6 +1,7 @@
 #include "fiv_ts_ma_inverse.h"
 #include "common.hpp"
 #include "fiv_ts_jma.h"
+#include "fiv_ts_smoother.h"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -19,14 +20,12 @@ inline std::string to_upper(std::string s) {
 }
 
 // 统一均线分发（对应 ma_inverse.py::compute_ma）。
-// MA / EMA 复用 common.hpp 的模板算子（均为**无 NaN** 版）；JMA 复用本组 src/fiv_ts_jma.cpp。
+// 五种类型全部真实生效（MA / EMA / IIR / ONE_EURO / JMA），
+// 统一走 fivts_smooth 分派；beta 供 IIR/ONE_EURO，phase 供 JMA。
 std::vector<float> compute_ma(const std::vector<float>& close, const std::string& ma_type,
-                              int N, float /*beta*/, float phase) {
-    const std::string mt = to_upper(ma_type);
-    if (mt == "MA")  return sma(close, N);          // 无 NaN：预热段是扩展均值
-    if (mt == "EMA") return ema(close, N);
-    if (mt == "JMA") return compute_jma(close, N, phase);
-    return std::vector<float>(close.size(), NAN);  // IIR / ONE_EURO / 未知类型
+                              int N, float beta, float phase) {
+    const fivts_smooth::Kind kind = fivts_smooth::ParseKind(ma_type);
+    return fivts_smooth::Smooth(close, kind, N, beta, phase);
 }
 
 // 滚动经验分位（NONPARAM）：窗口内平均秩 / 窗口样本数
@@ -121,7 +120,14 @@ std::vector<float> smooth_quantile(const std::vector<float>& q,
     const size_t n = q.size();
     const std::string sm = to_upper(smooth);
     if (sm == "NONE") return q;  // 与 Python 同：NONE 直接返回原始序列
-    if (sm != "JMA") return std::vector<float>(n, NAN);
+
+    // 支持 JMA / ONE_EURO / IIR（Python 的 VALID_SMOOTH）；未知类型返回全 NaN
+    const fivts_smooth::Kind kind = fivts_smooth::ParseKind(sm);
+    if (kind != fivts_smooth::Kind::kJma &&
+        kind != fivts_smooth::Kind::kOneEuro &&
+        kind != fivts_smooth::Kind::kIir) {
+        return std::vector<float>(n, NAN);
+    }
 
     std::vector<float> out(n, NAN);
 
@@ -133,22 +139,26 @@ std::vector<float> smooth_quantile(const std::vector<float>& q,
     // 正式段：递推种子固定在 seed_from（Python 的 q 首个有效点），值才与基准一致
     size_t s = (seed_from > fv) ? seed_from : fv;
     while (s < n && std::isnan(q[s])) ++s;
-    if (s < n) {
-        const std::vector<float> smf = compute_jma_from(q, N, phase, s);
-        for (size_t i = s; i < n; ++i) {
-            float v = smf[i];
-            if (!std::isnan(v)) v = std::min(1.0f, std::max(0.0f, v));  // clip 到 [0,1]
-            out[i] = v;
-        }
+
+    // 在 q[s..] 子序列上跑滤波器（切片等价 Python 的"新建滤波器跑子序列"）
+    const std::vector<float> body(q.begin() + (long)s, q.end());
+    const std::vector<float> body_out =
+        fivts_smooth::Smooth(body, kind, N, beta, phase);
+    for (size_t i = 0; i < body_out.size(); ++i) {
+        float v = body_out[i];
+        if (!std::isnan(v)) v = std::min(1.0f, std::max(0.0f, v));  // clip 到 [0,1]
+        out[s + i] = v;
     }
 
     // 预热段 [0, s)：同一滤波器从 fv 独立递推一遍，仅填空（不影响 s 起的值）
     if (s > fv) {
-        const std::vector<float> warm = compute_jma_from(q, N, phase, fv);
-        for (size_t i = fv; i < s; ++i) {
-            float v = warm[i];
+        const std::vector<float> head(q.begin() + (long)fv, q.begin() + (long)s);
+        const std::vector<float> head_out =
+            fivts_smooth::Smooth(head, kind, N, beta, phase);
+        for (size_t i = 0; i < head_out.size(); ++i) {
+            float v = head_out[i];
             if (!std::isnan(v)) v = std::min(1.0f, std::max(0.0f, v));
-            out[i] = v;
+            out[fv + i] = v;
         }
     }
     return out;

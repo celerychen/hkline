@@ -1,4 +1,5 @@
 #pragma once
+#include <string>
 #include <vector>
 
 // MACD（平滑异同移动平均）—— 对齐 backend/core/indicators/macd.py
@@ -16,3 +17,19 @@ struct MacdResult {
 };
 
 MacdResult compute_macd(const std::vector<float>& close, int fast, int slow, int signal);
+
+// 按 ma_type 计算（补齐分支）：MA / EMA / IIR / ONE_EURO / JMA。
+//   IIR / ONE_EURO 用 beta，JMA 用 phase。
+MacdResult compute_macd_by_type(const std::vector<float>& close,
+                                 int fast, int slow, int signal,
+                                 const std::string& ma_type,
+                                 bool atr_norm, int atr_period,
+                                 float beta, float phase);
+
+// ATR 归一化版本：DIF = DIF_raw / ATR(atr_period) * 50。
+MacdResult compute_macd_atr(const std::vector<float>& high,
+                             const std::vector<float>& low,
+                             const std::vector<float>& close,
+                             int fast, int slow, int signal,
+                             const std::string& ma_type,
+                             int atr_period, float beta, float phase);

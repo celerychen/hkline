@@ -1,5 +1,6 @@
 #include "fiv_ts_ma_slope.h"
 #include "common.hpp"
+#include "fiv_ts_smoother.h"
 #include <cmath>
 
 // 纯价格类指标：输入为 float，内部全程以 float 计算（数据类型跟随数据，不升级 double）。
@@ -12,12 +13,23 @@
 //   第 2 根（下标 1）只有 1 根历史 -> 用 1 根滞后（REF(A1,1)）。
 // 下标 >= 2 的值与原来完全一致。
 std::vector<float> compute_ma_slope(const std::vector<float>& close, int period) {
+    return compute_ma_slope_by_type(close, period, "MA", 0.25f, 0.f);
+}
+
+std::vector<float> compute_ma_slope_by_type(const std::vector<float>& close, int period,
+                                            const std::string& ma_type,
+                                            float beta, float phase) {
     const size_t n = close.size();
     std::vector<float> out(n, (float)NAN);
     if (period <= 0 || n == 0) return out;
 
-    // A1 = MA(close, period)：复用 common.hpp 的 sma 模板（float 实例化）
-    const std::vector<float> ma = sma<float>(close, period);
+    // A1 = 按 ma_type 计算的均线：
+    //   MA / EMA / IIR / ONE_EURO / JMA 由统一 smoother 分派（见 fiv_ts_smoother.h）。
+    //   Python 的 ma_slope.py 对 MA 用 rolling(p).mean()（有前导 NaN）、EMA 用
+    //   ewm(span=p, adjust=False)、IIR/ONE_EURO 直接作用于整列 close、
+    //   JMA 走 JMAIndicator._calc_jma —— 这里统一采用库内"无 NaN"口径。
+    const fivts_smooth::Kind kind = fivts_smooth::ParseKind(ma_type);
+    const std::vector<float> ma = fivts_smooth::Smooth(close, kind, period, beta, phase);
 
     const float rad2deg = (float)(180.0 / M_PI);
 

@@ -3,6 +3,7 @@
 #include "common.hpp"
 #include "fiv_ts_max.h"
 #include "fiv_ts_min.h"
+#include "fiv_ts_smoother.h"
 
 #include <algorithm>
 #include <cmath>
@@ -28,40 +29,26 @@ std::vector<float> true_range(const std::vector<float>& high,
     return tr;
 }
 
-// 滚动和（**无 NaN**）：预热段取 sum(x[0..i])，i >= w-1 起窗口内重算（与原实现逐位一致）。
+// 滚动和（**严格窗口**，对齐 pandas rolling(w).sum()）：前 w-1 个为 NaN。
+//
+// ⚠ 与库内其它算子的"无 NaN 扩展窗口"约定不同，这里**必须**用严格口径：
+//   Python 的 CHOP 序列前 window-1 根是 NaN，而后续的均线平滑（EMA/IIR/ONE_EURO/JMA）
+//   是**无限记忆**滤波器 —— 平滑的起算点必须与 Python 一致，否则整条曲线的
+//   收敛值都不同（实测 CHOP+EMA 与 Python 差 10.19，相对误差 21%）。
+//   MA 是有限记忆窗口，起点只影响前 p 个点（实测差 9.7e-5），不受影响。
 std::vector<float> rolling_sum(const std::vector<float>& x, int w) {
     const size_t n = x.size();
     std::vector<float> out(n, (float)NAN);
     if (w <= 0 || n == 0) return out;
     const size_t ww = (size_t)w;
+    if (n < ww) return out;                       // 样本不足一个窗口：全 NaN
 
-    const size_t warm = (ww - 1 < n) ? ww - 1 : n;
-    float acc = 0.f;
-    for (size_t i = 0; i < warm; ++i) {           // 预热：已有几根就累几根
-        acc += x[i];
-        out[i] = acc;
-    }
-    if (n < ww) return out;
-
-    for (size_t i = ww - 1; i < n; ++i) {         // 正式段：窗口内重算，与旧实现一致
+    for (size_t i = ww - 1; i < n; ++i) {         // 窗口内重算
         float s = 0.f;
         for (size_t j = i + 1 - ww; j <= i; ++j) s += x[j];
         out[i] = s;
     }
     return out;
-}
-
-// 对含前导 NaN 的序列做 pandas rolling(p).mean()。
-// pandas 的 min_periods 默认等于窗口长度，前导 NaN 不算有效观测，
-// 因此等价于「从首个有限值开始的子序列上做简单移动平均」，直接复用 common.hpp 的 sma_from。
-std::vector<float> rolling_mean_skip_leading_nan(const std::vector<float>& x, int p) {
-    const size_t n = x.size();
-    std::vector<float> out(n, (float)NAN);
-    if (p <= 0) return out;
-    size_t i0 = 0;
-    while (i0 < n && !(x[i0] == x[i0])) ++i0;  // 跳过前导 NaN
-    if (i0 == n) return out;
-    return sma_from(x, i0, p);                 // 按偏移滚动，不复制后缀
 }
 
 inline bool is_none(const std::string& s) { return s.empty() || s == "NONE"; }
@@ -73,19 +60,22 @@ ChopResult compute_chop(const std::vector<float>& high,
                         const std::vector<float>& close,
                         int window,
                         const std::string& ma_type,
-                        int ma_period) {
+                        int ma_period,
+                        float ma_beta,
+                        float ma_phase) {
     const size_t n = high.size();
     ChopResult res;
     res.chop.assign(n, (float)NAN);
     res.chop_ma.assign(n, (float)NAN);
     if (window < 2 || n == 0) return res;
 
-    // 三者均为**无 NaN**版：预热段用"已有数据"的滚动和 / 极值，
-    // 因此 CHOP 从第 1 根就有值，i >= window-1 起与原实现完全一致。
+    // 三者均为**严格窗口**版（对齐 pandas rolling）：前 window-1 根为 NaN。
+    // 这样 CHOP 序列本身与 Python 同构，后续均线平滑的起算点才能一致。
     const std::vector<float> tr = true_range(high, low, close);
+    // 严格窗口（对齐 pandas）：前 window-1 根为 NaN
     const std::vector<float> atr_sum = rolling_sum(tr, window);
-    const std::vector<float> hh = fiv_ts_max(high, window);
-    const std::vector<float> ll = fiv_ts_min(low, window);
+    const std::vector<float> hh = fiv_ts_max_strict(high, window);
+    const std::vector<float> ll = fiv_ts_min_strict(low, window);
 
     const float lg_w = std::log10((float)window);
     for (size_t i = 0; i < n; ++i) {
@@ -95,15 +85,10 @@ ChopResult compute_chop(const std::vector<float>& high,
     }
 
     if (is_none(ma_type) || ma_period < 1) return res;
-    std::string mt = ma_type;
-    for (char& c : mt) c = (char)std::toupper((unsigned char)c);
-    if (mt == "MA") {
-        res.chop_ma = rolling_mean_skip_leading_nan(res.chop, ma_period);
-    } else if (mt == "EMA") {
-        // ewm(span=p, adjust=False)：同样跳过前导 NaN 段后递归
-        size_t i0 = 0;
-        while (i0 < n && !(res.chop[i0] == res.chop[i0])) ++i0;
-        if (i0 < n) res.chop_ma = ema_from(res.chop, i0, ma_period);   // 不复制后缀
-    }
+    // 统一走 smoother：MA / EMA / IIR / ONE_EURO / JMA 全部分支齐备
+    // （原实现只有 MA / EMA，IIR / ONE_EURO / JMA 会静默输出全 NaN）。
+    const fivts_smooth::Kind kind = fivts_smooth::ParseKind(ma_type);
+    if (kind == fivts_smooth::Kind::kNone) return res;
+    res.chop_ma = fivts_smooth::Smooth(res.chop, kind, ma_period, ma_beta, ma_phase);
     return res;
 }

@@ -162,10 +162,25 @@ public:
     const char* name() const override { return "MACD"; }
     fivts::Table compute(const Frame& f, const fivts::Params& p) const override {
         fivts::Table t; t.add_close(f);
-        MacdResult r = compute_macd(f.close,
-                                          p.get_int("fast", 12),
-                                          p.get_int("slow", 26),
-                                          p.get_int("signal", 9));
+        const std::string ma_type = p.get_str("ma_type", "EMA");
+        const bool atr_norm = p.get_bool("atr_norm", false);
+        const int atr_period = p.get_int("atr_period", 14);
+        const float beta = p.get_float("beta", 0.05f);
+        const float phase = p.get_float("phase", 0.f);
+        MacdResult r;
+        if (atr_norm) {
+            r = compute_macd_atr(f.high, f.low, f.close,
+                                 p.get_int("fast", 12),
+                                 p.get_int("slow", 26),
+                                 p.get_int("signal", 9),
+                                 ma_type, atr_period, beta, phase);
+        } else {
+            r = compute_macd_by_type(f.close,
+                                     p.get_int("fast", 12),
+                                     p.get_int("slow", 26),
+                                     p.get_int("signal", 9),
+                                     ma_type, false, atr_period, beta, phase);
+        }
         t.add("DIF", std::move(r.dif));
         t.add("DEA", std::move(r.dea));
         t.add("MACD", std::move(r.bar));
@@ -208,7 +223,16 @@ public:
     fivts::Table compute(const Frame& f, const fivts::Params& p) const override {
         fivts::Table t; t.add_close(f);
         const std::vector<int> periods = p.get_periods("periods", default_periods_multi());
-        for (int q : periods) t.add("SLOPE_" + std::to_string(q), compute_ma_slope(f.close, q));
+        const std::string ma_type = p.get_str("ma_type", "MA");
+        const float beta = p.get_float("beta", 0.25f);
+        const float phase = p.get_float("phase", 0.f);
+        // 列名前缀随 ma_type 变化（对齐 Python ma_slope.py）：
+        //   prefix = ma_type if ma_type != "MA" else "SLOPE"
+        std::string prefix = (ma_type == "MA") ? std::string("SLOPE") : ma_type;
+        for (int q : periods) {
+            t.add(prefix + "_" + std::to_string(q),
+                  compute_ma_slope_by_type(f.close, q, ma_type, beta, phase));
+        }
         return t;
     }
 };
@@ -252,7 +276,9 @@ public:
         const int w = p.get_int("window", 14);
         const std::string ma_type = p.get_str("ma_type", "MA");
         const int ma_period = p.get_int("ma_period", 9);
-        ChopResult r = compute_chop(f.high, f.low, f.close, w, ma_type, ma_period);
+        const float ma_beta = p.get_float("ma_beta", 0.25f);
+        const float ma_phase = p.get_float("ma_phase", 0.f);
+        ChopResult r = compute_chop(f.high, f.low, f.close, w, ma_type, ma_period, ma_beta, ma_phase);
         t.add("CHOP_" + std::to_string(w), r.chop);
         t.add("CHOP_MA_" + ma_type + "_" + std::to_string(ma_period), r.chop_ma);
         return t;
@@ -267,7 +293,10 @@ public:
         fivts::Table t; t.add_close(f);
         const int w = p.get_int("window", 14);
         t.add("DMX_" + std::to_string(w),
-              compute_dmx(f.high, f.low, f.close, w, p.get_str("ma_type", "EMA")));
+              compute_dmx(f.high, f.low, f.close, w,
+                          p.get_str("ma_type", "EMA"),
+                          p.get_float("ma_beta", 0.25f),
+                          p.get_float("ma_phase", 0.f)));
         return t;
     }
 };
@@ -290,11 +319,24 @@ public:
         size_t q_start = 0;
         std::vector<float> q = ma_inverse_quantile(f.close, ma_type, N, M,
                                                          beta, phase, dist, ma_line, &q_start);
-        std::vector<float> sm = smooth_quantile(q, smooth, /*N=*/5, beta, phase, q_start);
+        // smooth 的 beta 有独立默认值（Python: ONE_EURO 用 0.05，其余用 0.25）
+        const float smooth_beta = (smooth == "ONE_EURO") ? 0.05f : beta;
+        std::vector<float> sm = smooth_quantile(q, smooth, /*N=*/5, smooth_beta, phase, q_start);
         std::string prefix = "MAQ";
         if (dist == "LOGGAUSS") prefix = "MAQLOG";
         else if (dist == "NONPARAM") prefix = "MAQNP";
-        t.add(prefix + "_" + ma_type + "_" + std::to_string(N) + "_" + std::to_string(M), std::move(q));
+        // 列名自描述（对齐 Python）：IIR/ONE_EURO 带上 beta，JMA 带上 phase
+        // Python 用 f"_b{beta:g}" 格式化 —— 需与 %g 一致（0.25 而非 0.250000）
+        char numbuf[32];
+        std::string suffix = ma_type;
+        if (ma_type == "IIR" || ma_type == "ONE_EURO") {
+            std::snprintf(numbuf, sizeof(numbuf), "_b%g", (double)beta);
+            suffix += numbuf;
+        } else if (ma_type == "JMA") {
+            std::snprintf(numbuf, sizeof(numbuf), "_p%g", (double)phase);
+            suffix += numbuf;
+        }
+        t.add(prefix + "_" + suffix + "_" + std::to_string(N) + "_" + std::to_string(M), std::move(q));
         t.add("MA_LINE", std::move(ma_line));
         t.add("SMOOTH_LINE", std::move(sm));
         return t;

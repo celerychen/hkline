@@ -1,4 +1,5 @@
 #pragma once
+#include <string>
 #include <vector>
 
 // MA_SLOPE（均线斜率/角度）—— 纯价格指标，输入 close 为 float，内部全程 float。
@@ -9,3 +10,9 @@
 // 前 period+1 个点为 NaN（均线自身前 period-1 个 NaN，再 shift(2) 多 2 个 NaN）。
 // 说明：beta/phase 仅用于 IIR/ONE_EURO/JMA 分支，MA 分支不涉及。
 std::vector<float> compute_ma_slope(const std::vector<float>& close, int period);
+
+// 按 ma_type 计算斜率（补齐分支）：MA / EMA / IIR / ONE_EURO / JMA。
+//   IIR / ONE_EURO 用 beta，JMA 用 phase；其余类型忽略这两个参数。
+std::vector<float> compute_ma_slope_by_type(const std::vector<float>& close, int period,
+                                            const std::string& ma_type,
+                                            float beta, float phase);

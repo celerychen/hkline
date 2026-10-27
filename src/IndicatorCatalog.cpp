@@ -122,7 +122,7 @@ std::vector<ParamSpec> MakeSchema(int index) {
     const std::wstring code = kEntries[index].code;
     std::vector<ParamSpec> schema;
 
-    if (code == L"MA" || code == L"EMA" || code == L"RSI" || code == L"MA_SLOPE" || code == L"VOL") {
+    if (code == L"MA" || code == L"EMA" || code == L"RSI" || code == L"VOL") {
         schema.push_back(MakePeriodList(L"周期", "periods", {5, 10, 20, 30, 60}, 10));
     } else if (code == L"IIR") {
         schema.push_back(MakePeriodList(L"周期", "periods", {5, 10, 20, 30, 60}, 10));
@@ -142,6 +142,21 @@ std::vector<ParamSpec> MakeSchema(int index) {
         schema.push_back(MakeInt(L"快线", "fast", 12.f, 1.f, 500.f));
         schema.push_back(MakeInt(L"慢线", "slow", 26.f, 1.f, 500.f));
         schema.push_back(MakeInt(L"信号", "signal", 9.f, 1.f, 500.f));
+        // ma_type 决定 DIF 两条均线的口径（对齐前端 MACD 的 radio 组）
+        schema.push_back(MakeEnum(L"均线类型", "ma_type",
+                                  {L"MA", L"EMA", L"IIR", L"ONE_EURO", L"JMA"}, L"EMA"));
+        // beta 只在 IIR / ONE_EURO 下生效，phase 只在 JMA 下生效（条件显示）
+        schema.push_back(MakeFloat(L"beta", "beta", 0.05f, 0.f, 0.99f, 0.01f));
+        schema.back().visible_when_key = "ma_type";
+        schema.back().visible_when_values = {L"IIR", L"ONE_EURO"};
+        schema.push_back(MakeFloat(L"phase", "phase", 0.f, -100.f, 100.f, 1.f));
+        schema.back().visible_when_key = "ma_type";
+        schema.back().visible_when_values = {L"JMA"};
+        // ATR 归一化：DIF = DIF_raw / ATR(atr_period) * 50
+        schema.push_back(MakeBool(L"ATR归一化", "atr_norm", false));
+        schema.push_back(MakeInt(L"ATR周期", "atr_period", 14.f, 1.f, 500.f));
+        schema.back().visible_when_key = "atr_norm";
+        schema.back().visible_when_values = {L"true"};
     } else if (code == L"KDJ") {
         schema.push_back(MakeInt(L"N周期", "period", 9.f, 2.f, 500.f));
     } else if (code == L"YZ_VOLATILITY") {
@@ -149,20 +164,52 @@ std::vector<ParamSpec> MakeSchema(int index) {
         schema.push_back(MakeBool(L"年化", "annualize", false));
     } else if (code == L"CHOP") {
         schema.push_back(MakeInt(L"窗口周期", "window", 14.f, 2.f, 500.f));
-        schema.push_back(MakeEnum(L"均线类型", "ma_type", {L"MA", L"EMA", L"NONE"}, L"MA"));
+        schema.push_back(MakeEnum(L"均线类型", "ma_type",
+                                  {L"MA", L"EMA", L"IIR", L"ONE_EURO", L"JMA", L"NONE"}, L"MA"));
         schema.push_back(MakeInt(L"均线周期", "ma_period", 9.f, 1.f, 500.f));
+        // CHOP/DMX 的 beta/phase 键名带 ma_ 前缀（对齐前端 main.js:1539-1551）
+        schema.push_back(MakeFloat(L"beta", "ma_beta", 0.25f, 0.f, 0.99f, 0.05f));
+        schema.back().visible_when_key = "ma_type";
+        schema.back().visible_when_values = {L"IIR", L"ONE_EURO"};
+        schema.push_back(MakeFloat(L"phase", "ma_phase", 0.f, -100.f, 100.f, 1.f));
+        schema.back().visible_when_key = "ma_type";
+        schema.back().visible_when_values = {L"JMA"};
     } else if (code == L"DMX") {
         schema.push_back(MakeInt(L"窗口周期", "window", 14.f, 2.f, 500.f));
-        schema.push_back(MakeEnum(L"平滑类型", "ma_type", {L"MA", L"EMA"}, L"EMA"));
+        schema.push_back(MakeEnum(L"平滑类型", "ma_type",
+                                  {L"MA", L"EMA", L"IIR", L"ONE_EURO", L"JMA"}, L"EMA"));
+        schema.push_back(MakeFloat(L"beta", "ma_beta", 0.25f, 0.f, 0.99f, 0.05f));
+        schema.back().visible_when_key = "ma_type";
+        schema.back().visible_when_values = {L"IIR", L"ONE_EURO"};
+        schema.push_back(MakeFloat(L"phase", "ma_phase", 0.f, -100.f, 100.f, 1.f));
+        schema.back().visible_when_key = "ma_type";
+        schema.back().visible_when_values = {L"JMA"};
+    } else if (code == L"MA_SLOPE") {
+        // MA_SLOPE 自成一组：周期列表 + ma_type（对齐前端 index.html:204-219）
+        schema.push_back(MakePeriodList(L"周期", "periods", {5, 10, 20, 30, 60}, 10));
+        schema.push_back(MakeEnum(L"均线类型", "ma_type",
+                                  {L"MA", L"EMA", L"IIR", L"ONE_EURO", L"JMA"}, L"MA"));
+        schema.push_back(MakeFloat(L"beta", "beta", 0.25f, 0.f, 0.99f, 0.05f));
+        schema.back().visible_when_key = "ma_type";
+        schema.back().visible_when_values = {L"IIR", L"ONE_EURO"};
+        schema.push_back(MakeFloat(L"phase", "phase", 0.f, -100.f, 100.f, 1.f));
+        schema.back().visible_when_key = "ma_type";
+        schema.back().visible_when_values = {L"JMA"};
     } else if (code == L"MA_INVERSE") {
-        schema.push_back(MakeEnum(L"均线类型", "ma_type", {L"MA", L"EMA", L"JMA"}, L"MA"));
+        schema.push_back(MakeEnum(L"均线类型", "ma_type",
+                                  {L"MA", L"EMA", L"IIR", L"ONE_EURO", L"JMA"}, L"MA"));
         schema.push_back(MakeInt(L"均线周期 N", "N", 20.f, 1.f, 500.f));
         schema.push_back(MakeInt(L"统计窗口 M", "M", 60.f, 2.f, 1000.f));
         schema.push_back(MakeEnum(L"分布假设", "dist",
                                   {L"GAUSS", L"LOGGAUSS", L"NONPARAM"}, L"GAUSS"));
-        schema.push_back(MakeEnum(L"平滑方式", "smooth", {L"JMA", L"NONE"}, L"JMA"));
+        schema.push_back(MakeEnum(L"平滑方式", "smooth",
+                                  {L"JMA", L"ONE_EURO", L"IIR", L"NONE"}, L"JMA"));
         schema.push_back(MakeFloat(L"beta", "beta", 0.25f, 0.f, 0.99f, 0.05f));
+        schema.back().visible_when_key = "ma_type";
+        schema.back().visible_when_values = {L"IIR", L"ONE_EURO"};
         schema.push_back(MakeFloat(L"phase", "phase", 0.f, -100.f, 100.f, 1.f));
+        schema.back().visible_when_key = "ma_type";
+        schema.back().visible_when_values = {L"JMA"};
     } else if (code == L"RSRS") {
         schema.push_back(MakeInt(L"回归窗口 N", "N", 18.f, 3.f, 500.f));
         schema.push_back(MakeInt(L"标准化窗口 M", "M", 600.f, 10.f, 2000.f));
@@ -648,17 +695,29 @@ std::string SelfCheck() {
         { "MACD",          "fast",          "12" },
         { "MACD",          "slow",          "26" },
         { "MACD",          "signal",        "9" },
+        { "MACD",          "ma_type",       "EMA" },
+        { "MACD",          "beta",          "0.05" },
+        { "MACD",          "phase",         "0" },
+        { "MACD",          "atr_norm",      "false" },
+        { "MACD",          "atr_period",    "14" },
         { "RSI",           "periods",       "5,10,20,30,60" },
         { "KDJ",           "period",        "9" },
         { "MA_SLOPE",      "periods",       "5,10,20,30,60" },
+        { "MA_SLOPE",      "ma_type",       "MA" },
+        { "MA_SLOPE",      "beta",          "0.25" },
+        { "MA_SLOPE",      "phase",         "0" },
         { "VOL",           "periods",       "5,10,20,30,60" },
         { "YZ_VOLATILITY", "window",        "20" },
         { "YZ_VOLATILITY", "annualize",     "false" },
         { "CHOP",          "window",        "14" },
         { "CHOP",          "ma_type",       "MA" },
         { "CHOP",          "ma_period",     "9" },
+        { "CHOP",          "ma_beta",       "0.25" },
+        { "CHOP",          "ma_phase",      "0" },
         { "DMX",           "window",        "14" },
         { "DMX",           "ma_type",       "EMA" },
+        { "DMX",           "ma_beta",       "0.25" },
+        { "DMX",           "ma_phase",      "0" },
         { "MA_INVERSE",    "ma_type",       "MA" },
         { "MA_INVERSE",    "N",             "20" },
         { "MA_INVERSE",    "M",             "60" },

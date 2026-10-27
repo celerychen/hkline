@@ -16,10 +16,14 @@ struct ChopResult {
     std::vector<float> chop_ma;  // 平滑后的 CHOP；ma_type=NONE 时全 NaN
 };
 
-// ma_type 取值（大写）："MA" / "EMA" / "NONE"；未知类型按 NONE 处理。
+// ma_type 取值（大写）："MA" / "EMA" / "IIR" / "ONE_EURO" / "JMA" / "NONE"。
+//   IIR / ONE_EURO 用 ma_beta，JMA 用 ma_phase；其余类型忽略这两个参数。
+// 未知类型按 MA 处理（对齐 Python 的 else 分支）。
 ChopResult compute_chop(const std::vector<float>& high,
                         const std::vector<float>& low,
                         const std::vector<float>& close,
                         int window,
                         const std::string& ma_type,
-                        int ma_period);
+                        int ma_period,
+                        float ma_beta = 0.25f,
+                        float ma_phase = 0.f);
