@@ -763,19 +763,26 @@ static void BuildFrame(AppState& state, const MarketData& md,
         }
 
 
-        for (size_t line = 0; line < item.result.lines.size(); ++line) {
-            const std::vector<float>& values = item.result.lines[line];
-            const uint8_t* color_index =
-                (line < item.bar_colors.size() && !item.bar_colors[line].empty())
-                    ? item.bar_colors[line].data()
-                    : nullptr;
-            if (item.result.styles[line] == indicator_catalog::LineStyle::Line) {
-                commands.push_back(MakeLineSeries(pane, values, item.result.colors[line]));
-            } else {
-                commands.push_back(MakeBarSeries(pane, values.empty() ? nullptr : values.data(),
-                                                (int)values.size(), color_index, draw_w,
-                                                AppState::kUp, AppState::kDown,
-                                                item.result.baseline, 1.f));
+        // 绘制顺序：柱状线先画、折线后画（MACD 的柱子在两条均线之下，
+        // 与通达信/参考前端一致）。数据列序仍是 DIF/DEA/MACD，只是分两趟提交。
+        for (int pass = 0; pass < 2; ++pass) {
+            for (size_t line = 0; line < item.result.lines.size(); ++line) {
+                const bool is_line = (item.result.styles[line] == indicator_catalog::LineStyle::Line);
+                if ((pass == 1) != is_line) continue;      // pass0: 柱，pass1: 线
+
+                const std::vector<float>& values = item.result.lines[line];
+                const uint8_t* color_index =
+                    (line < item.bar_colors.size() && !item.bar_colors[line].empty())
+                        ? item.bar_colors[line].data()
+                        : nullptr;
+                if (is_line) {
+                    commands.push_back(MakeLineSeries(pane, values, item.result.colors[line]));
+                } else {
+                    commands.push_back(MakeBarSeries(pane, values.empty() ? nullptr : values.data(),
+                                                    (int)values.size(), color_index, draw_w,
+                                                    AppState::kUp, AppState::kDown,
+                                                    item.result.baseline, 1.f));
+                }
             }
         }
 
