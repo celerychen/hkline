@@ -36,6 +36,7 @@ import argparse
 import datetime
 import os
 import struct
+import time
 import sys
 import zlib
 
@@ -48,12 +49,15 @@ STEP_BYTES = 12
 MARKET_BY_DIR = {'sz': 0, 'sh': 1, 'bj': 2}
 DIR_BY_MARKET = {0: 'sz', 1: 'sh', 2: 'bj'}
 
-# 指数 / ETF / 基金的代码前缀（与 src/TdxDayLoader.cpp 的 INDEX_PREFIXES 对齐）
-INDEX_PREFIXES = {
-    'sh': ('000', '999', '110', '950', '510', '511', '512', '513', '514', '515',
-           '516', '517', '518', '560', '561', '562', '563', '588'),
-    'sz': ('399', '159', '150', '151', '152', '153', '160', '161', '162', '163',
-           '164', '165', '166', '167', '168', '169'),
+# 只补真正的个股。用白名单而不是黑名单 —— vipdoc 里混了大量可转债（11x/12x/13x）、
+# 质押式回购（1318xx）、基金（15x/16x/50x/51x/52x/53x）、新三板转股（88xxxx），
+# 它们要么没有 turn，要么"流通股本"是份额，补进来毫无意义。
+# 实测用黑名单时 1540 个候选里只有 77 只真个股，白名单能把候选压到个位数的千位。
+STOCK_PREFIXES = {
+    'sh': ('600', '601', '603', '605', '688', '689', '900'),   # 900=B股
+    'sz': ('000', '001', '002', '003', '300', '301', '200'),   # 200=B股
+    'bj': ('430', '830', '831', '832', '833', '834', '835', '836',
+           '837', '838', '839', '870', '871', '872', '873', '920'),
 }
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -155,7 +159,7 @@ def scan_vipdoc_candidates(vipdoc_root, known_keys):
         lday = os.path.join(vipdoc_root, market_dir, 'lday')
         if not os.path.isdir(lday):
             continue
-        prefix_block = INDEX_PREFIXES.get(market_dir, ())
+        stock_prefix = STOCK_PREFIXES.get(market_dir, ())
         for name in os.listdir(lday):
             if not name.endswith('.day'):
                 continue
@@ -167,7 +171,7 @@ def scan_vipdoc_candidates(vipdoc_root, known_keys):
                 continue
             if (market, code) in known_keys:
                 continue
-            if code.startswith(prefix_block):
+            if not code.startswith(stock_prefix):
                 skipped_index += 1
                 continue
             try:
@@ -257,6 +261,34 @@ def fetch_series(bs, market, code):
 
 
 # ============================================================
+def relogin(bs):
+    """重建会话。
+
+    baostock 的客户端一旦在一次查询里撞上 socket 超时，内部接收缓冲会错位，
+    之后每个查询都立刻返回 `接收数据异常，请稍后再试 / 10002007`，而且不会自愈。
+    实测：一次超时之后连续 29 只全失败。所以失败后必须 logout + login。
+    """
+    try:
+        bs.logout()
+    except Exception:
+        pass
+    time.sleep(0.8)
+    try:
+        return bs.login().error_code == '0'
+    except Exception:
+        return False
+
+
+def looks_like_network_error(error):
+    if not error:
+        return False
+    for token in ('网络', '10002007', 'timeout', 'timed out', 'TimeoutError',
+                  'ConnectionReset', 'BrokenPipe', 'codec'):
+        if token in error:
+            return True
+    return False
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--vipdoc', default=DEFAULT_VIPDOC)
@@ -267,6 +299,10 @@ def main():
     parser.add_argument('--rel-tol', type=float, default=0.01, help='股本变化的分段相对容差')
     parser.add_argument('--timeout', type=float, default=6.0,
                         help='单次查询的 socket 超时秒数（baostock 对不存在的代码会挂住）')
+    parser.add_argument('--sleep', type=float, default=0.0,
+                        help='每只之间暂停秒数，避免被 baostock 限流')
+    parser.add_argument('--max-fail', type=int, default=12,
+                        help='连续这么多只网络失败就中止（多半是被限流，过段时间再续跑）')
     args = parser.parse_args()
 
     main_pack = os.path.join(args.database, 'capital.bin')
@@ -279,6 +315,12 @@ def main():
 
     print('补录包: %s' % extra_pack)
     extra_series = read_pack(extra_pack)
+    # 早期版本用黑名单筛候选，混进了可转债/回购/基金，这里顺手清掉
+    kept = {key: steps for key, steps in extra_series.items()
+            if key[1].startswith(STOCK_PREFIXES.get(DIR_BY_MARKET.get(key[0], ''), ()))}
+    if len(kept) != len(extra_series):
+        print('  剔除补录包里非个股的 %d 条' % (len(extra_series) - len(kept)))
+        extra_series = kept
 
     candidates, skipped_index = scan_vipdoc_candidates(args.vipdoc, set(main_series))
     print('\nvipdoc 里主包未覆盖的个股候选：%d 只（已跳过指数/ETF %d 个）'
@@ -326,21 +368,37 @@ def main():
 
     added = 0
     failed = []
+    consecutive_network_fail = 0
+    aborted = False
     try:
         for order, (market, code) in enumerate(todo, 1):
             symbol = '%s%s' % (DIR_BY_MARKET[market], code)
+            if args.sleep > 0:
+                time.sleep(args.sleep)
+            error_text = None
             try:
                 steps, error = fetch_series(bs, market, code)
+                if steps is None:
+                    error_text = error
             except Exception as exc:                  # 超时 / 连接被重置
-                failed.append((symbol, '%s: %s' % (type(exc).__name__, exc)))
-                print('  [%d/%d] %s 超时/异常：%s' % (order, len(todo), symbol, exc))
+                error_text = '%s: %s' % (type(exc).__name__, exc)
+
+            if error_text is not None:
+                failed.append((symbol, error_text))
+                network = looks_like_network_error(error_text)
+                consecutive_network_fail = (consecutive_network_fail + 1) if network else 0
+                print('  [%d/%d] %s 跳过：%s' % (order, len(todo), symbol, error_text))
+                if network:
+                    relogin(bs)                       # 会话已被弄坏，必须重建
+                if consecutive_network_fail >= args.max_fail:
+                    print('  ** 连续 %d 只网络失败，判定被限流，中止。'
+                          '已保存的进度不会丢，过一段时间再跑一次即可续上 **'
+                          % consecutive_network_fail)
+                    aborted = True
+                    break
                 continue
-            if steps is None:
-                failed.append((symbol, error))
-                print('  [%d/%d] %s 跳过：%s' % (order, len(todo), symbol, error))
-                continue
-            if args.rel_tol != 0.01:
-                pass    # 容差已固化在 fetch 内部，此处仅为可读性
+
+            consecutive_network_fail = 0
             extra_series[(market, code)] = steps
             added += 1
             if order % 20 == 0 or order == len(todo):
@@ -350,13 +408,17 @@ def main():
                 write_pack(extra_pack, extra_series)   # 分段落盘，中断不丢进度
                 print('  --- 已落盘 %d 只 ---' % len(extra_series))
     finally:
-        bs.logout()
+        try:
+            bs.logout()
+        except Exception:
+            pass
 
     if added:
         write_pack(extra_pack, extra_series)
 
-    print('\n完成：成功 %d 只，失败/跳过 %d 只' % (added, len(failed)))
-    for symbol, error in failed[:20]:
+    print('\n完成：成功 %d 只，失败/跳过 %d 只%s'
+          % (added, len(failed), '（因限流提前中止）' if aborted else ''))
+    for symbol, error in failed[:10]:
         print('  %s  %s' % (symbol, error))
     return 0
 
