@@ -143,8 +143,13 @@ def write_pack(path, series):
 # vipdoc 扫描
 # ============================================================
 def scan_vipdoc_candidates(vipdoc_root, known_keys):
-    """返回 [(market, code)]：有 .day、不在主包里、且看起来是个股（非指数/ETF）"""
-    candidates = []
+    """返回 [(market, code)]，按 .day 的最后修改时间**倒序**。
+
+    排序理由：baostock 每只约 2~3 秒（退市股还要吃满超时），全量要几小时。
+    按 mtime 倒序 = 活跃标的先补，中途停下来也已经把有用的补完了；
+    退市多年的老股排在最后，补不到也不影响使用。
+    """
+    found = []
     skipped_index = 0
     for market_dir, market in MARKET_BY_DIR.items():
         lday = os.path.join(vipdoc_root, market_dir, 'lday')
@@ -165,8 +170,14 @@ def scan_vipdoc_candidates(vipdoc_root, known_keys):
             if code.startswith(prefix_block):
                 skipped_index += 1
                 continue
-            candidates.append((market, code))
-    return sorted(candidates), skipped_index
+            try:
+                stamp = os.path.getmtime(os.path.join(lday, name))
+            except OSError:
+                stamp = 0.0
+            found.append((stamp, market, code))
+
+    found.sort(key=lambda item: (-item[0], item[1], item[2]))
+    return [(market, code) for _stamp, market, code in found], skipped_index
 
 
 # ============================================================
@@ -198,7 +209,12 @@ def compress_steps(days, shares_wan, rel_tol=0.01):
 
 
 def fetch_series(bs, market, code):
-    """返回 (steps, error)。steps 已是 (date, float_wan, total_wan=0) 形式。"""
+    """返回 (steps, error)。steps 已是 (date, float_wan, total_wan=0) 形式。
+
+    baostock 对"它没有的代码"（大量退市股）不返回错误码而是**直接挂住**，
+    实测 sz.000023 卡了 40 s 以上还没回。所以调用方必须先把 socket 超时设小
+    （见 main 里的 socket.setdefaulttimeout），并把这个函数整体包在 try 里。
+    """
     bs_code = '%s.%s' % (DIR_BY_MARKET[market], code)
     rs = bs.query_history_k_data_plus(
         bs_code, 'date,volume,turn,tradestatus',
@@ -249,6 +265,8 @@ def main():
     parser.add_argument('--force', action='store_true', help='已补录的也重新拉')
     parser.add_argument('--limit', type=int, default=0, help='只处理前 N 只（试跑用）')
     parser.add_argument('--rel-tol', type=float, default=0.01, help='股本变化的分段相对容差')
+    parser.add_argument('--timeout', type=float, default=6.0,
+                        help='单次查询的 socket 超时秒数（baostock 对不存在的代码会挂住）')
     args = parser.parse_args()
 
     main_pack = os.path.join(args.database, 'capital.bin')
@@ -265,6 +283,13 @@ def main():
     candidates, skipped_index = scan_vipdoc_candidates(args.vipdoc, set(main_series))
     print('\nvipdoc 里主包未覆盖的个股候选：%d 只（已跳过指数/ETF %d 个）'
           % (len(candidates), skipped_index))
+
+    # 北交所 baostock 明确不支持（实测 bj.430047 返回 10004011），直接不做，
+    # 否则每只都要白等一个 socket 超时。
+    bj_count = sum(1 for market, _code in candidates if market == 2)
+    if bj_count:
+        candidates = [item for item in candidates if item[0] != 2]
+        print('  跳过北交所 %d 只（baostock 不覆盖）' % bj_count)
 
     todo = [item for item in candidates
             if args.force or item not in extra_series]
@@ -289,6 +314,11 @@ def main():
               '  C:\\Users\\Administrator\\miniconda3\\envs\\kline\\python.exe %s' % __file__)
         return 1
 
+    # 必须设 socket 超时：baostock 遇到它没有的代码会一直挂住（既不返回也不报错），
+    # 不设的话整个脚本会卡在第一只退市股上，实测 sz.000023 超过 40 s 不返回。
+    import socket
+    socket.setdefaulttimeout(args.timeout)
+
     login = bs.login()
     if login.error_code != '0':
         print('baostock 登录失败：%s %s' % (login.error_code, login.error_msg))
@@ -299,7 +329,12 @@ def main():
     try:
         for order, (market, code) in enumerate(todo, 1):
             symbol = '%s%s' % (DIR_BY_MARKET[market], code)
-            steps, error = fetch_series(bs, market, code)
+            try:
+                steps, error = fetch_series(bs, market, code)
+            except Exception as exc:                  # 超时 / 连接被重置
+                failed.append((symbol, '%s: %s' % (type(exc).__name__, exc)))
+                print('  [%d/%d] %s 超时/异常：%s' % (order, len(todo), symbol, exc))
+                continue
             if steps is None:
                 failed.append((symbol, error))
                 print('  [%d/%d] %s 跳过：%s' % (order, len(todo), symbol, error))
@@ -311,8 +346,9 @@ def main():
             if order % 20 == 0 or order == len(todo):
                 print('  [%d/%d] %s  %d 个变化点（累计成功 %d）'
                       % (order, len(todo), symbol, len(steps), added))
-            if added % 200 == 0:
+            if added % 50 == 0:
                 write_pack(extra_pack, extra_series)   # 分段落盘，中断不丢进度
+                print('  --- 已落盘 %d 只 ---' % len(extra_series))
     finally:
         bs.logout()
 

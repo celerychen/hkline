@@ -37,6 +37,24 @@ void Rebuild(AppState& state) {
     if (state.palette_sel < 0) state.palette_sel = 0;
     if (state.palette_sel >= (int)state.palette_matches.size())
         state.palette_sel = (int)state.palette_matches.size() - 1;
+
+    // 输入正好等于某个指标代码时，把它提到第一位。
+    // 否则 HSL / VOL 这类短代码同时也是大量股票的拼音缩写（HSL：黄山旅游 HSLY、
+    // 哈三联 HSL…），敲完回车反而选中一只股票，指标沉在列表末尾。
+    const int exact_indicator = indicator_catalog::FindByCode(state.palette_text);
+    if (exact_indicator >= 0) {
+        for (size_t i = 0; i < state.palette_matches.size(); ++i) {
+            const PaletteEntry& item = state.palette_matches[i];
+            if (item.kind != 0 || item.index != exact_indicator) continue;
+            if (i != 0) {
+                PaletteEntry lifted = item;
+                state.palette_matches.erase(state.palette_matches.begin() + (long)i);
+                state.palette_matches.insert(state.palette_matches.begin(), std::move(lifted));
+            }
+            state.palette_sel = 0;
+            break;
+        }
+    }
 }
 
 } // namespace

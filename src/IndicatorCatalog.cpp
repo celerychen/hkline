@@ -618,6 +618,18 @@ bool BuildHsl(const Frame& frame, const BuildEnv& env, const ParamSet& set, Resu
 
     out.from_zero = true;                          // 柱从 0 起（同 VOL）
     out.axis_format = AxisFormat::Percent;         // 0.0024 -> "0.24%"
+
+    // 整列都没有股本数据（指数 / ETF / 未上市）时，给一个正常的 0~2% 空量程。
+    // 否则 Painter 会退回 0~1 的默认量程，Percent 格式下显示成 0~100%，很怪。
+    bool has_value = false;
+    for (float value : out.lines[0]) {
+        if (value == value) { has_value = true; break; }
+    }
+    if (!has_value) {
+        out.fixed_range = true;
+        out.range_min = 0.f;
+        out.range_max = 0.02f;
+    }
     return true;
 }
 

@@ -192,7 +192,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
             else            MessageBoxA(nullptr, ("Schema self-check failed: " + check).c_str(),
                                           "Data", MB_ICONWARNING);
         } else if (dump_mode) {
-            printf("[ok] schema self-check passed (20 indicators)\n");
+            printf("[ok] schema self-check passed (%d indicators)\n",
+                   indicator_catalog::Count());
         }
     }
 
