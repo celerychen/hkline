@@ -146,12 +146,26 @@ def write_pack(path, series):
 # ============================================================
 # vipdoc 扫描
 # ============================================================
-def scan_vipdoc_candidates(vipdoc_root, known_keys):
-    """返回 [(market, code)]，按 .day 的最后修改时间**倒序**。
+def read_last_bar_day(path):
+    """读 .day 最后一根 K 线的日期（YYYYMMDD）。读不出来返回 0。"""
+    try:
+        size = os.path.getsize(path)
+        if size < 32:
+            return 0
+        with open(path, 'rb') as stream:
+            stream.seek(size - 32)
+            return struct.unpack('<5I', stream.read(20))[0]
+    except OSError:
+        return 0
 
-    排序理由：baostock 每只约 2~3 秒（退市股还要吃满超时），全量要几小时。
-    按 mtime 倒序 = 活跃标的先补，中途停下来也已经把有用的补完了；
-    退市多年的老股排在最后，补不到也不影响使用。
+
+def scan_vipdoc_candidates(vipdoc_root, known_keys):
+    """返回 [(market, code, last_day)]，按最后一根 K 线日期**倒序**。
+
+    排序理由：baostock 每只约 2~4 秒，其中退市股的查询还会吃满 socket 超时，
+    405 只全量要一个多小时。按最后交易日倒序 = 还在交易的先补，退市多年的排最后。
+
+    注意别用文件 mtime 排序 —— 通达信整份 vipdoc 的 mtime 是同一个时间戳，排不出差异。
     """
     found = []
     skipped_index = 0
@@ -174,14 +188,11 @@ def scan_vipdoc_candidates(vipdoc_root, known_keys):
             if not code.startswith(stock_prefix):
                 skipped_index += 1
                 continue
-            try:
-                stamp = os.path.getmtime(os.path.join(lday, name))
-            except OSError:
-                stamp = 0.0
-            found.append((stamp, market, code))
+            last_day = read_last_bar_day(os.path.join(lday, name))
+            found.append((last_day, market, code))
 
     found.sort(key=lambda item: (-item[0], item[1], item[2]))
-    return [(market, code) for _stamp, market, code in found], skipped_index
+    return [(market, code, day) for day, market, code in found], skipped_index
 
 
 # ============================================================
@@ -303,6 +314,8 @@ def main():
                         help='每只之间暂停秒数，避免被 baostock 限流')
     parser.add_argument('--max-fail', type=int, default=12,
                         help='连续这么多只网络失败就中止（多半是被限流，过段时间再续跑）')
+    parser.add_argument('--min-last-year', type=int, default=2015,
+                        help='只补最后一根 K 线在该年及以后的标的（0 = 全部，含退市老股）')
     args = parser.parse_args()
 
     main_pack = os.path.join(args.database, 'capital.bin')
@@ -326,13 +339,21 @@ def main():
     print('\nvipdoc 里主包未覆盖的个股候选：%d 只（已跳过指数/ETF %d 个）'
           % (len(candidates), skipped_index))
 
+    if args.min_last_year > 0:
+        before = len(candidates)
+        candidates = [item for item in candidates
+                      if item[2] >= args.min_last_year * 10000]
+        print('  只看最后交易日 >= %d 年的：%d 只（略过退市/停牌 %d 只，--min-last-year 0 可全做）'
+              % (args.min_last_year, len(candidates), before - len(candidates)))
+
     # 北交所 baostock 明确不支持（实测 bj.430047 返回 10004011），直接不做，
     # 否则每只都要白等一个 socket 超时。
-    bj_count = sum(1 for market, _code in candidates if market == 2)
+    bj_count = sum(1 for market, _code, _day in candidates if market == 2)
     if bj_count:
         candidates = [item for item in candidates if item[0] != 2]
         print('  跳过北交所 %d 只（baostock 不覆盖）' % bj_count)
 
+    candidates = [(market, code) for market, code, _day in candidates]
     todo = [item for item in candidates
             if args.force or item not in extra_series]
     print('本次待补：%d 只（补录包已有 %d 只）' % (len(todo), len(extra_series)))
