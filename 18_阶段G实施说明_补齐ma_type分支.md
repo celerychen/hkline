@@ -194,7 +194,7 @@ size_t FirstFinite(const std::vector<float>& x);
 
 默认参数路径**零回归**。
 
-### 5.3 阶段 G 专项验收（`_tools/verify_stage_g.cpp`）
+### 5.3 阶段 G 专项验收（`tests/verify_stage_g.cpp`）
 
 ```
 5 个指标的各 ma_type 输出互不相同（分支真实生效）   OK
@@ -235,7 +235,7 @@ schema self-check passed (20 indicators)
 | 文件 | 用途 |
 |---|---|
 | `src/indicators/fiv_ts/fiv_ts_smoother.{h,cpp}` | 统一平滑分发器（五分支齐备） |
-| `_tools/verify_stage_g.cpp` | 阶段 G 专项验收（分支生效 + 参数生效 + 条件显示） |
+| `tests/verify_stage_g.cpp` | 阶段 G 专项验收（分支生效 + 参数生效 + 条件显示） |
 | `_tools/run_branch_matrix.bat` | 跑 31 个分支用例 |
 | `src/reference_code/cpp/compare_ext.py` | 分支矩阵逐值对拍（值域比判据） |
 | `src/reference_code/cpp/baseline_ext/` | 31 个 Python 基线（由 `backend/core/indicators` 现算生成） |

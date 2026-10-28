@@ -6,15 +6,27 @@
 ## 目录结构
 
 ```
-src/
-  KLineData.h      数据结构（Bar/KLineSeries）+ 指标声明
-  ChartView.h/.cpp 坐标映射 + 缩放/平移（核心算法）
-  Indicator.cpp    指标计算（MA/EMA/MACD/KDJ/RSI/BOLL）
-  Renderer.h/.cpp  Direct2D 渲染（K线/线/矩形/文本）
-  main.cpp         Win32 窗口 + 交互（滚轮缩放/拖拽平移/十字光标）
-build.bat          MSVC 编译脚本（自动 vcvars + clean 后重编）
-kline.exe          产物
+src/                C++ 主程序源码
+  KLineData.h       数据结构（Bar/KLineSeries）+ 指标声明
+  ChartView.h/.cpp  坐标映射 + 缩放/平移（核心算法）
+  Indicator.cpp     指标计算（MA/EMA/MACD/KDJ/RSI/BOLL）
+  Renderer.h/.cpp   Direct2D 渲染（K线/线/矩形/文本）
+  main.cpp          Win32 窗口 + 交互（滚轮缩放/拖拽平移/十字光标）
+  indicators/fiv_ts/  参考指标库（20 个指标的算法实现）
+  formula/            公式引擎（86 个函数 + 自测）
+tests/              C++ 验证工具（verify_*.cpp 等，每个都能独立编译运行）
+python/             Python 脚本（数据下载、gbbq 解密、股本补录、截图比对）
+build/              编译脚本
+  build.bat           主程序（自动 vcvars + clean 后重编）
+  build_*.bat         各验证工具
+  obj/<target>/       目标文件
+  bin/                工具产物 exe（kline.exe 在仓库根目录）
+database/           逐日流通股本库（派生数据，gitignore）
+kline.exe           主程序产物
 ```
+
+约定：**C++ 在 `src/`（主程序）和 `tests/`（验证工具），Python 全在 `python/`，
+编译脚本全在 `build/`**。目标文件只落在 `build/obj/<target>/`，不再散在仓库根目录。
 
 ## 与通达信反编译结果的对应关系
 
@@ -66,10 +78,10 @@ last  = ceil ((plotRight - offsetX) / barWidth)
 
 在 cmd 里：
 ```
-build.bat        :: 自动 vcvars64 + clean + 编译
+build/build.bat        :: 自动 vcvars64 + clean + 编译
 kline.exe        :: 运行
 ```
-（`build.bat` 已包含 `rmdir obj` + `del kline.exe` 的 clean 步骤，避免旧产物混用）
+（`build/build.bat` 会先删掉 `build/obj/main` 与 `kline.exe` 再编，避免旧产物混用）
 
 ## 性能要点（来自反编译 `AddPoint` / `DrawCandleStick`）
 
@@ -81,7 +93,7 @@ kline.exe        :: 运行
 ## 数据与指标（A/B 阶段）
 
 - 数据源：`data\sh000001_daily.csv`（baostock 上证指数日线，**8748 根**，1990-12-19 ~ 2026-10-23）
-- 下载脚本：`_tools\download_baostock.py`（conda 环境 `kline`：python 3.11 + baostock + pandas）
+- 下载脚本：`python\download_baostock.py`（conda 环境 `kline`：python 3.11 + baostock + pandas）
 - 三 pane：主图 **K线 + MA5/10/20** / **VOL 柱** / **MACD(12,26,9) 柱 + DIF/DEA**
 - 各 pane 独立数值量程、共享 X 轴缩放平移、十字光标贯穿、pane 内 `PushAxisAlignedClip` 裁剪
 
@@ -171,7 +183,7 @@ kline.exe --dump shots/frame.png
 
 离屏渲染一帧，同时导出：
 - `frame.png` —— 人看
-- `frame.png.raw` —— BGRA 原始像素，供 `_tools/compare_shots.py` 逐像素比对
+- `frame.png.raw` —— BGRA 原始像素，供 `python/compare_shots.py` 逐像素比对
 
 用途：**任何渲染改动都能证明"画面到底变没变"**，而不是靠肉眼。本次迁移的验证结果：
 
@@ -182,7 +194,7 @@ kline.exe --dump shots/frame.png
 | 加 STICKLINE 金色放量柱 | 10843 像素，全部落在 VOL 面板（符合预期） |
 
 ```
-python _tools/compare_shots.py shots/baseline.png.raw shots/p3.png.raw
+python python/compare_shots.py shots/baseline.png.raw shots/p3.png.raw   # 解释器 python + 脚本路径 python/xxx
 ```
 
 ## 键盘精灵（通达信式指标切换）

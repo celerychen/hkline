@@ -343,7 +343,7 @@ void FlushIfDirty();       // 空闲/关窗调用
 5. **补录包**：`--dry-run` 统计出的候选数、补录包能被 C++ 读出并用于 HSL。
 6. **UI**：VOL + HSL 两个副图并存，HSL 柱红涨绿跌、Y 轴从 0 起、刻度 `0.00%`、图例随十字光标显示两位小数。
 
-**实施后实测**（`_tools/verify_capital.exe`，19/19 全绿）：
+**实施后实测**（`build/bin/verify_capital.exe`，19/19 全绿）：
 
 ```
 [PASS] Blowfish 标准向量 + 往返一致性
@@ -359,16 +359,16 @@ void FlushIfDirty();       // 空闲/关窗调用
 
 | # | 文件 | 内容 | 实际 |
 |---|---|---|---|
-| 1 | `_tools/gen_blowfish_tables.py` | 从 `TdxW.exe` 提取 P/S 常量 → 生成头文件（断言与 π 常量一致） | 155 行 |
+| 1 | `python/gen_blowfish_tables.py` | 从 `TdxW.exe` 提取 P/S 常量 → 生成头文件（断言与 π 常量一致） | 155 行 |
 | 2 | `src/BlowfishTables.h` | 18 + 4×256 个 `uint32_t`（生成物，15.6 KB） | 生成 |
 | 3 | `src/Blowfish.{h,cpp}` | 标准 Blowfish + 小端 32 位字 + 标准向量自检 | 200 行 |
 | 4 | `src/CapitalStore.{h,cpp}` | pack 读写 / gbbq 筛选 / merge / 双指针查表 / 原子落盘 / 补录包 | 610 行 |
 | 5 | `src/IndicatorCatalog.{h,cpp}` | `HSL` 条目 + schema + `BuildHsl` + `SmaSkipNan` + `BuildEnv` | 120 行 |
 | 6 | `src/IndicatorManager.cpp` | 传 `BuildEnv` | 4 行 |
 | 7 | `src/main.cpp` / `src/InputController.cpp` | 初始化股本库 / 退出落盘 | 20 行 |
-| 8 | `_tools/baostock_fill_capital.py` | baostock 反推逐日股本 → `capital_extra.bin` | 300 行 |
-| 9 | `_tools/verify_capital.cpp` | §8 的 1~5 项 | 200 行 |
-| 10 | `_tools/build_cap.bat` | 自检工具的独立构建脚本 | 15 行 |
+| 8 | `python/baostock_fill_capital.py` | baostock 反推逐日股本 → `capital_extra.bin` | 300 行 |
+| 9 | `tests/verify_capital.cpp` | §8 的 1~5 项 | 200 行 |
+| 10 | `build/build_cap.bat` | 自检工具的独立构建脚本 | 15 行 |
 
 `BaseDbf` **没有实现**（改用 baostock 补录，见 §11）。
 
@@ -417,7 +417,7 @@ baostock 的 `query_history_k_data_plus` **有换手率字段 `turn`**，单位 
 **对项目的影响**：不能当运行时数据源（要联网登录 + 全市场 5,000+ 只逐个下载需数小时），
 但有两个用途：
 1. 实现完成后的**离线校准**（本文档 §8 的 4 个点就是这么来的，并借此发现 `11_` §12.5 的旧错误）；
-2. **实际采用的补库方案**（用户决策）：`_tools/baostock_fill_capital.py`
+2. **实际采用的补库方案**（用户决策）：`python/baostock_fill_capital.py`
    用 `turn` 反推逐日流通股本，产出 `database/capital_extra.bin`。
    候选不是 679 只而是 **3,195 只** —— 679 只是「gbbq 有记录但全被数值判据否决」的，
    另外 2,516 只是「gbbq 里根本没有记录」（次新股、北交所、老退市股）。

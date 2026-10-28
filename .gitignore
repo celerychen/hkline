@@ -1,8 +1,5 @@
-# build outputs
-obj/
-obj_formula/
-obj_bench/
-obj_gcc/
+# build outputs（目标文件在 build/obj/<target>/，工具 exe 在 build/bin/；
+# *.exe / *.obj 已全局忽略，这里不需要再按目录写规则）
 *.exe
 *.obj
 *.pdb

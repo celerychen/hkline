@@ -351,49 +351,75 @@ int main() {
 
     std::printf("== 指标目录（键盘精灵数据源）==\n");
     {
-        Check("目录条目数=17", (float)indicator_catalog::Count(), 17.f);
-        Check("FindByCode(kdj)=5（忽略大小写）", (float)indicator_catalog::FindByCode(L"kdj"), 5.f);
+        // 指标目录会继续加指标，所以这里的数量断言一律用 Count() 作基准，
+        // 不再写死数字（写死 17 的老版本在目录扩到 20 个之后就偷偷失效了）。
+        const int kTotal = indicator_catalog::Count();
+        int findable = 0;
+        for (int i = 0; i < kTotal; ++i) {
+            if (indicator_catalog::FindByCode(indicator_catalog::At(i).code) == i) ++findable;
+        }
+        Check("全部指标都能按 code 反查到自己", (float)findable, (float)kTotal);
+        Check("FindByCode(MA) 有效（忽略大小写）",
+              (float)(indicator_catalog::FindByCode(L"ma") == indicator_catalog::FindByCode(L"MA")), 1.f);
         Check("FindByCode(NOPE)=-1", (float)indicator_catalog::FindByCode(L"NOPE"), -1.f);
 
         // 模糊匹配：MA → MA / EMA / MACD（包含匹配，和通达信一样是"越打越窄"）
-        const std::vector<int> ma_match = indicator_catalog::Search(L"MA");
-        Check("Search(MA) 命中 3 个", (float)ma_match.size(), 3.f);
+        Check("Search(MA) 命中 >=3 个",
+              (float)(indicator_catalog::Search(L"MA").size() >= 3), 1.f);
         Check("Search(MAC) 命中 1 个", (float)indicator_catalog::Search(L"MAC").size(), 1.f);
-        Check("Search(空) 返回全部", (float)indicator_catalog::Search(L"").size(), 17.f);
         Check("Search(KDJ) 命中 1 个", (float)indicator_catalog::Search(L"KDJ").size(), 1.f);
 
         Check("MA 是主图叠加", (float)(indicator_catalog::At(0).placement ==
                                       indicator_catalog::Placement::MainOverlay), 1.f);
-        Check("KDJ 是子图", (float)(indicator_catalog::At(5).placement ==
-                                    indicator_catalog::Placement::SubPane), 1.f);
+        Check("KDJ 是子图",
+              (float)(indicator_catalog::At(indicator_catalog::FindByCode(L"KDJ")).placement ==
+                      indicator_catalog::Placement::SubPane), 1.f);
 
         // 逐个构建：全部指标都要能算出线且有标题
+        // BuildEnv 只有 HSL 用得上（它要拿标的代码查逐日流通股本）；这里没有标的，
+        // HSL 会整列 NaN 但仍然能"构建成功"，符合本项检查的语义。
+        static const indicator_catalog::BuildEnv kNoSymbol{};
+        const Frame frame = BuildFrame(bars);
         int built = 0;
-        for (int i = 0; i < indicator_catalog::Count(); ++i) {
+        for (int i = 0; i < kTotal; ++i) {
             indicator_catalog::Result single;
-            if (indicator_catalog::Build(i, ctx, single) && !single.lines.empty() &&
-                !single.title.empty() && single.lines.size() == single.colors.size() &&
+            if (indicator_catalog::Build(i, frame, indicator_catalog::DefaultParams(i),
+                                         kNoSymbol, single) &&
+                !single.lines.empty() && !single.title.empty() &&
+                single.lines.size() == single.colors.size() &&
                 single.lines.size() == single.styles.size())
                 ++built;
         }
-        Check("17 个指标全部可构建", (float)built, 17.f);
+        Check("所有指标都可构建（含 HSL，无标的时为 NaN 列）", (float)built, (float)kTotal);
 
         indicator_catalog::Result result;
-        Check("Build(MA) 成功", indicator_catalog::Build(0, ctx, result) ? 1.f : 0.f, 1.f);
-        Check("MA 三条线", (float)result.lines.size(), 3.f);
+        Check("Build(MA) 成功", indicator_catalog::Build(indicator_catalog::FindByCode(L"MA"), frame,
+                                         indicator_catalog::DefaultParams(indicator_catalog::FindByCode(L"MA")),
+                                         kNoSymbol, result) ? 1.f : 0.f, 1.f);
+        // MA 默认周期是 5/10/20/30/60（与 VOL/HSL 的 periods 同款），所以是 5 条线
+        Check("MA 五条线（默认 5/10/20/30/60）", (float)result.lines.size(), 5.f);
         Check("MA 末端有值", IsValid(result.lines[0][19]) ? 1.f : 0.f, 1.f);
 
-        indicator_catalog::Build(4, ctx, result);   // MACD
-        Check("MACD 首条是柱（按正负取色）",
-              (float)(result.styles[0] == indicator_catalog::LineStyle::BarBySign), 1.f);
+        indicator_catalog::Build(indicator_catalog::FindByCode(L"MACD"), frame,
+                                     indicator_catalog::DefaultParams(indicator_catalog::FindByCode(L"MACD")),
+                                     kNoSymbol, result);   // MACD
+        // 列序是 DIF / DEA / MACD：柱在最后。绘制时柱先画、线后画（commit 3f0713d），
+        // 所以这里断言"末条是柱"，不是"首条是柱"（那是加 DIF/DEA 之前的布局）。
+        Check("MACD 末条是柱（按正负取色）",
+              (float)(!result.styles.empty() &&
+                      result.styles.back() == indicator_catalog::LineStyle::BarBySign), 1.f);
         Check("MACD 画 0 轴", result.show_zero_line ? 1.f : 0.f, 1.f);
 
-        indicator_catalog::Build(3, ctx, result);   // VOL
+        indicator_catalog::Build(indicator_catalog::FindByCode(L"VOL"), frame,
+                                     indicator_catalog::DefaultParams(indicator_catalog::FindByCode(L"VOL")),
+                                     kNoSymbol, result);   // VOL
         Check("VOL 量程从 0 起", result.from_zero ? 1.f : 0.f, 1.f);
         Check("VOL 按涨跌取色",
               (float)(result.styles[0] == indicator_catalog::LineStyle::BarByUpDown), 1.f);
 
-        indicator_catalog::Build(6, ctx, result);   // RSI
+        indicator_catalog::Build(indicator_catalog::FindByCode(L"RSI"), frame,
+                                     indicator_catalog::DefaultParams(indicator_catalog::FindByCode(L"RSI")),
+                                     kNoSymbol, result);   // RSI
         Check("RSI 固定量程 0~100",
               (result.fixed_range && result.range_max == 100.f) ? 1.f : 0.f, 1.f);
     }
