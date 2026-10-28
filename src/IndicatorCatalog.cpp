@@ -14,6 +14,7 @@
 #include <memory>
 #include <string>
 
+#include "CapitalStore.h"
 #include "indicators/fiv_ts/fiv_ts_indicator.h"
 #include "indicators/fiv_ts/fiv_ts_zigzag.h"
 
@@ -83,6 +84,10 @@ const Entry kEntries[] = {
     { L"ZIGZAG",     L"ZigZag 之字转向",     Placement::MainOverlay, StyleKind::Zigzag },
 
     { L"ATR",        L"ATR 波动率",          Placement::SubPane, StyleKind::Atr },
+
+    // 换手率：不走 fivts::Registry（那里只吃 OHLCV，不含股本），
+    // 由 Build() 里特判调 capital_store 查逐日流通股本后自己算。设计见文档 19_。
+    { L"HSL",        L"换手率HSL",            Placement::SubPane, StyleKind::Vol },
 };
 const int kEntryCount = (int)(sizeof(kEntries) / sizeof(kEntries[0]));
 
@@ -103,6 +108,7 @@ const Group kGroups[] = {
     { L"MA_INVERSE",    L"均值回归",           { 16 } },
     { L"RSRS",          L"RSRS因子",           { 17 } },
     { L"ZIGZAG",        L"ZigZag 之字转向",    { 18 } },
+    { L"HSL",           L"换手率HSL",          { 20 } },
 };
 const int kGroupCount = (int)(sizeof(kGroups) / sizeof(kGroups[0]));
 
@@ -110,7 +116,7 @@ const int kGroupCount = (int)(sizeof(kGroups) / sizeof(kGroups[0]));
 const Category kCategories[] = {
     { L"trend",    L"均线与趋势类", { 0, 1, 2 } },
     { L"momentum", L"动量与摆动类", { 3, 4, 5, 6 } },
-    { L"channel",  L"通道与波动类", { 7, 8, 9, 10, 11 } },
+    { L"channel",  L"通道与波动类", { 7, 8, 9, 15, 10, 11 } },   // 15=HSL 紧跟 VOL
     { L"pattern",  L"形态与统计类", { 12, 13, 14 } },
 };
 const int kCategoryCount = (int)(sizeof(kCategories) / sizeof(kCategories[0]));
@@ -122,7 +128,8 @@ std::vector<ParamSpec> MakeSchema(int index) {
     const std::wstring code = kEntries[index].code;
     std::vector<ParamSpec> schema;
 
-    if (code == L"MA" || code == L"EMA" || code == L"RSI" || code == L"VOL") {
+    if (code == L"MA" || code == L"EMA" || code == L"RSI" || code == L"VOL" ||
+        code == L"HSL") {
         schema.push_back(MakePeriodList(L"周期", "periods", {5, 10, 20, 30, 60}, 10));
     } else if (code == L"IIR") {
         schema.push_back(MakePeriodList(L"周期", "periods", {5, 10, 20, 30, 60}, 10));
@@ -534,9 +541,88 @@ bool BuildZigzag(const Frame& frame, const ParamSet& set, Result& out) {
     return true;
 }
 
+// 前置声明：BuildHsl 比 ApplyStyle 先出现
+void ApplyStyle(StyleKind style, size_t idx, D2D1_COLOR_F& color, LineStyle& line_style);
+
+// 简单移动平均，跳过 NaN：窗口里只要有一个无效值，该点就留空。
+// 换手率序列在"上市前 / 无股本"的段落是 NaN，不能让它污染整条均线。
+std::vector<float> SmaSkipNan(const std::vector<float>& values, int period) {
+    std::vector<float> out(values.size(), (float)NAN);
+    if (period <= 0 || values.empty()) return out;
+
+    const size_t span = (size_t)period;
+    float sum = 0.f;
+    size_t valid = 0;
+    for (size_t i = 0; i < values.size(); ++i) {
+        if (values[i] == values[i]) { sum += values[i]; ++valid; }
+        if (i >= span) {
+            const float dropped = values[i - span];
+            if (dropped == dropped) { sum -= dropped; --valid; }
+        }
+        if (i + 1 >= span && valid == span) out[i] = sum / (float)span;
+    }
+    return out;
+}
+
+// 换手率：HSL[i] = volume[i](股) / (流通股本[i](万股) × 10000)
+//   逐日股本来自 capital_store（主包 → baostock 补录包）；查不到就整列 NaN。
+//   **内部一律存比例而不是百分数** —— Painter 的 AxisFormat::Percent 会 ×100 显示。
+//   样式完全复用 StyleKind::Vol：首列涨红跌绿柱 + 其余列走成交量调色板的均线。
+bool BuildHsl(const Frame& frame, const BuildEnv& env, const ParamSet& set, Result& out) {
+    const size_t count = frame.close.size();
+    if (count == 0) return false;
+
+    // frame.date 是 "YYYY-MM-DD"，转 YYYYMMDD 供股本查表
+    std::vector<int64_t> bar_days(count, 0);
+    for (size_t i = 0; i < count; ++i) {
+        int year = 0, month = 0, day = 0;
+        if (std::sscanf(frame.date[i].c_str(), "%d-%d-%d", &year, &month, &day) == 3) {
+            bar_days[i] = (int64_t)year * 10000 + month * 100 + day;
+        }
+    }
+
+    std::vector<float> float_shares_wan;
+    capital_store::FillShares(env.symbol, bar_days, float_shares_wan);
+
+    std::vector<float> hsl_values(count, (float)NAN);
+    for (size_t i = 0; i < count; ++i) {
+        if (float_shares_wan[i] <= 0.f) continue;                 // 上市前 / 无股本
+        const float volume = (float)frame.volume[i];              // 股
+        const float shares = float_shares_wan[i] * 10000.f;       // 万股 -> 股
+        if (!(volume > 0.f) || !(shares > 0.f)) continue;         // 停牌日 volume=0 -> 0 不是 NaN
+        hsl_values[i] = volume / shares;
+    }
+
+    std::vector<std::vector<float>> columns;
+    std::vector<std::string> names;
+    columns.push_back(hsl_values);
+    names.push_back("HSL");
+    if (!set.slots.empty()) {
+        for (int period : set.slots[0].list) {
+            if (period <= 0) continue;
+            columns.push_back(SmaSkipNan(hsl_values, period));
+            names.push_back("HSLMA" + std::to_string(period));
+        }
+    }
+
+    out.style_kind = StyleKind::Vol;
+    for (size_t column = 0; column < columns.size(); ++column) {
+        D2D1_COLOR_F color = kCyan;
+        LineStyle line_style = LineStyle::Line;
+        ApplyStyle(StyleKind::Vol, column, color, line_style);
+        out.lines.push_back(std::move(columns[column]));
+        out.colors.push_back(color);
+        out.styles.push_back(line_style);
+        out.column_names.push_back(names[column]);
+    }
+
+    out.from_zero = true;                          // 柱从 0 起（同 VOL）
+    out.axis_format = AxisFormat::Percent;         // 0.0024 -> "0.24%"
+    return true;
+}
+
 // 某列是否需要跳过（不绘制）
-bool SkipColumn(const std::string& name) {
-    // "close" 是参考适配器的 close 回显列（只为让 CSV 基准输出带 close），
+bool SkipColumn(const std::string& name) {    // "close" 是参考适配器的 close 回显列（只为让 CSV 基准输出带 close），
     // 绘图时不需要：它是 K 线本身，且量纲是价格，会把副图量程拉爆
     // （例如均线斜率的 ±90° 会被 close 的几千点价格压成一条平线）。
     if (name == "close") return true;
@@ -605,7 +691,8 @@ void ApplyStyle(StyleKind style, size_t idx, D2D1_COLOR_F& color, LineStyle& lin
 
 } // namespace
 
-bool Build(int index, const Frame& frame, const ParamSet& set, Result& out) {
+bool Build(int index, const Frame& frame, const ParamSet& set,
+           const BuildEnv& env, Result& out) {
     if (index < 0 || index >= kEntryCount) return false;
     const Entry& entry = At(index);
     const std::wstring code = entry.code;
@@ -616,6 +703,12 @@ bool Build(int index, const Frame& frame, const ParamSet& set, Result& out) {
     // ZIGZAG 特判：需要结构化转折点，适配器不提供
     if (code == L"ZIGZAG") {
         if (!BuildZigzag(frame, set, out)) return false;
+        return true;
+    }
+
+    // HSL 特判：需要逐日流通股本，fivts 的 Frame 里没有
+    if (code == L"HSL") {
+        if (!BuildHsl(frame, env, set, out)) return false;
         return true;
     }
 
@@ -733,6 +826,7 @@ std::string SelfCheck() {
         { "MA_SLOPE",      "beta",          "0.25" },
         { "MA_SLOPE",      "phase",         "0" },
         { "VOL",           "periods",       "5,10,20,30,60" },
+        { "HSL",           "periods",       "5,10,20,30,60" },
         { "YZ_VOLATILITY", "window",        "20" },
         { "YZ_VOLATILITY", "annualize",     "false" },
         { "CHOP",          "window",        "14" },

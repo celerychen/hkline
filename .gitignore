@@ -30,3 +30,7 @@ _tools/refbin/
 src/reference_code/cpp/out_ext/
 src/reference_code/cpp/out_reg/
 src/reference_code/cpp/out_tmp/
+
+# 股本库产物（可由 gbbq + _tools/baostock_fill_capital.py 重新生成）
+database/*.bin
+database/*.tmp

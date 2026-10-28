@@ -5,6 +5,7 @@
 #include "Painter.h"
 #include "AppMenu.h"
 #include "LocalDataLoader.h"
+#include "CapitalStore.h"
 #include <windowsx.h>
 #include <cmath>
 #include <cstdio>
@@ -511,6 +512,7 @@ LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
 
     case WM_DESTROY:
+        capital_store::FlushIfDirty();   // 股本库若还有脏数据，退前落盘
         PostQuitMessage(0);
         return 0;
     }

@@ -21,6 +21,7 @@
 #include "LocalDataLoader.h"
 #include "TdxDayLoader.h"
 #include "SymbolIndex.h"
+#include "CapitalStore.h"
 
 // 窗口过程：仅做 C 回调转发
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -154,6 +155,18 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     state.data_source_tdx = from_tdx;
     state.vipdoc_root     = vipdoc_root;
     if (from_tdx) state.data_symbol = symbol;
+
+    // 逐日流通股本库（HSL 换手率的分母）：<exe>/database
+    //   主包 capital.bin 用 gbbq 全量派生（指纹变了自动重建），
+    //   补录包 capital_extra.bin 由 _tools/baostock_fill_capital.py 离线补齐 gbbq 没覆盖的标的。
+    {
+        const std::string database_dir = AppState::GetExeDir() + "\\database";
+        const std::string gbbq_path = capital_store::GbbqPathFromVipdoc(vipdoc_root);
+        capital_store::Initialize(database_dir, gbbq_path);
+        if (dump_mode) {
+            printf("[capital] %s\n", capital_store::StatusMessage().c_str());
+        }
+    }
 
     // 键盘精灵的标的索引：通达信 T0002/hq_cache/*.tnf（自带拼音缩写），
     // 只保留 vipdoc 里真实存在 .day 的标的，避免选中后打不开

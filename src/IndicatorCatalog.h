@@ -166,8 +166,15 @@ std::wstring                   ParamTitle(int index, const ParamSet& set);
 // 条件显示判定：该参数在当前参数组合下是否生效（visible_when_* 不成立即隐藏）
 bool                           ParamVisible(int index, const ParamSet& set, size_t param_index);
 
+// 计算上下文：Frame 里没有标的代码，而 HSL 这类指标要去查该标的的逐日流通股本。
+// 只有 Build 需要它；调用点唯一（IndicatorManager::RebuildIndicator）。
+struct BuildEnv {
+    std::string symbol;   // "sh600000"；为空时 HSL 整列为 NaN
+};
+
 // 计算某个指标；失败返回 false
-bool Build(int index, const Frame& frame, const ParamSet& set, Result& out);
+bool Build(int index, const Frame& frame, const ParamSet& set,
+           const BuildEnv& env, Result& out);
 
 // 一致性自检：schema 的默认值是否与参考库适配器一致（阶段 2 验收用）
 // 返回空串表示全部通过；否则返回首个不一致项的描述。

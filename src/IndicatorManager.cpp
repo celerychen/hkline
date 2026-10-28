@@ -73,8 +73,12 @@ void RebuildIndicator(AppState& state, ActiveIndicator& target, const MarketData
     EnsureParams(state);   // 防御：参数表未初始化时按目录补齐默认值
 
     indicator_catalog::Result result;
+    // 上下文：HSL 需要知道当前标的才能查逐日流通股本（Frame 里没有代码）
+    indicator_catalog::BuildEnv env;
+    env.symbol = state.data_symbol;
     if (!indicator_catalog::Build(target.catalog, md.frame,
-                                  state.indicator_params[(size_t)target.catalog], result)) return;
+                                  state.indicator_params[(size_t)target.catalog],
+                                  env, result)) return;
 
     // 柱状线的每根取色（按正负 或 按 K 线涨跌）
     target.bar_colors.resize(result.lines.size());
