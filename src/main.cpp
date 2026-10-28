@@ -70,6 +70,20 @@ static bool ParseAsciiArg(const wchar_t* name, std::string& out_value) {
 static bool ParseCode(std::string& out_code)   { return ParseAsciiArg(L"--code", out_code);   }
 static bool ParseVipdoc(std::string& out_root) { return ParseAsciiArg(L"--vipdoc", out_root); }
 
+// 整数参数：--cursor N（自动化验证：把光标定位到指定根后再出图）
+static bool ParseIntArg(const wchar_t* name, int& out_value) {
+    const wchar_t* cmd = GetCommandLineW();
+    const wchar_t* pos = (cmd != nullptr) ? wcsstr(cmd, name) : nullptr;
+    if (pos == nullptr) return false;
+    pos += wcslen(name);
+    while (*pos == L' ' || *pos == L'\t') ++pos;
+    wchar_t* endp = nullptr;
+    const long value = wcstol(pos, &endp, 10);
+    if (endp == pos) return false;
+    out_value = (int)value;
+    return true;
+}
+
 static bool ParseIndicatorList(std::wstring& out_list) {
     const wchar_t* cmd = GetCommandLineW();
     const wchar_t* pos = (cmd != nullptr) ? wcsstr(cmd, L"--indicators") : nullptr;
@@ -120,6 +134,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     const bool has_indicators = ParseIndicatorList(indicator_list);
     const bool has_palette   = ParsePaletteText(palette_text);
     const bool has_keys      = ParseKeys(keys);
+    int cursor_override = -1;
+    const bool has_cursor    = ParseIntArg(L"--cursor", cursor_override);
+    int zoom_steps = 0;
+    const bool has_zoom      = ParseIntArg(L"--zoom", zoom_steps);
 
     // 加载本地数据；失败则生成假数据降级
     // ── 数据源优先级（11_ 方案 §5.3）──
@@ -229,6 +247,29 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
         keyboard_wizard::PaletteOpen(state);
         for (wchar_t ch : palette_text) state.palette_text.push_back((wchar_t)std::towupper(ch));
         keyboard_wizard::PaletteRefresh(state);
+    }
+
+    if (has_cursor) {                     // 自动化验证：定位光标后重算筹码（用于核对"第一根不显示"）
+        auto md_cursor = state.LockMarketData();
+        const int bar_count = md_cursor ? (int)md_cursor->bars.size() : 0;
+        if (bar_count > 0) {
+            int idx = cursor_override;
+            if (idx < 0) idx = 0;
+            if (idx > bar_count - 1) idx = bar_count - 1;
+            state.cursor_index = idx;
+            state.view().SetCrosshair(state.view().IndexToX((float)idx), state.cursor_y);
+            if (dump_mode) printf("[cursor] %d / %d\n", idx, bar_count);
+        }
+        indicator_manager::RebuildCost(state);
+    }
+
+    if (has_zoom) {                       // 自动化验证：定位光标后再缩放，核对"光标仍停在同一根 K 线"
+        const int   steps = (zoom_steps < 0) ? -zoom_steps : zoom_steps;
+        const float per   = (zoom_steps < 0) ? (1.f / 1.15f) : 1.15f;
+        for (int s = 0; s < steps; ++s) input_controller::ZoomKeepingCursor(state, per);
+        if (dump_mode) printf("[zoom] %d 步 (%s), cursor_index=%d, visible=%d..%d\n",
+                              steps, zoom_steps < 0 ? "缩小" : "放大", state.cursor_index,
+                              state.view().FirstVisibleIndex(), state.view().LastVisibleIndex());
     }
 
     if (dump_mode) return painter::DumpFrame(state, dump_path);

@@ -101,6 +101,33 @@ static void ShowEnumPicker(AppState& state, int param_index, HWND hwnd) {
     }
 }
 
+// 缩放：与通达信一致，**光标本来在哪根 K 线，缩放后仍然停在那根**。
+// 做法：① 优先以「光标所在 K 线」的像素位置作为缩放锚点（而不是屏幕中心/鼠标像素，
+//        这样该 K 线在缩放前后保持在同一屏幕位置，索引不变）；
+//      ② 缩放后把十字光标重新锚定到该 K 线的新像素位置。
+// fallback_x 用于光标不在可视区（例如鼠标停在顶部工具条上）时退化成原来的锚点。
+static void ZoomKeepingCursor(AppState& state, float fallback_x, float factor) {
+    ChartView& view = state.view();
+    float anchor_x = fallback_x;
+    if (state.cursor_index >= view.FirstVisibleIndex() &&
+        state.cursor_index <= view.LastVisibleIndex()) {
+        anchor_x = view.IndexToX((float)state.cursor_index);
+    }
+    view.ZoomAtPixel(anchor_x, factor);
+
+    if (state.cursor_index >= 0) {
+        // 缩放后同一根 K 线的像素位置已经变了，光标必须跟着挪，否则就"跑"到别的 K 线上
+        view.SetCrosshair(view.IndexToX((float)state.cursor_index), state.cursor_y);
+    }
+    indicator_manager::RebuildCost(state);   // 可见价格轴变了 → 重采样筹码
+}
+
+// 公开入口：锚点退化为绘图区中心（键盘缩放、自动化验证用）
+void ZoomKeepingCursor(AppState& state, float factor) {
+    const float center_x = state.view().PlotLeft() + state.view().PlotWidth() * 0.5f;
+    ZoomKeepingCursor(state, center_x, factor);
+}
+
 LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     AppState& state = AppState::Get();
 
@@ -212,11 +239,11 @@ LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         const int   n         = bd ? (int)bd->size() : 0;
         switch (wp) {
             case VK_UP:
-                state.view().ZoomAtPixel(center_x, 1.15f);
+                ZoomKeepingCursor(state, center_x, 1.15f);
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             case VK_DOWN:
-                state.view().ZoomAtPixel(center_x, 1.f / 1.15f);
+                ZoomKeepingCursor(state, center_x, 1.f / 1.15f);
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             case VK_LEFT: {
@@ -227,6 +254,7 @@ LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     state.view().PanByPixels(state.view().BarWidth());   // 视图左移一根，最右根移出
                 new_idx = std::max(0, std::min(new_idx, n - 1));
                 state.cursor_index = new_idx;
+                indicator_manager::RebuildCost(state);   // 筹码峰跟随光标日期
                 state.view().SetCrosshair(state.view().IndexToX((float)new_idx), state.cursor_y);
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
@@ -239,6 +267,7 @@ LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     state.view().PanByPixels(-state.view().BarWidth());  // 视图右移一根，最左根移出
                 new_idx = std::max(0, std::min(new_idx, n - 1));
                 state.cursor_index = new_idx;
+                indicator_manager::RebuildCost(state);   // 筹码峰跟随光标日期
                 state.view().SetCrosshair(state.view().IndexToX((float)new_idx), state.cursor_y);
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
@@ -254,7 +283,7 @@ LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         ScreenToClient(hwnd, &pt);
         int delta = GET_WHEEL_DELTA_WPARAM(wp);
         float factor = (delta > 0) ? 1.15f : (1.f / 1.15f);
-        state.view().ZoomAtPixel((float)pt.x, factor);
+        ZoomKeepingCursor(state, (float)pt.x, factor);
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     }
@@ -402,6 +431,7 @@ LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 float i0 = state.view().XToIndex((float)((x1 < x2) ? x1 : x2));
                 float i1 = state.view().XToIndex((float)((x1 < x2) ? x2 : x1));
                 state.view().ZoomToIndexRange(i0, i1);
+                indicator_manager::RebuildCost(state);   // 框选缩放 → 重采样筹码
                 ReleaseCapture();
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
@@ -434,6 +464,7 @@ LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             const int dx = x - state.drag_last_x;
             state.drag_last_x = x;
             state.view().PanByPixels((float)dx);
+            indicator_manager::RebuildCost(state);   // 平移改变可见价格轴 → 重采样筹码
         } else if (y >= (int)AppState::kTopBand) {
             state.view().SetCrosshair((float)x, (float)y);
             // 同步键盘光标位置（数据索引 + 纵向像素）
@@ -443,6 +474,7 @@ LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 state.cursor_index = std::max(0, std::min(n - 1,
                     (int)std::lround(state.view().XToIndex((float)x))));
                 state.cursor_y = (float)y;
+                indicator_manager::RebuildCost(state);   // 筹码峰跟随光标日期（内部有 as_of 缓存）
             }
         }
         InvalidateRect(hwnd, nullptr, FALSE);

@@ -71,6 +71,14 @@ void PaletteRefresh(AppState& state) {
 }
 
 void PaletteConfirm(AppState& state) {
+    // 命令式开关：输入 CYQ 回车 -> 切换筹码分布（主图附加层，非 catalog 指标）
+    if (state.palette_text == L"CYQ") {
+        state.cost.enabled = !state.cost.enabled;
+        indicator_manager::RebuildCost(state);
+        state.palette_active = false;
+        if (state.hwnd) InvalidateRect(state.hwnd, nullptr, FALSE);
+        return;
+    }
     if (!state.palette_matches.empty() && state.palette_sel >= 0 &&
         state.palette_sel < (int)state.palette_matches.size()) {
         const PaletteEntry& picked = state.palette_matches[(size_t)state.palette_sel];

@@ -1,8 +1,10 @@
 #include "Painter.h"
+#include "CostDistribution.h"
 #include <cmath>
 #include <cstdio>
 #include <cwctype>
 #include <algorithm>
+#include <deque>
 
 namespace painter {
 
@@ -497,13 +499,16 @@ ParamPanelLayout ComputeParamPanel(AppState& state) {
     }
     L.title = title;
 
-    // 位置：默认靠右（贴窗口右缘）；键盘精灵打开时上移避让；用户拖动过后用其位置
-    float px = (float)state.client_w - pw - 8.f;
+    // 位置：默认贴**左下角**（原来靠右，会压住右侧筹码面板的底部统计信息）；
+    // 键盘精灵打开时若横向有重叠才上移避让；用户拖动过后用其位置。
+    float px = 8.f;
     float py = h - AppState::kAxisBottom - 6.f - ph;
     if (state.palette_active) {
         const PaletteRect palette = ComputePaletteRect(state);
-        py = palette.y0 - 6.f - ph;
-        if (py < AppState::kTopBand) py = AppState::kTopBand;
+        if (px + pw > palette.x0) {            // 仅横向重叠才需要避让（面板在左下、精灵在右下，通常不重叠）
+            py = palette.y0 - 6.f - ph;
+            if (py < AppState::kTopBand) py = AppState::kTopBand;
+        }
     }
     if (state.param_panel_moved) {
         px = state.param_panel_x;
@@ -624,6 +629,125 @@ int HitTestIndicator(AppState& state, float x, float y) {
 // ============================================================
 // 构建一帧的绘图命令流
 // ============================================================
+
+// 筹码分布（CYQ）：在主图右侧竖直面板画成本分布条。
+// 分布条 Y 对齐主图价格轴（pane_maps[0].ValueToY），与 K 线同一价格尺度（正确性关键）。
+static void DrawCostDistribution(AppState& state, const MarketData& md,
+                                 std::vector<drawcmd::DrawCommand>& commands,
+                                 std::deque<std::wstring>& text_pool) {
+    const cost_distribution::CostResult& cr = state.cost.cache;
+    const float w = (float)state.client_w;
+    const float main_top = state.main_pane.top;
+    const float main_bottom = state.main_pane.bottom;
+
+    const float chip_x0 = w - AppState::kMainPlotRight;   // 面板左界（= 主图绘图区右界）
+    const float chip_x1 = w - AppState::kAxisRight;       // 面板右界（= 价轴左缘）
+    const float panel_w = chip_x1 - chip_x0;
+
+    // 面板高度**高于 K 线窗格**（与通达信一致）：一直延伸到图表底部，
+    // 主图下方多出来的那块空白用来放统计信息，这样统计文字完全不遮挡筹码条。
+    const float chart_bottom = (float)state.client_h - AppState::kAxisBottom;
+    const float panel_bottom = (chart_bottom > main_bottom) ? chart_bottom : main_bottom;
+
+    // 裁剪到面板区域：分布条/线条按主图价格轴映射，超出主图可见价格范围的部分裁掉（与 K 线一致）
+    commands.push_back(MakeClip(chip_x0, main_top, chip_x1, panel_bottom));
+
+    // 面板背景（整块，含下方放统计信息的空白区）
+    commands.push_back(MakeFillRect(chip_x0, main_top, chip_x1, panel_bottom,
+                                   AppState::kPanel, drawcmd::Z_OVERLAY));
+
+    const drawcmd::PaneMapping& main_map = state.pane_maps[0];
+
+    // 行高按"相邻行价格的像素间距"算，不能用 main_h/rows：
+    // 缩放到近端价格区间时价格间距远大于 main_h/rows，用固定高度会让条与条之间留缝（视觉上又空又稀）。
+    // 且 row_price 并非严格等距（每行聚合的桶数不完全相同），因此上下边界取与相邻行的中点，
+    // 再各外扩 0.35px 抗锯齿，保证逐行严丝合缝。
+    const int rows = cr.rows;
+    const float price_step = (rows > 1) ? (cr.row_price[1] - cr.row_price[0]) : 0.f;
+
+    for (int k = 0; k < rows; ++k) {
+        const float price = cr.row_price[(size_t)k];
+        float p_top, p_bot;
+        if (rows > 1) {
+            p_top = (k + 1 < rows) ? (price + cr.row_price[(size_t)k + 1]) * 0.5f
+                                   : price + (price - cr.row_price[(size_t)k - 1]) * 0.5f;
+            p_bot = (k - 1 >= 0)    ? (price + cr.row_price[(size_t)k - 1]) * 0.5f
+                                   : price - (cr.row_price[(size_t)k + 1] - price) * 0.5f;
+        } else {
+            p_top = price + 0.5f * price_step;
+            p_bot = price - 0.5f * price_step;
+        }
+        float ya = main_map.ValueToY(p_top);
+        float yb = main_map.ValueToY(p_bot);
+        if (ya > yb) { const float t = ya; ya = yb; yb = t; }
+        ya -= 0.35f;
+        yb += 0.35f;
+        if (yb - ya < 1.f) yb = ya + 1.f;      // 极端缩放下至少 1px，避免整行消失
+        const float bar_len = (cr.peak > 0.0)
+                                  ? (float)(cr.row_dist[(size_t)k] / cr.peak * panel_w)
+                                  : 0.f;
+        if (bar_len <= 0.3f) continue;         // 该价位确实没有筹码
+        commands.push_back(MakeFillRect(chip_x0, ya, chip_x0 + bar_len, yb,
+                                       AppState::kCyan, drawcmd::Z_OVERLAY));
+    }
+
+    // 截止日收盘价（金色虚线）+ 平均成本线（金色实线），贯穿面板
+    // 注意：原来是 md.bars.back().close（永远是最后一根），截止日已随光标变，必须用 as_of_close。
+    if (cr.as_of_close > 0.f) {
+        const float y_now = main_map.ValueToY(cr.as_of_close);
+        commands.push_back(MakeDashedLine(chip_x0, y_now, chip_x1, y_now,
+                                         AppState::kGold, 4.f, 1.f, drawcmd::Z_OVERLAY));
+    }
+    const float y_avg = main_map.ValueToY(cr.avg_cost);
+    commands.push_back(MakeLineSeg(chip_x0, y_avg, chip_x1, y_avg, AppState::kGold, drawcmd::Z_OVERLAY));
+
+    // ---- 统计信息：放在面板**底部**（通达信同样把统计放在筹码面板下方）----
+    // 主图下方的空白区不放任何筹码条，所以这里用普通文字、不需要不透明底块，
+    // 彻底避免"文字把筹码峰盖住"。
+    {
+        std::wstring date_str;
+        if (cr.as_of >= 0 && (size_t)cr.as_of < md.frame.date.size()) {
+            for (char c : md.frame.date[(size_t)cr.as_of]) date_str += (wchar_t)(unsigned char)c;
+        }
+        wchar_t l1[64], l2[40], l3[64], l4[40], l5[40], l6[40], l7[40];
+        // 获利比例：与通达信一致，跟随**十字光标所在价格**（无光标时用截止日收盘价）。
+        // 光标纵向移动不会触发重建，这里按需实时算（WinnerAt = 对桶分布做一次前缀和）。
+        float win_price = cr.as_of_close;
+        if (state.view().HasCrosshair()) {
+            const float cross_y = state.view().CrossY();
+            const drawcmd::PaneMapping& mm = state.pane_maps[0];
+            if (cross_y >= mm.top && cross_y <= mm.bottom) win_price = state.view().CrossPrice();
+        }
+        if (!(win_price > 0.f)) win_price = cr.as_of_close;
+        const float winner_ratio = state.cost.impl.WinnerAt(win_price);
+
+        swprintf_s(l1, L"筹码 %s", date_str.c_str());
+        swprintf_s(l2, L"均成 %.2f", cr.avg_cost);
+        swprintf_s(l3, L"获利 %.1f%% @%.2f", winner_ratio * 100.f, win_price);
+        swprintf_s(l4, L"90%% %.2f~%.2f", cr.cost5, cr.cost95);
+        swprintf_s(l5, L"集中 %.1f%%", cr.concentration90 * 100.f);
+        swprintf_s(l6, L"70%% %.2f~%.2f", cr.cost15, cr.cost85);
+        swprintf_s(l7, L"集中 %.1f%%", cr.concentration70 * 100.f);
+        const wchar_t* lines[7] = { l1, l2, l3, l4, l5, l6, l7 };
+
+        const float line_h = 14.f;
+        const float block_h = 7.f * line_h;
+        float info_y = main_bottom + 6.f;                    // 紧贴筹码条下沿（通达信同样把统计放在筹码下方）
+        // 空间不足（例如没有副图、面板与主图等高）时退化为贴面板底部
+        if (info_y + block_h > panel_bottom - 2.f)
+            info_y = panel_bottom - block_h - 2.f;
+        for (int i = 0; i < 7; ++i) {
+            text_pool.emplace_back(lines[i]);
+            commands.push_back(MakeText(chip_x0 + 4.f, info_y, text_pool.back().c_str(),
+                                       (i == 0) ? AppState::kGold : AppState::kText,
+                                       drawcmd::Z_CURSOR));
+            info_y += line_h;
+        }
+    }
+
+    commands.push_back(MakeClipPop());
+}
+
 static void BuildFrame(AppState& state, const MarketData& md,
                        std::vector<drawcmd::DrawCommand>& commands,
                        std::deque<std::wstring>& text_pool,
@@ -696,7 +820,7 @@ static void BuildFrame(AppState& state, const MarketData& md,
     for (int i = 0; i < kMainGridLines; ++i) {
         const float y = state.main_pane.top
                       + main_h * (float)(i + 1) / (float)(kMainGridLines + 1);
-        commands.push_back(MakeDashedLine(0, y, w - AppState::kAxisRight, y, AppState::kGrid,
+        commands.push_back(MakeDashedLine(0, y, w - AppState::kMainPlotRight, y, AppState::kGrid,
                                           kGridDash, 1.f, drawcmd::Z_GRID));
 
         wchar_t buffer[32];
@@ -735,6 +859,22 @@ static void BuildFrame(AppState& state, const MarketData& md,
     }
     commands.push_back(MakeClipPop());
 
+    // ---- 筹码分布（CYQ）：主图右侧竖直分布 + 底部统计信息 ----
+    if (state.cost.enabled) {
+        if (state.cost.cache.ok) {
+            DrawCostDistribution(state, md, commands, text_pool);
+        } else {
+            // 截止日没有筹码（例如光标在第一根，通达信同样不显示）：
+            // 只画面板底色，保持布局与配色稳定，不画任何分布条与统计。
+            const float chart_bottom = (float)state.client_h - AppState::kAxisBottom;
+            const float panel_bottom = (chart_bottom > state.main_pane.bottom)
+                                           ? chart_bottom : state.main_pane.bottom;
+            commands.push_back(MakeFillRect(w - AppState::kMainPlotRight, state.main_pane.top,
+                                           w - AppState::kAxisRight, panel_bottom,
+                                           AppState::kPanel, drawcmd::Z_OVERLAY));
+        }
+    }
+
     // ---- 子图 ----
     for (int s = 0; s < sub_count; ++s) {
         const ActiveIndicator& item = state.sub_panes[(size_t)s];
@@ -746,7 +886,7 @@ static void BuildFrame(AppState& state, const MarketData& md,
         const int   kSubGridLines = std::clamp((int)std::lround(sub_h / 72.f), 2, 6);
         for (int i = 1; i <= kSubGridLines; ++i) {
             const float y = mapping.top + sub_h * (float)i / (float)(kSubGridLines + 1);
-            commands.push_back(MakeDashedLine(0, y, w - AppState::kAxisRight, y, AppState::kGrid,
+            commands.push_back(MakeDashedLine(0, y, w - AppState::kMainPlotRight, y, AppState::kGrid,
                                               kGridDash, 1.f, drawcmd::Z_GRID));
             wchar_t buffer[32];
             FormatAxisValue(item.result.axis_format, mapping.YToValue(y), buffer, 32);
@@ -791,7 +931,7 @@ static void BuildFrame(AppState& state, const MarketData& md,
         {
             const int probe = view.HasCrosshair() ? view.CrossIndex() : last;
             float legend_x = 4.f;
-            const float legend_right = w - AppState::kAxisRight - 6.f;   // 不压到右侧坐标轴
+            const float legend_right = w - AppState::kMainPlotRight - 6.f;   // 不压到右侧坐标轴/筹码面板
 
             if (!item.result.title.empty()) {
                 commands.push_back(MakeText(legend_x, mapping.top + 1.f, item.result.title.c_str(),
@@ -831,12 +971,12 @@ static void BuildFrame(AppState& state, const MarketData& md,
     // ---- pane 分隔线 ----
     for (int s = 0; s < sub_count; ++s) {
         const float y = state.sub_rects[(size_t)s].top - 2.f;
-        commands.push_back(MakeLineSeg(0, y, w - AppState::kAxisRight, y, AppState::kGrid, drawcmd::Z_GRID));
+        commands.push_back(MakeLineSeg(0, y, w - AppState::kMainPlotRight, y, AppState::kGrid, drawcmd::Z_GRID));
     }
 
     // ---- 底部时间轴 ----
     {
-        const float plot_w = w - AppState::kAxisRight;
+        const float plot_w = w - AppState::kMainPlotRight;
         // 间隔按真实柱宽算：缩到全历史时柱宽可小于 1px，用 1px 兜底会让日期挤成一团
         int step = std::max(1, (int)std::ceil(96.f / std::max(bar_w, 0.01f)));
         int index = (first / step) * step;

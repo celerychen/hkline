@@ -27,6 +27,7 @@
 #include "Renderer.h"
 #include "DrawCommand.h"
 #include "IndicatorCatalog.h"
+#include "CostDistribution.h"
 
 namespace drawcmd { struct PaneMapping; }
 
@@ -96,10 +97,13 @@ public:
     inline static const D2D1_COLOR_F kToolbar { 18.f / 255.f,  25.f / 255.f,  44.f / 255.f, 1.f };
     inline static const D2D1_COLOR_F kSelFill {100.f / 255.f, 160.f / 255.f, 255.f / 255.f, 0.18f };
     inline static const D2D1_COLOR_F kSelStroke{120.f / 255.f, 180.f / 255.f, 255.f / 255.f, 0.90f };
+    inline static const D2D1_COLOR_F kCyan    { 40.f / 255.f, 220.f / 255.f, 220.f / 255.f, 1.f }; // 筹码分布单色
 
     static constexpr float kAxisRight  = 64.f;
     static constexpr float kAxisBottom = 20.f;
     static constexpr float kTopBand    = 30.f;
+    static constexpr float kChipWidth     = 160.f;   // 筹码分布面板宽度
+    static constexpr float kMainPlotRight = kAxisRight + kChipWidth;  // 主图/子图绘图区右界（价轴 + 面板）
 
     // 周期工具栏（默认日线；其余先不响应）
     inline static const wchar_t* kPeriodLabels[9] = {
@@ -212,10 +216,24 @@ public:
         std::wstring name;       // kind=1：中文名
         std::wstring abbrev;     // kind=1：拼音缩写
     };
+
+    // 筹码分布（CYQ）状态：开关 + 缓存（symbol 切换时由 IndicatorManager 重算）
+    struct CostState {
+        bool enabled = false;                          // 开关（键盘精灵 CYQ 命令）
+        cost_distribution::CostResult cache;           // 当前 (symbol, as_of) 的分布结果
+        cost_distribution::CostDistribution impl;      // 保留实例：供按任意价（光标价）算获利比例
+        std::string cached_symbol;                     // 失效判据：symbol 变了就重算
+        int cached_as_of = -1;                         // 失效判据：光标挪了（as_of 变）就重算
+        float cached_vis_lo = 0.f, cached_vis_hi = 0.f; // 失效判据：可见价格轴变了（缩放/平移）就重算
+        std::vector<float> shares;                     // 逐日流通股本缓存（换股才重查，挪光标不重查）
+    };
+
     bool                    palette_active = false;
     std::wstring            palette_text;
     std::vector<PaletteEntry> palette_matches;
     int                     palette_sel = 0;
+
+    CostState               cost;                      // 筹码分布状态
 
     // 右键框选缩放
     bool               sel_dragging = false;

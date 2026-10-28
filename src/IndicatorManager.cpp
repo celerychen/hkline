@@ -1,9 +1,12 @@
 #include "IndicatorManager.h"
 #include "TdxDayLoader.h"
 #include "SymbolIndex.h"
+#include "CostDistribution.h"
+#include "CapitalStore.h"
 #include <algorithm>
 #include <cmath>
 #include <cwctype>
+#include <cstdio>
 
 namespace indicator_manager {
 
@@ -133,6 +136,73 @@ void UpdateIndicators(AppState& state) {
     RebuildAllIndicators(state);
 }
 
+// 筹码分布（CYQ）：以**光标所在根**为截止日重算，使筹码峰随光标/日期变动
+// （原来只在切股票时算一次最后一根 → 画面被钉死，"不随时间变动"）。
+// 取数路径与 HSL 完全一致（frame.date -> YYYYMMDD -> capital_store::FillShares）；
+// 股本按 symbol 缓存，挪光标只重算分布、不重查股本。
+void RebuildCost(AppState& state) {
+    if (!state.cost.enabled) return;
+
+    const int   want_as_of = state.cursor_index;
+    const float vis_lo = state.view().PriceMin();     // 主图可见价格轴：分行分辨率跟随缩放
+    const float vis_hi = state.view().PriceMax();
+
+    // 先做无锁缓存判定：鼠标在同一条 K 线上反复移动、视图未变时直接返回（避免每次加锁重算）
+    if (want_as_of >= 0 && state.cost.cache.ok &&
+        state.cost.cached_symbol == state.data_symbol &&
+        state.cost.cached_as_of == want_as_of &&
+        state.cost.cached_vis_lo == vis_lo &&
+        state.cost.cached_vis_hi == vis_hi) return;
+
+    auto md = state.LockMarketData();
+    if (!md || md->frame.close.empty()) return;
+
+    const Frame& frame = md->frame;
+    const int nBar = (int)frame.close.size();
+    int as_of = state.cursor_index;
+    if (as_of < 0 || as_of >= nBar) as_of = nBar - 1;
+
+    // 通达信行为：**第一根 K 线不显示筹码分布**，从第二根开始。
+    // 必须显式把缓存作废，否则面板会继续显示挪光标前的结果（陈旧数据）。
+    if (as_of < 1) {
+        state.cost.cache        = cost_distribution::CostResult{};   // ok=false → 面板不绘制
+        state.cost.cached_as_of = as_of;
+        return;
+    }
+
+    // 缓存命中：同一只票 + 同一个截止根 + 同一段可见价格轴 → 直接复用
+    if (state.cost.cache.ok &&
+        state.cost.cached_symbol == state.data_symbol &&
+        state.cost.cached_as_of == as_of &&
+        state.cost.cached_vis_lo == vis_lo &&
+        state.cost.cached_vis_hi == vis_hi) return;
+
+    // 股本：换股（或长度不匹配）才重查
+    if (state.cost.cached_symbol != state.data_symbol ||
+        state.cost.shares.size() != frame.date.size()) {
+        std::vector<int64_t> bar_days(frame.date.size(), 0);
+        for (size_t i = 0; i < frame.date.size(); ++i) {
+            int year = 0, month = 0, day = 0;
+            if (std::sscanf(frame.date[i].c_str(), "%d-%d-%d", &year, &month, &day) == 3)
+                bar_days[i] = (int64_t)year * 10000 + month * 100 + day;
+        }
+        capital_store::FillShares(state.data_symbol, bar_days, state.cost.shares);
+        state.cost.cached_symbol = state.data_symbol;
+        state.cost.cached_as_of  = -1;
+        state.cost.cache.ok      = false;      // 换股：上一只票的分布必须作废
+    }
+
+    cost_distribution::CostResult result;
+    const int pane_px = (int)(state.main_pane.bottom - state.main_pane.top);
+    if (state.cost.impl.Build(frame, state.cost.shares, result,
+                              as_of, vis_lo, vis_hi, pane_px > 0 ? pane_px : 600)) {
+        state.cost.cache         = std::move(result);
+        state.cost.cached_as_of  = as_of;
+        state.cost.cached_vis_lo = vis_lo;
+        state.cost.cached_vis_hi = vis_hi;
+    }
+}
+
 void LayoutPanes(AppState& state, int w, int h) {
     const float gap    = 4.f;
     const float usable = (float)h - AppState::kAxisBottom;
@@ -158,7 +228,7 @@ void LayoutPanes(AppState& state, int w, int h) {
         }
     }
 
-    state.view().SetPlotRect(0.f, state.main_pane.top, (float)w - AppState::kAxisRight,
+    state.view().SetPlotRect(0.f, state.main_pane.top, (float)w - AppState::kMainPlotRight,
                              state.main_pane.bottom);
 }
 
@@ -188,6 +258,7 @@ bool SwitchSymbol(AppState& state, const std::string& code) {
     ResetParamEdit(state);          // 换股后旧参数的编辑态不再有意义
     UpdateIndicators(state);
     PrepareView(state);
+    RebuildCost(state);
     UpdateWindowTitle(state);
     RefreshMenuChecks(state);
     InvalidateRect(state.hwnd, nullptr, FALSE);
