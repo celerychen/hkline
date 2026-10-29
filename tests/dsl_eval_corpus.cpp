@@ -15,7 +15,8 @@
 //     · 「未定义的变量」= 跨公式引用，**语料固有限制，不是求值器缺陷**
 //     · 真失败 = 排除「未定义的变量」后的其余失败
 //
-// 用法：dsl_eval_corpus.exe [语料路径]
+// 用法：dsl_eval_corpus.exe [语料路径] [-v]
+//   -v  打印每个失败组的原始语句与失败原因（用于逐条归因）
 // ============================================================
 #include <cstdio>
 #include <fstream>
@@ -85,7 +86,12 @@ const char* kExtraNames[] = {
 }  // namespace
 
 int main(int argc, char** argv) {
-    const char* corpus_path = (argc > 1) ? argv[1] : "_tools/calc_formulas.txt";
+    const char* corpus_path = "_tools/calc_formulas.txt";
+    bool verbose = false;
+    for (int i = 1; i < argc; ++i) {
+        if (std::string(argv[i]) == "-v") verbose = true;
+        else corpus_path = argv[i];
+    }
 
     const int n = 60;
     const Frame frame = MakeFrame(n);
@@ -130,6 +136,10 @@ int main(int argc, char** argv) {
             ++failed;
             ++parse_fail;
             reasons["语法错误: " + pe.message]++;
+            if (verbose) {
+                std::printf("[PARSE-FAIL] 行%d: %s\n", pe.line, pe.message.c_str());
+                for (const std::string& L : g) std::printf("    %s\n", L.c_str());
+            }
             continue;
         }
         Evaluator ev(frame, fo);
@@ -141,8 +151,16 @@ int main(int argc, char** argv) {
             ++failed;
             if (er.message.rfind("未定义的变量", 0) == 0) {
                 ++undefined_var;          // 跨公式引用，语料固有
+                if (verbose) {
+                    std::printf("[UNDEF-VAR] %s\n", er.message.c_str());
+                    for (const std::string& L : g) std::printf("    %s\n", L.c_str());
+                }
             } else {
                 reasons[er.message]++;
+                if (verbose) {
+                    std::printf("[EVAL-FAIL] %s\n", er.message.c_str());
+                    for (const std::string& L : g) std::printf("    %s\n", L.c_str());
+                }
             }
             continue;
         }
