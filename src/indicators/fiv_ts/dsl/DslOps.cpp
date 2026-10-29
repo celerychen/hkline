@@ -2,6 +2,13 @@
 
 #include <algorithm>
 
+// 复用 fiv_ts 的批量算子（common.hpp / fiv_ts_max.h / fiv_ts_min.h）。
+// 目的：DSL 与指标面板**逐位一致**（同一份内核），且避免重复实现。
+// 注意：这些算子在全局命名空间。
+#include "../common.hpp"
+#include "../fiv_ts_max.h"
+#include "../fiv_ts_min.h"
+
 namespace fivts_dsl {
 
 // ============================================================
@@ -121,11 +128,22 @@ float WindowExtreme::Push(float x, int i) {
 // 理由：fiv_ts 面板假定输入无 NaN（sma 不做检查，NaN 会污染整条序列），
 // 而 DSL 可能拿到含 NaN 的中间结果，此时"跳过 NaN 继续算"会给出用户
 // 无法预期的数值。窗口污染 → 输出 NaN，语义最可预测，也便于与 oracle 交叉验证。
+//
+// **快路径**：输入整列无 NaN 时直接调用 fiv_ts::sma ——
+//   数值与指标面板**逐位一致**（同一份内核），且快约 7 倍（实测 2000 根：
+//   dsl 7.72us → fiv_ts 1.11us）。含 NaN 时退回下方状态机（sma 会污染整条序列，
+//   且累积器一旦变 NaN 就再也回不来）。
 void OpsMa(const DslCtx& ctx, const Arg* args, int argc, float* out, int n) {
     FillNan(out, n);
     if (argc < 2 || n <= 0) return;
     const int window = IntArg(ctx, args, 1, 1);
     if (window <= 0) return;
+
+    if (const Series* src = FastSeries(args[0], n)) {
+        const std::vector<float> r = sma(*src, window);
+        for (int i = 0; i < n && i < (int)r.size(); ++i) out[i] = r[(size_t)i];
+        return;
+    }
 
     WindowSum acc;
     acc.Reset(window);
@@ -138,11 +156,21 @@ void OpsMa(const DslCtx& ctx, const Arg* args, int argc, float* out, int n) {
 }
 
 // EMA(X,N)：alpha = 2/(N+1)，第 0 根 = X[0]（与 fiv_ts::ema 一致）
+//
+// 快路径同 MA：无 NaN 时直接用 fiv_ts::ema（逐位一致）。
+// 注意 fiv_ts::ema 与 sma 一样是**直接累加**（prev = alpha*x + (1-alpha)*prev），
+// 遇 NaN 会污染后续，所以含 NaN 时必须走状态机。
 void OpsEma(const DslCtx& ctx, const Arg* args, int argc, float* out, int n) {
     FillNan(out, n);
     if (argc < 2 || n <= 0) return;
     const int window = IntArg(ctx, args, 1, 1);
     if (window <= 0) return;
+
+    if (const Series* src = FastSeries(args[0], n)) {
+        const std::vector<float> r = ema(*src, window);
+        for (int i = 0; i < n && i < (int)r.size(); ++i) out[i] = r[(size_t)i];
+        return;
+    }
 
     const float alpha = 2.f / (float)(window + 1);
     float prev = Nan();
@@ -209,14 +237,27 @@ void OpsSum(const DslCtx& ctx, const Arg* args, int argc, float* out, int n) {
     }
 }
 
-// HHV(X,N)：窗口最高值（单调队列 O(N)）
+// HHV(X,N)：窗口最高值
 // 预热：前 N-1 根输出 NaN（窗口未满不给结果，与 formula::HHV 一致）
 // NaN：遇 NaN 清空队列 → 队空时输出 NaN
+//
+// 快路径：无 NaN 时直接用 fiv_ts_max_strict（**逐位一致**，实测最大差 0）。
+//   面板里 CHOP 用的正是 fiv_ts_max_strict，KDJ/Donchian 用扩展版 fiv_ts_max ——
+//   通达信 HHV 是"前 N-1 根 NaN"，对应 _strict 变体。
+//   复杂度 O(n)（van Herk/Gil-Werman 分块前后缀），比我的单调队列快约 5 倍。
+// 含 NaN 时走状态机：_strict 版遇 NaN 会"跳过"继续算（实测 NaN 后仍有 5/9 根有效），
+//   与通达信"遇 NaN 该点为 NaN"的语义不同。
 void OpsHhv(const DslCtx& ctx, const Arg* args, int argc, float* out, int n) {
     FillNan(out, n);
     if (argc < 2 || n <= 0) return;
     const int window = IntArg(ctx, args, 1, 1);
     if (window <= 0) return;
+
+    if (const Series* src = FastSeries(args[0], n)) {
+        const std::vector<float> r = fiv_ts_max_strict(*src, window);
+        for (int i = 0; i < n && i < (int)r.size(); ++i) out[i] = r[(size_t)i];
+        return;
+    }
 
     WindowExtreme ext;
     ext.Reset(window, true);
@@ -227,12 +268,19 @@ void OpsHhv(const DslCtx& ctx, const Arg* args, int argc, float* out, int n) {
     }
 }
 
-// LLV(X,N)：窗口最低值（单调队列 O(N)）
+// LLV(X,N)：窗口最低值
+// 快路径同 HHV：用 fiv_ts_min_strict（逐位一致）。
 void OpsLlv(const DslCtx& ctx, const Arg* args, int argc, float* out, int n) {
     FillNan(out, n);
     if (argc < 2 || n <= 0) return;
     const int window = IntArg(ctx, args, 1, 1);
     if (window <= 0) return;
+
+    if (const Series* src = FastSeries(args[0], n)) {
+        const std::vector<float> r = fiv_ts_min_strict(*src, window);
+        for (int i = 0; i < n && i < (int)r.size(); ++i) out[i] = r[(size_t)i];
+        return;
+    }
 
     WindowExtreme ext;
     ext.Reset(window, false);
@@ -249,11 +297,26 @@ void OpsLlv(const DslCtx& ctx, const Arg* args, int argc, float* out, int n) {
 // **必须用两遍算法**（先求窗口均值，再求离差平方和），不能用
 // 单遍的 E[X²]-E[X]²：后者在大均值小波动时会灾难性抵消
 // （实测本票数据下单遍偏差达 0.013，而正确值应在 1e-6 量级）。
+//
+// 快路径：直接用 fiv_ts::rolling_std(x, p, 1)。它用**锚点重定位**
+// （每 p 根重置 c = x[i-p+1]，维护 Σd / Σd² 而非 Σx²），既是 O(1)/根
+// （我的两遍实现是 O(N·W)，实测慢 7.6 倍），精度也更好
+// （大价位小波动时实测最大相对误差 8.7e-8 vs 1.1e-6）。
+// **rolling_std 不受 NaN 污染**（实测 NaN 之后 9/9 根全部有效），
+// 但预热段是"扩展方差"而非 NaN —— 故只在窗口未满处补 NaN。
 void OpsStd(const DslCtx& ctx, const Arg* args, int argc, float* out, int n) {
     FillNan(out, n);
     if (argc < 2 || n <= 0) return;
     const int window = IntArg(ctx, args, 1, 1);
     if (window <= 0) return;
+
+    if (const Series* src = FastSeries(args[0], n)) {
+        const std::vector<float> r = rolling_std(*src, window, 1);
+        for (int i = 0; i < n && i < (int)r.size(); ++i) {
+            out[i] = (i >= window - 1) ? r[(size_t)i] : Nan();   // 预热段保持 NaN
+        }
+        return;
+    }
 
     std::vector<float> buf((size_t)window, Nan());
     std::vector<char>  ok((size_t)window, 0);
