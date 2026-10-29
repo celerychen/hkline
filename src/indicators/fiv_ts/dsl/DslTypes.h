@@ -92,6 +92,14 @@ struct DslCtx {
     // 供那些需要额外工作数组的算法使用（如 rolling_extreme_into 的 pre 数组）。
     // 放在 ctx 里 → 跨函数调用、跨求值复用 → 稳态零分配。
     Series* scratch = nullptr;
+
+    // ---- 滑窗环形缓冲（跨调用复用）----
+    //
+    // 部分函数（STD / DEVSQ / AVEDEV 的兜底路径）需要"最近 window 个原始值"
+    // 的环形缓冲 + 有效性标记。原先每次调用都 new 两个 vector（8KB 级），
+    // 现在放在 ctx 里复用 → 反复调用不再分配。
+    std::vector<float>* window_buf = nullptr;   // 原始值
+    std::vector<char>*  window_ok  = nullptr;   // 对应位置是否有效
 };
 
 // ---------------- 函数签名与注册表 ----------------

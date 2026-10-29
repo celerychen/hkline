@@ -358,6 +358,8 @@ const Series* Evaluator::EvalFunction(const Expr* expr) {
     out.resize((size_t)(n_ > 0 ? n_ : 0));
     ctx.out_series = &out;         // 让快路径能就地写（省一次分配 + 一次拷贝）
     ctx.scratch = &scratch_;       // 通用临时缓冲（跨调用复用）
+    ctx.window_buf = &window_buf_;
+    ctx.window_ok  = &window_ok_;
     entry->impl(ctx, arg_list, nargs, out.data(), n_);
     scope_.ReleaseTo(my_level + 1);       // 释放实参占用的层
     return &out;

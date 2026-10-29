@@ -27,13 +27,30 @@ void WindowSum::Reset(int window) {
     head_ = 0;
 }
 
+// 用外部缓冲（调用方复用 → 跨调用零分配）
+void WindowSum::Reset(int window, std::vector<float>* buf, std::vector<char>* ok) {
+    window_ = window > 0 ? window : 1;
+    count_ = 0;
+    seen_ = 0;
+    invalid_ = 0;
+    sum_ = 0.f;
+    if (buf) buf->resize((size_t)window_);
+    if (ok)  ok->resize((size_t)window_);
+    // 借用外部缓冲时，成员指针指过去（避免拷贝数据）
+    buf_ptr_ = buf;
+    ok_ptr_  = ok;
+    head_ = 0;
+}
+
 void WindowSum::Push(float x) {
+    std::vector<float>& buf = buf_ptr_ ? *buf_ptr_ : buf_;
+    std::vector<char>&  ok  = ok_ptr_  ? *ok_ptr_  : ok_;
     if (seen_ >= window_) {                       // 缓冲已满，淘汰最老的
-        if (ok_[(size_t)head_]) { sum_ -= buf_[(size_t)head_]; --count_; }
+        if (ok[(size_t)head_]) { sum_ -= buf[(size_t)head_]; --count_; }
         else { --invalid_; }
     }
-    buf_[(size_t)head_] = x;
-    ok_[(size_t)head_]  = IsValid(x) ? 1 : 0;
+    buf[(size_t)head_] = x;
+    ok[(size_t)head_]  = IsValid(x) ? 1 : 0;
     if (IsValid(x)) { sum_ += x; ++count_; }
     else { ++invalid_; }
     head_ = (head_ + 1) % window_;
@@ -233,8 +250,17 @@ void OpsSum(const DslCtx& ctx, const Arg* args, int argc, float* out, int n) {
     }
 
     // 窗口内有效值之和（NaN 不计入和，但也不清零）
+    // 环形缓冲用 ctx 的复用缓冲（跨调用不再分配）；ctx 未提供时用局部缓冲
+    std::vector<float> local_buf;
+    std::vector<char>  local_ok;
+    std::vector<float>* buf_p = ctx.window_buf;
+    std::vector<char>*  ok_p  = ctx.window_ok;
+    if (!buf_p || !ok_p) { buf_p = &local_buf; ok_p = &local_ok; }
+    buf_p->resize((size_t)window);
+    ok_p->resize((size_t)window);
+
     WindowSum acc;
-    acc.Reset(window);
+    acc.Reset(window, buf_p, ok_p);
     for (int i = 0; i < n; ++i) {
         const float x = ctx.At(args[0], i);
         acc.Push(x);
@@ -331,8 +357,17 @@ void OpsStd(const DslCtx& ctx, const Arg* args, int argc, float* out, int n) {
         return;
     }
 
-    std::vector<float> buf((size_t)window, Nan());
-    std::vector<char>  ok((size_t)window, 0);
+    // 环形缓冲：用 ctx 的复用缓冲（跨调用不再分配）。
+    // ctx 未提供时退化为局部缓冲（独立调用函数底座的情形，如单元测试）。
+    std::vector<float> local_buf;
+    std::vector<char>  local_ok;
+    std::vector<float>* buf_p = ctx.window_buf;
+    std::vector<char>*  ok_p  = ctx.window_ok;
+    if (!buf_p || !ok_p) { buf_p = &local_buf; ok_p = &local_ok; }
+    std::vector<float>& buf = *buf_p;
+    std::vector<char>&  ok  = *ok_p;
+    buf.resize((size_t)window);
+    ok.resize((size_t)window);
     int head = 0;
     int seen = 0;
 
@@ -395,36 +430,61 @@ void OpsAvedev(const DslCtx& ctx, const Arg* args, int argc, float* out, int n) 
     const int window = IntArg(ctx, args, 1, 1);
     if (window <= 0) return;
 
-    std::vector<float> buf((size_t)window, Nan());
-    std::vector<char>  ok((size_t)window, 0);
+    // 环形缓冲：用 ctx 的复用缓冲（跨调用不再分配）。
+    // ctx 未提供时退化为局部缓冲（独立调用函数底座的情形，如单元测试）。
+    std::vector<float> local_buf;
+    std::vector<char>  local_ok;
+    std::vector<float>* buf_p = ctx.window_buf;
+    std::vector<char>*  ok_p  = ctx.window_ok;
+    if (!buf_p || !ok_p) { buf_p = &local_buf; ok_p = &local_ok; }
+    std::vector<float>& buf = *buf_p;
+    std::vector<char>&  ok  = *ok_p;
+    buf.resize((size_t)window);
+    ok.resize((size_t)window);
     int head = 0;
     int seen = 0;
+    float win_sum = 0.f;      // 窗口内有效值之和（增量维护）
+    int   valid_cnt = 0;      // 窗口内有效值个数（增量维护）
     for (int i = 0; i < n; ++i) {
         const float x = ctx.At(args[0], i);
-        buf[(size_t)head] = x;
-        ok[(size_t)head]  = IsValid(x) ? 1 : 0;
-        head = (head + 1) % window;
-        ++seen;
-        if (seen < window) continue;              // 窗口未满 → NaN
 
-        // 统计窗口内的均值与偏差和（两遍）
-        float sum = 0.f;
-        int   cnt = 0;
-        for (int k = 0; k < window; ++k) {
-            const int slot = (head + k) % window;   // head 指向最老
-            if (!ok[(size_t)slot]) continue;
-            sum += buf[(size_t)slot];
-            ++cnt;
+        if (seen < window) {
+            // 预热段：窗口未满，直接写入并累加窗口和
+            buf[(size_t)head] = x;
+            ok[(size_t)head]  = IsValid(x) ? 1 : 0;
+            head = (head + 1) % window;
+            ++seen;
+            if (IsValid(x)) { win_sum += x; ++valid_cnt; }
+            continue;                              // 窗口未满 → NaN
         }
-        if (cnt < 1) continue;
-        const float mean = sum / (float)cnt;
+
+        // 窗口已满：**先移出最老的一个**，再写入新的
+        // （顺序不能反：head 自增后指向最老元素所在位置，写入会覆盖它）
+        {
+            const int oldest = head;
+            if (ok[(size_t)oldest]) {
+                win_sum -= buf[(size_t)oldest];
+                --valid_cnt;
+            }
+            buf[(size_t)head] = x;
+            ok[(size_t)head]  = IsValid(x) ? 1 : 0;
+            head = (head + 1) % window;
+            if (IsValid(x)) { win_sum += x; ++valid_cnt; }
+        }
+
+        const float mean = (valid_cnt > 0) ? win_sum / (float)valid_cnt : 0.f;
+
+        // 窗口和**增量维护**（进一个出一个），省掉第一遍 O(W) 重扫。
+        // 注：AVEDEV 的第二遍 Σ|x-mean| 无法增量 —— 绝对值不是二次型，
+        //     不能像 rolling_std 那样用锚点展开。所以总复杂度仍是 O(N·W)，
+        //     这是数学限制而非实现缺陷。
         float dev = 0.f;
         for (int k = 0; k < window; ++k) {
             const int slot = (head + k) % window;
             if (!ok[(size_t)slot]) continue;
             dev += std::fabs(buf[(size_t)slot] - mean);
         }
-        out[i] = dev / (float)cnt;
+        out[i] = (valid_cnt > 0) ? dev / (float)valid_cnt : Nan();
     }
 }
 

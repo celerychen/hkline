@@ -27,7 +27,10 @@ namespace fivts_dsl {
 // ------------------------------------------------------------
 class WindowSum {
 public:
+    // Reset(window)：用内部缓冲（每次调用会分配，见 WindowSum 的说明）
     void  Reset(int window);
+    // Reset(window, buf, ok)：用**外部缓冲**（调用方复用 → 跨调用零分配）
+    void  Reset(int window, std::vector<float>* buf, std::vector<char>* ok);
     void  Push(float x);
     float Sum() const { return sum_; }
     int   Count() const { return count_; }
@@ -42,8 +45,10 @@ private:
     int    seen_ = 0;          // 已推入的原始个数（含 NaN）
     int    invalid_ = 0;       // 窗口内无效值个数
     float  sum_ = 0.f;
-    std::vector<float> buf_;   // 环形缓冲：存最近 window_ 个原始值
-    std::vector<char>  ok_;    // 对应位置是否有效
+    std::vector<float> buf_;   // 环形缓冲：存最近 window_ 个原始值（内部模式）
+    std::vector<char>  ok_;    // 对应位置是否有效（内部模式）
+    std::vector<float>* buf_ptr_ = nullptr;   // 外部缓冲（借用模式，非空时优先）
+    std::vector<char>*  ok_ptr_  = nullptr;
     int    head_ = 0;
 };
 

@@ -159,6 +159,8 @@ private:
     EvalScope                 scope_;              // 中间序列池
     std::map<std::string, fivts_dsl::Series> param_buffers_;  // 标量参数展开的整列（按名分开，避免别名）
     fivts_dsl::Series         scratch_;            // 通用临时缓冲（跨调用复用）
+    fivts_dsl::Series         window_buf_;         // 滑窗环形缓冲（跨调用复用）
+    std::vector<char>         window_ok_;          // 滑窗有效性标记（跨调用复用）
     fivts_dsl::Series         vol_cache_;          // VOL 转 float 的缓存
     fivts_dsl::Series         amount_cache_;       // AMOUNT 转 float 的缓存
 };
