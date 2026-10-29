@@ -300,9 +300,10 @@ int main(int argc, char** argv) {
                 if (!Tokenize(line, toks, err)) {
                     // 语料脏数据：抽取时混入了非公式内容（如文件路径）。
                     // 判据：含 Windows 盘符路径特征 ":\ " 或以盘符开头。
+                    // 脏数据判据：只认 Windows 路径特征 ":\"
+                    // （不能用 "第 2 字符是 ':'"——那会把 "A:= ..." 这类正常公式误判）
                     const bool looks_like_path =
-                        (line.find(":\\") != std::string::npos) ||
-                        (line.size() > 2 && line[1] == ':');
+                        (line.find(":\\") != std::string::npos);
                     if (looks_like_path) { ++dirty; continue; }
                     ++failed;
                     err_kinds[err.message]++;
