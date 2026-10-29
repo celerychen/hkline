@@ -20,6 +20,7 @@ if not exist build\bin mkdir build\bin 2>nul
    src\indicators\fiv_ts\dsl\DslCond.cpp ^
    src\indicators\fiv_ts\dsl\DslMath.cpp ^
    src\indicators\fiv_ts\dsl\DslTable.cpp ^
+   src\indicators\fiv_ts\dsl\DslTrend.cpp ^
    src\indicators\fiv_ts\fiv_ts_max.cpp ^
    src\indicators\fiv_ts\fiv_ts_min.cpp ^
    src\formula\FormulaCore.cpp src\formula\FnMaMath.cpp src\formula\FnStat.cpp ^

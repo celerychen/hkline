@@ -21,6 +21,7 @@ if not exist build\bin mkdir build\bin 2>nul
    src\indicators\fiv_ts\dsl\DslCond.cpp ^
    src\indicators\fiv_ts\dsl\DslMath.cpp ^
    src\indicators\fiv_ts\dsl\DslTable.cpp ^
+   src\indicators\fiv_ts\dsl\DslTrend.cpp ^
    src\indicators\fiv_ts\fiv_ts_max.cpp ^
    src\indicators\fiv_ts\fiv_ts_min.cpp ^
    tests\dsl_eval_test.cpp ^

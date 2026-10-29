@@ -18,6 +18,7 @@ cl /nologo /std:c++17 /EHsc /O2 /W3 /utf-8 /DNOMINMAX /I src /I src\indicators\f
    src\indicators\fiv_ts\dsl\DslCond.cpp ^
    src\indicators\fiv_ts\dsl\DslMath.cpp ^
    src\indicators\fiv_ts\dsl\DslTable.cpp ^
+   src\indicators\fiv_ts\dsl\DslTrend.cpp ^
    src\indicators\fiv_ts\fiv_ts_max.cpp ^
    src\indicators\fiv_ts\fiv_ts_min.cpp ^
    tests\dsl_eval_corpus.cpp ^

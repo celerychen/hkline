@@ -6,6 +6,7 @@
 #include "DslCond.h"
 #include "DslMath.h"
 #include "DslOps.h"
+#include "DslTrend.h"
 
 namespace fivts_dsl {
 
@@ -47,6 +48,7 @@ const DslEntry kTable[] = {
     { "EXPMEMA",   OpsExpMema, 2, 2 },
     { "FILTER",   CondFilter, 2, 2 },   // D 条件/状态
     { "FLOOR",    MathFloor, 1, 1 },   // A 纯数学
+    { "FORCAST",  OpsForcast, 2, 2 },   // B 窗口统计（线性回归预测值）
     { "HHV",      OpsHhv, 2, 2 },   // B 窗口统计
     { "IF",       CondIf, 3, 3 },   // D 条件/状态
     { "IFC",      CondIf, 3, 3 },   // D 条件/状态
@@ -74,14 +76,17 @@ const DslEntry kTable[] = {
     { "ROUND",    MathRound, 1, 1 },   // A 纯数学
     { "SIGN",     MathSign, 1, 1 },   // A 纯数学
     { "SIN",      MathSin, 1, 1 },   // A 纯数学
+    { "SLOPE",    OpsSlope, 2, 2 },   // B 窗口统计（线性回归斜率）
     { "SMA",      OpsSma, 3, 3 },   // B 窗口统计
     { "SQRT",     MathSqrt, 1, 1 },   // A 纯数学
     { "STD",      OpsStd, 2, 2 },   // B 窗口统计
     { "SUM",      OpsSum, 2, 2 },   // B 窗口统计
+    { "SUMBARS",  OpsSumBars, 2, 2 },   // B 窗口统计（向前累加到指定值）
     { "TAN",      MathTan, 1, 1 },   // A 纯数学
     { "TOTALBARSCOUNT", PosTotalBarsCount, 0, 0 },   // E 常量/位置
     { "UPNDAY",   CondUpNDay, 2, 2 },   // D 条件/状态
     { "VALUEWHEN", CondValueWhen, 2, 2 },   // D 条件/状态
+    { "ZIG",      OpsZig, 2, 2 },   // B 窗口统计（之字转向）
 };
 
 constexpr int kTableSize = (int)(sizeof(kTable) / sizeof(kTable[0]));
@@ -100,13 +105,13 @@ constexpr const char* kNames[] = {
     "BARSSINCEN", "BETWEEN", "CCI", "CEILING", "CONST", "COS",
     "COUNT", "CROSS", "CURRBARSCOUNT", "DEVSQ", "DMA", "DOWNNDAY",
     "DRAWNULL", "EMA", "EVERY", "EXIST", "EXP", "EXPMEMA",
-    "FILTER", "FLOOR", "HHV", "IF", "IFC", "INTPART",
+    "FILTER", "FLOOR", "FORCAST", "HHV", "IF", "IFC", "INTPART",
     "ISLASTBAR", "LAST", "LLV", "LOG", "LONGCROSS", "MA",
     "MAX", "MEMA", "MIN", "MOD", "NDAY", "NOT",
     "OR", "POW", "PSY", "REF", "REFV", "REFX",
-    "REFXV", "ROC", "ROUND", "SIGN", "SIN", "SMA",
-    "SQRT", "STD", "SUM", "TAN", "TOTALBARSCOUNT", "UPNDAY",
-    "VALUEWHEN",
+    "REFXV", "ROC", "ROUND", "SIGN", "SIN", "SLOPE", "SMA",
+    "SQRT", "STD", "SUM", "SUMBARS", "TAN", "TOTALBARSCOUNT", "UPNDAY",
+    "VALUEWHEN", "ZIG",
 };
 
 constexpr int kNameCount = (int)(sizeof(kNames) / sizeof(kNames[0]));

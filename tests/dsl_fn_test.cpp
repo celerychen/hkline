@@ -337,10 +337,99 @@ int main() {
         CrossCheck("CURRBARSCOUNT", {},           n, 0);
         CrossCheck("TOTALBARSCOUNT", {},          n, 0);
         CrossCheck("ISLASTBAR", {},               n, 0);
+        // 线性回归：formula::SLOPE / formula::FORCAST 是独立实现（每窗口 O(N) 重算），
+        // 可作 oracle。dsl 侧是 O(1)/根 的增量实现，两者应逐位一致。
+        CrossCheck("SLOPE",    { td.x, { 5.f } },   n, 0);
+        CrossCheck("SLOPE",    { td.x, { 10.f } },  n, 0);
+        CrossCheck("SLOPE",    { td.x, { 20.f } },  n, 0);
+        CrossCheck("FORCAST",  { td.x, { 5.f } },   n, 0);
+        CrossCheck("FORCAST",  { td.x, { 12.f } },  n, 0);
     }
 
-    // ---------------- 5. 性能 ----------------
-    std::printf("\n=== 5. 性能（单次 %d 根）===\n", n);
+    // ---------------- 5. SLOPE / SUMBARS / ZIG 独立验证 ----------------
+    std::printf("\n=== 5. SLOPE / SUMBARS / ZIG 独立验证 ===\n");
+    {
+        // ---- SLOPE：与教科书定义逐点比对（不看 formula，独立验算）----
+        // 构造一段干净序列（无 NaN），走增量快路径
+        std::vector<float> clean;
+        for (int i = 0; i < 120; ++i)
+            clean.push_back(20.f + (float)i * 0.37f + (float)((i % 7) - 3) * 0.9f);
+
+        const int win = 10;
+        const std::vector<float> slope = CallDsl("SLOPE", { clean, { (float)win } }, (int)clean.size());
+
+        // 教科书：b = (N·Σxy − Σx·Σy) / (N·Σxx − (Σx)²)，x = 0..N-1
+        bool slope_ok = true;
+        float max_err = 0.f;
+        for (int i = win - 1; i < (int)clean.size(); ++i) {
+            float sx = 0.f, sy = 0.f, sxx = 0.f, sxy = 0.f;
+            for (int k = 0; k < win; ++k) {
+                const float x = (float)k;
+                const float y = clean[(size_t)(i - win + 1 + k)];
+                sx += x; sy += y; sxx += x * x; sxy += x * y;
+            }
+            const float den = (float)win * sxx - sx * sx;
+            const float expect = ((float)win * sxy - sx * sy) / den;
+            const float got = slope[(size_t)i];
+            if (std::isnan(got)) { slope_ok = false; break; }
+            const float err = std::fabs(got - expect);
+            if (err > max_err) max_err = err;
+            if (err > 1e-3f * (1.f + std::fabs(expect))) { slope_ok = false; break; }
+        }
+        Check("SLOPE 与教科书公式逐点一致", slope_ok);
+        std::printf("       SLOPE 最大偏差 %.3e\n", (double)max_err);
+
+        // 预热段：前 N-1 根应为 NaN
+        bool warm_nan = true;
+        for (int i = 0; i < win - 1; ++i)
+            if (!std::isnan(slope[(size_t)i])) warm_nan = false;
+        Check("SLOPE 前 N-1 根为 NaN", warm_nan);
+
+        // 完美直线 → 斜率 = 该直线的斜率
+        std::vector<float> line;
+        for (int i = 0; i < 60; ++i) line.push_back(100.f + (float)i * 2.5f);
+        const std::vector<float> slope_line = CallDsl("SLOPE", { line, { 10.f } }, 60);
+        CheckNear("SLOPE 对直线=真实斜率(2.5)", slope_line[59], 2.5f, 1e-3f);
+
+        // 水平线 → 斜率 0
+        std::vector<float> flat(60, 55.f);
+        const std::vector<float> slope_flat = CallDsl("SLOPE", { flat, { 10.f } }, 60);
+        CheckNear("SLOPE 对水平线=0", slope_flat[59], 0.f, 1e-4f);
+
+        // ---- FORCAST：线性序列的预测值应等于下一根的真实值 ----
+        const std::vector<float> fc = CallDsl("FORCAST", { line, { 10.f } }, 60);
+        // line[i] = 100 + 2.5i，预测第 i+1 根 → 100 + 2.5(i+1)
+        CheckNear("FORCAST 线性序列预测=下一根真值", fc[58], 100.f + 2.5f * 59.f, 1e-2f);
+
+        // ---- SUMBARS：向前累加到指定值 ----
+        // 构造：每根都是 3，A=9 → 累 3 根到 9 → 结果 3
+        std::vector<float> vol(20, 3.f);
+        const std::vector<float> sb = CallDsl("SUMBARS", { vol, { 9.f } }, 20);
+        CheckNear("SUMBARS 累 3 根到 9", sb[19], 3.f);
+        // A=10 → 3+3+3=9 < 10, 再加 3 = 12 >= 10 → 4 根
+        const std::vector<float> sb2 = CallDsl("SUMBARS", { vol, { 10.f } }, 20);
+        CheckNear("SUMBARS 累 4 根到 12", sb2[19], 4.f);
+        // A 超过全部数据 → 返回前面的总周期数
+        const std::vector<float> sb3 = CallDsl("SUMBARS", { vol, { 1000.f } }, 20);
+        CheckNear("SUMBARS 达不到→返回总周期数", sb3[19], 20.f);
+        // 第 5 根时 A=9：只够累 3 根 → 3
+        CheckNear("SUMBARS 中间根", sb[4], 3.f);
+
+        // 非全零、非均匀：X = [1,2,3,4,5]，A=6 → 从末端累：5, 5+4=9>=6 → 2 根
+        std::vector<float> seq = { 1.f, 2.f, 3.f, 4.f, 5.f };
+        const std::vector<float> sb4 = CallDsl("SUMBARS", { seq, { 6.f } }, 5);
+        CheckNear("SUMBARS [1..5] A=6 → 2 根", sb4[4], 2.f);
+
+        // ---- ZIG：单调序列不应产生转折点（应保持直线）----
+        const std::vector<float> zig = CallDsl("ZIG", { line, { 5.f } }, 60);
+        bool zig_ok = true;
+        for (int i = 10; i < 60; ++i)
+            if (std::fabs(zig[(size_t)i] - line[(size_t)i]) > 1e-3f) zig_ok = false;
+        Check("ZIG 单调序列=原值", zig_ok);
+    }
+
+    // ---------------- 6. 性能 ----------------
+    std::printf("\n=== 6. 性能（单次 %d 根）===\n", n);
     {
         const std::vector<std::vector<float>> args = { td.x, { 5.f } };
         // 预热

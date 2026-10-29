@@ -17,9 +17,12 @@ if not exist build\bin mkdir build\bin 2>nul
 
 "%GXX%" -std=c++17 -O2 -static-libstdc++ -static-libgcc -I src -I src\indicators\fiv_ts ^
    src\indicators\fiv_ts\dsl\DslOps.cpp ^
+   src\indicators\fiv_ts\fiv_ts_max.cpp ^
+   src\indicators\fiv_ts\fiv_ts_min.cpp ^
    src\indicators\fiv_ts\dsl\DslCond.cpp ^
    src\indicators\fiv_ts\dsl\DslMath.cpp ^
    src\indicators\fiv_ts\dsl\DslTable.cpp ^
+   src\indicators\fiv_ts\dsl\DslTrend.cpp ^
    src\formula\FormulaCore.cpp src\formula\FnMaMath.cpp src\formula\FnStat.cpp ^
    src\formula\FnRef.cpp src\formula\FnLogic.cpp src\formula\FnIndicator.cpp ^
    src\formula\DrawFunctions.cpp ^
