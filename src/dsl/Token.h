@@ -45,6 +45,9 @@ enum class TokenType {
     kAnd,          // &&  AND
     kOr,           // ||  OR
     kNot,          // !   NOT
+    kAndWord,      // AND（关键字形式，类型号 30）
+    kOrWord,       // OR （关键字形式，类型号 31）
+    kNotWord,      // NOT （关键字形式，无独立类型号——通达信类型表里没有它）
 
     // ---- 分隔符 ----
     kComma,        // ,
@@ -63,7 +66,54 @@ struct Token {
     int         line = 1; // 行号（从 1 开始）
 
     bool Is(TokenType t) const { return type == t; }
+
+    // ---- 运算符归一化名 ----
+    //
+    // 通达信编译器内部把几组等价写法**归一化**成同一形式
+    // （反编译 01_FUN_18009e090.c:1283~1306）：
+    //     "&&" / "AND"  → "AND"
+    //     "||" / "OR"   → "OR"
+    //     "=="          → "="      ← 裸 = 才是规范形式
+    //
+    // 词法层保留原样（忠实反映输入），语法层用本字段比较。
+    // 返回的是**静态字符串**，不随 token 生命周期失效。
+    const char* OpName() const;
 };
+
+// 通达信记号类型号（= 优先级序）。
+// 完整表见 23_DSL函数底座规范.md §8.9；这里只列本项目词法器会产出的类型。
+// 与 TCalc64.dll 的 PTR_DAT_180142c00（32 项）对应。
+enum class TokenTypeId : int {
+    kColon        = 0,   // :
+    kAssign       = 1,   // :=
+    kPlus         = 2,   // +（二元）
+    kMinus        = 3,   // -
+    kUnaryPlus    = 4,   // +（一元）
+    kStar         = 5,   // *
+    kSlash        = 6,   // /
+    kGreater      = 7,   // >
+    kLess         = 8,   // <
+    kGreaterEqual = 9,   // >=
+    kLessEqual    = 10,  // <=
+    kNotEqualAlt  = 11,  // <>
+    kEqual        = 12,  // =
+    kEqualEqual   = 13,  // ==（= 的别名）
+    kPeriodMark   = 14,  // #
+    kSemicolon    = 15,  // ;
+    kNotEqual     = 16,  // !=
+    kDollar       = 17,  // $
+    kLParen       = 22,  // (
+    kRParen       = 23,  // )
+    kDot          = 24,  // .
+    kComma        = 25,  // ,
+    kAnd          = 28,  // &&
+    kOr           = 29,  // ||
+    kAndWord      = 30,  // AND
+    kOrWord       = 31,  // OR
+};
+
+// 取记号的通达信类型号；非运算符记号返回 -1
+int TokenTypeIdOf(TokenType t);
 
 // 记号类型 -> 人类可读名字（报错用）
 const char* TokenTypeName(TokenType t);

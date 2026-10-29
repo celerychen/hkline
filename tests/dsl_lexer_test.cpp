@@ -113,6 +113,59 @@ int main(int argc, char** argv) {
         }
     }
 
+    // ---------------- 3b. 运算符归一化（反编译实证）----------------
+    std::printf("\n=== 3b. 运算符归一化名 ===\n");
+    {
+        // 通达信编译器内部归一化（01_FUN_18009e090.c:1283~1306）：
+        //     "&&"/"AND" -> "AND" ; "||"/"OR" -> "OR" ; "==" -> "="
+        bool ok = false;
+        std::vector<Token> t = Scan("A&&B", &ok);
+        Check("&& 归一化为 AND", ok && t.size()==4 && t[1].OpName()==std::string("AND"));
+
+        t = Scan("A AND B", &ok);
+        Check("AND 关键字形态", ok && t.size()==4 && t[1].type==TokenType::kAndWord);
+        Check("  AND 归一化名也是 AND", ok && t.size()==4 && t[1].OpName()==std::string("AND"));
+
+        t = Scan("A||B", &ok);
+        Check("|| 归一化为 OR", ok && t.size()==4 && t[1].OpName()==std::string("OR"));
+
+        t = Scan("A OR B", &ok);
+        Check("OR 关键字形态", ok && t.size()==4 && t[1].type==TokenType::kOrWord);
+        Check("  OR 归一化名也是 OR", ok && t.size()==4 && t[1].OpName()==std::string("OR"));
+
+        // "==" 归一化成 "="（裸 = 才是规范形式）
+        t = Scan("A==B", &ok);
+        Check("== 归一化为 =", ok && t.size()==4 && t[1].OpName()==std::string("="));
+        t = Scan("A=B", &ok);
+        Check("= 本身就是 =", ok && t.size()==4 && t[1].OpName()==std::string("="));
+        {
+            // 注意：不能对临时 vector 取下标（析构后是 UB），必须用中间变量
+            const std::vector<Token> teq = Scan("A=B", &ok);
+            const std::vector<Token> teq2 = Scan("A==B", &ok);
+            Check("= 与 == 归一化后同名",
+                  ok && teq.size()==4 && teq2.size()==4 &&
+                  std::string(teq[1].OpName())==std::string(teq2[1].OpName()));
+        }
+
+        // NOT 是关键字形式（通达信类型表里没有它，只有 ! ）
+        {
+            const std::vector<Token> tnot = Scan("NOT(A)", &ok);
+            Check("NOT 关键字形态", ok && tnot.size()==5 && tnot[0].type==TokenType::kNotWord);
+            const std::vector<Token> tbang = Scan("!(A)", &ok);
+            Check("! 是符号形态", ok && tbang.size()==5 && tbang[0].type==TokenType::kNot);
+        }
+
+        // 通达信类型号（= 优先级序），对照规范 §8.9
+        Check("类型号 ':'=0",    TokenTypeIdOf(TokenType::kColon)==0);
+        Check("类型号 ':='=1",   TokenTypeIdOf(TokenType::kAssign)==1);
+        Check("类型号 '*'=5",    TokenTypeIdOf(TokenType::kStar)==5);
+        Check("类型号 '='=12",   TokenTypeIdOf(TokenType::kEqual)==12);
+        Check("类型号 '=='=13",  TokenTypeIdOf(TokenType::kEqualEqual)==13);
+        Check("类型号 '&&'=28",  TokenTypeIdOf(TokenType::kAnd)==28);
+        Check("类型号 'AND'=30", TokenTypeIdOf(TokenType::kAndWord)==30);
+        Check("非运算符返回 -1", TokenTypeIdOf(TokenType::kIdentifier)==-1);
+    }
+
     // ---------------- 4. 数字 / 字符串 ----------------
     std::printf("\n=== 4. 数字与字符串 ===\n");
     {

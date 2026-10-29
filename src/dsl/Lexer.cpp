@@ -158,6 +158,13 @@ private:
         t.raw  = src_.substr((size_t)start, (size_t)(pos_ - start));
         t.text = t.raw;
         for (char& ch : t.text) ch = ToUpper(ch);   // 归一化：大写
+
+        // 保留字：AND / OR / NOT（通达信里是保留字，不可用作变量名）
+        // 语料实证：996 条中无一例被当变量名使用（详见规范 §8.8）
+        if (t.text == "AND")      t.type = TokenType::kAndWord;
+        else if (t.text == "OR")   t.type = TokenType::kOrWord;
+        else if (t.text == "NOT")  t.type = TokenType::kNotWord;
+
         t.pos  = start;
         t.line = start_line;
         out_.push_back(t);
@@ -231,8 +238,59 @@ private:
 
 }  // namespace
 
-const char* TokenTypeName(TokenType t) {
+// ============================================================
+// 运算符归一化名
+// ============================================================
+//
+// 通达信编译器把几组等价写法归一化（反编译 01_FUN_18009e090.c:1283~1306）：
+//     "&&" / "AND"  → "AND"
+//     "||" / "OR"   → "OR"
+//     "=="          → "="      ← 裸 = 才是规范形式
+//
+// 词法层忠实保留输入形式，语法层用 OpName() 比较。
+const char* Token::OpName() const {
+    switch (type) {
+        case TokenType::kAnd:          return "AND";
+        case TokenType::kOr:           return "OR";
+        case TokenType::kAndWord:      return "AND";
+        case TokenType::kOrWord:       return "OR";
+        case TokenType::kEqualEqual:   return "=";
+        default:                       return text.c_str();
+    }
+}
+
+// 记号类型 -> 通达信类型号（= 优先级序）；非运算符记号返回 -1
+int TokenTypeIdOf(TokenType t) {
     switch (t) {
+        case TokenType::kColon:        return (int)TokenTypeId::kColon;
+        case TokenType::kAssign:       return (int)TokenTypeId::kAssign;
+        case TokenType::kPlus:         return (int)TokenTypeId::kPlus;
+        case TokenType::kMinus:        return (int)TokenTypeId::kMinus;
+        case TokenType::kStar:         return (int)TokenTypeId::kStar;
+        case TokenType::kSlash:        return (int)TokenTypeId::kSlash;
+        case TokenType::kGreater:      return (int)TokenTypeId::kGreater;
+        case TokenType::kLess:         return (int)TokenTypeId::kLess;
+        case TokenType::kGreaterEqual: return (int)TokenTypeId::kGreaterEqual;
+        case TokenType::kLessEqual:    return (int)TokenTypeId::kLessEqual;
+        case TokenType::kNotEqual:     return (int)TokenTypeId::kNotEqual;
+        case TokenType::kEqual:        return (int)TokenTypeId::kEqual;
+        case TokenType::kEqualEqual:   return (int)TokenTypeId::kEqualEqual;
+        case TokenType::kPeriodMark:   return (int)TokenTypeId::kPeriodMark;
+        case TokenType::kSemicolon:    return (int)TokenTypeId::kSemicolon;
+        case TokenType::kDollar:       return (int)TokenTypeId::kDollar;
+        case TokenType::kLParen:       return (int)TokenTypeId::kLParen;
+        case TokenType::kRParen:       return (int)TokenTypeId::kRParen;
+        case TokenType::kDot:          return (int)TokenTypeId::kDot;
+        case TokenType::kComma:        return (int)TokenTypeId::kComma;
+        case TokenType::kAnd:          return (int)TokenTypeId::kAnd;
+        case TokenType::kOr:           return (int)TokenTypeId::kOr;
+        case TokenType::kAndWord:      return (int)TokenTypeId::kAndWord;
+        case TokenType::kOrWord:       return (int)TokenTypeId::kOrWord;
+        default:                       return -1;
+    }
+}
+
+const char* TokenTypeName(TokenType t) {    switch (t) {
         case TokenType::kEnd:          return "记号结束";
         case TokenType::kNumber:       return "数字";
         case TokenType::kString:       return "字符串";
@@ -258,6 +316,9 @@ const char* TokenTypeName(TokenType t) {
         case TokenType::kAnd:          return "&&";
         case TokenType::kOr:           return "||";
         case TokenType::kNot:          return "!";
+        case TokenType::kAndWord:      return "AND";
+        case TokenType::kOrWord:       return "OR";
+        case TokenType::kNotWord:      return "NOT";
         case TokenType::kComma:        return ",";
         case TokenType::kSemicolon:    return ";";
         case TokenType::kLParen:       return "(";
