@@ -57,3 +57,74 @@ inline std::vector<float> rolling_extreme(const std::vector<float>& x, int windo
 }
 
 }  // namespace fivts_detail
+
+// ────────────────────────────────────────────────────────────
+// 就地写入变体：直接写进调用方缓冲，不分配新 vector
+// ────────────────────────────────────────────────────────────
+// 用途：DSL 求值器每层嵌套调用一次窗口算子，返回 vector 的版本会
+// 造成「分配 8KB + 拷贝 8KB」的纯浪费。数值口径与对应版本完全一致。
+//
+// 注意：out 需已按 n resize；x 与 out 不得重叠。
+template <bool kMax, bool kExpanding>
+inline void rolling_extreme_into(const std::vector<float>& x, int window,
+                                 std::vector<float>& out,
+                                 std::vector<float>& scratch) {
+    const size_t n = x.size();
+    out.resize(n);
+    for (size_t i = 0; i < n; ++i) out[i] = (float)NAN;
+    if (window <= 0 || n == 0) return;
+    const size_t p = (size_t)window;
+
+    if (kExpanding) {
+        const size_t warm = (p - 1 < n) ? p - 1 : n;
+        float m = x[0];
+        out[0] = m;
+        for (size_t i = 1; i < warm; ++i) {
+            if (kMax ? (x[i] > m) : (x[i] < m)) m = x[i];
+            out[i] = m;
+        }
+    }
+    if (n < p) return;
+
+    // pre 数组用调用方的 scratch（避免每次调用分配一个 n 元素的 vector）
+    scratch.resize(n);
+    float* pre = scratch.data();
+    for (size_t b = 0; b < n; b += p) {
+        const size_t e = (b + p < n) ? b + p : n;
+        float m = x[b];
+        pre[b] = m;
+        for (size_t i = b + 1; i < e; ++i) {
+            if (kMax ? (x[i] > m) : (x[i] < m)) m = x[i];
+            pre[i] = m;
+        }
+    }
+    for (size_t b = 0; b < n; b += p) {
+        const size_t e = (b + p < n) ? b + p : n;
+        float m = x[e - 1];
+        for (size_t i = e; i-- > b; ) {
+            if (kMax ? (x[i] > m) : (x[i] < m)) m = x[i];
+            const size_t w = i + p - 1;
+            if (w < n) {
+                const float q = pre[w];
+                out[w] = kMax ? (m > q ? m : q) : (m < q ? m : q);
+            }
+        }
+    }
+}
+
+inline void fiv_ts_max_into(const std::vector<float>& x, int window, std::vector<float>& out,
+                            std::vector<float>& scratch) {
+    rolling_extreme_into<true, true>(x, window, out, scratch);
+}
+inline void fiv_ts_max_strict_into(const std::vector<float>& x, int window, std::vector<float>& out,
+                                   std::vector<float>& scratch) {
+    rolling_extreme_into<true, false>(x, window, out, scratch);
+}
+inline void fiv_ts_min_into(const std::vector<float>& x, int window, std::vector<float>& out,
+                            std::vector<float>& scratch) {
+    rolling_extreme_into<false, true>(x, window, out, scratch);
+}
+inline void fiv_ts_min_strict_into(const std::vector<float>& x, int window, std::vector<float>& out,
+                                   std::vector<float>& scratch) {
+    rolling_extreme_into<false, false>(x, window, out, scratch);
+}

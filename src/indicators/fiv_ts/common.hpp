@@ -227,6 +227,106 @@ inline std::vector<T> rolling_std_from(const std::vector<T>& x, size_t s0, int p
     return out;
 }
 
+// ────────────────────────────────────────────────────────────
+// 「就地写入」变体：直接写进调用方提供的缓冲，不分配新 vector
+// ────────────────────────────────────────────────────────────
+//
+// 为什么需要：DSL 求值器每层嵌套都会调用一次窗口算子。若用返回
+// vector 的版本（sma/ema/rolling_std），每次调用都会：
+//   ① 分配一个 n 元素的临时 vector   ② 再拷进目标缓冲
+// n=2000 时是 8KB 分配 + 8KB 拷贝的纯浪费。
+// 这几个 _into 版本把结果直接写进 out，**零分配零额外拷贝**。
+//
+// 数值口径与对应的返回 vector 版本**完全一致**（同一段算法），
+// 便于交叉验证。
+//
+// 注意：out 需已按 n resize；x 与 out 不得重叠。
+
+// sma 的就地版（扩展均值预热，与 sma 同）
+template <typename T>
+inline void sma_into(const std::vector<T>& x, int p, std::vector<T>& out) {
+    const size_t n = x.size();
+    out.resize(n);
+    if (p <= 0 || n == 0) { for (size_t i = 0; i < n; ++i) out[i] = (T)NAN; return; }
+    const size_t pp = (size_t)p;
+    const T inv = (T)1 / (T)p;
+
+    T s = 0;
+    const size_t warm = (pp - 1 < n) ? pp - 1 : n;
+    for (size_t i = 0; i < warm; ++i) {
+        s += x[i];
+        out[i] = s / (T)(i + 1);
+    }
+    if (n < pp) return;
+
+    s += x[pp - 1];
+    out[pp - 1] = s * inv;
+    for (size_t i = pp; i < n; ++i) {
+        s += x[i] - x[i - pp];
+        out[i] = s * inv;
+    }
+}
+
+// ema 的就地版（与 ema 同）
+template <typename T>
+inline void ema_into(const std::vector<T>& x, int p, std::vector<T>& out) {
+    const size_t n = x.size();
+    out.resize(n);
+    if (p <= 0 || x.empty()) { for (size_t i = 0; i < n; ++i) out[i] = (T)NAN; return; }
+    const T alpha = (T)(2.0 / (p + 1.0));
+    T prev = x[0];
+    out[0] = prev;
+    for (size_t i = 1; i < n; ++i) {
+        prev = alpha * x[i] + ((T)1 - alpha) * prev;
+        out[i] = prev;
+    }
+}
+
+// rolling_std 的就地版（锚点重定位，与 rolling_std 同）
+template <typename T>
+inline void rolling_std_into(const std::vector<T>& x, int p, int ddof, std::vector<T>& out) {
+    const size_t n = x.size();
+    out.resize(n);
+    if (p <= 0 || n == 0) { for (size_t i = 0; i < n; ++i) out[i] = (T)NAN; return; }
+    const size_t pp = (size_t)p;
+    const T denom = (T)(p - ddof);
+    if (denom <= (T)0) { for (size_t i = 0; i < n; ++i) out[i] = (T)NAN; return; }
+    const T inv = (T)1 / (T)p;
+
+    T c = x[0];
+    T s = 0, s2 = 0;
+
+    const size_t warm = (pp - 1 < n) ? pp - 1 : n;
+    for (size_t i = 0; i < warm; ++i) {
+        const T d = x[i] - c;
+        s += d;
+        s2 += d * d;
+        const T cnt = (T)(i + 1);
+        const T dn = cnt - (T)ddof;
+        out[i] = (dn > (T)0) ? std::sqrt(std::fmax(s2 - s * s / cnt, (T)0) / dn) : (T)0;
+    }
+    if (n < pp) return;
+
+    { const T d = x[pp - 1] - c; s += d; s2 += d * d; }
+    out[pp - 1] = std::sqrt(std::fmax(s2 - s * s * inv, (T)0) / denom);
+
+    size_t since = 0;
+    for (size_t i = pp; i < n; ++i) {
+        if (++since >= pp) {
+            c = x[i - pp + 1];
+            s = 0; s2 = 0;
+            for (size_t j = i - pp + 1; j <= i; ++j) { const T d = x[j] - c; s += d; s2 += d * d; }
+            since = 0;
+        } else {
+            const T dn = x[i] - c;
+            const T dold = x[i - pp] - c;
+            s += dn - dold;
+            s2 += dn * dn - dold * dold;
+        }
+        out[i] = std::sqrt(std::fmax(s2 - s * s * inv, (T)0) / denom);
+    }
+}
+
 // 解析 "5,10,20" -> {5,10,20}
 inline std::vector<int> parse_periods(const std::string& s) {
     std::vector<int> out;

@@ -74,6 +74,24 @@ struct DslCtx {
         auto it = extra->find(key);
         return (it == extra->end()) ? nullptr : &it->second;
     }
+
+    // ---- 就地输出缓冲（可选）----
+    //
+    // 指向本次调用的输出 vector（求值器从缓冲池借来的那块）。
+    // 快路径用它调用 fiv_ts 的 `*_into` 变体，把结果**直接写进**目标 vector，
+    // 省掉「内核返回临时 vector → 再拷贝进 out」的一次分配 + 一次拷贝
+    // （n=2000 时是 8KB + 8KB 的纯浪费，每次函数调用都付）。
+    //
+    // 为 nullptr 时表示调用方只给了裸指针，实现走普通路径。
+    // **约束**：指向的 vector 长度必须已等于 n（这样 *_into 里的 resize 是 no-op，
+    // 不会重分配，函数收到的裸指针 out 不会失效）。
+    Series* out_series = nullptr;
+
+    // ---- 通用 scratch（跨调用复用的临时缓冲）----
+    //
+    // 供那些需要额外工作数组的算法使用（如 rolling_extreme_into 的 pre 数组）。
+    // 放在 ctx 里 → 跨函数调用、跨求值复用 → 稳态零分配。
+    Series* scratch = nullptr;
 };
 
 // ---------------- 函数签名与注册表 ----------------

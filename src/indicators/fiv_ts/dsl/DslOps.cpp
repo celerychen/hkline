@@ -6,6 +6,7 @@
 // 目的：DSL 与指标面板**逐位一致**（同一份内核），且避免重复实现。
 // 注意：这些算子在全局命名空间。
 #include "../common.hpp"
+#include "../fiv_ts_extreme_detail.hpp"
 #include "../fiv_ts_max.h"
 #include "../fiv_ts_min.h"
 
@@ -20,8 +21,9 @@ void WindowSum::Reset(int window) {
     seen_ = 0;
     invalid_ = 0;
     sum_ = 0.f;
-    buf_.assign((size_t)window_, Nan());
-    ok_.assign((size_t)window_, 0);
+    // resize 而非 assign：保留已申请的 capacity → 反复调用不再分配
+    buf_.resize((size_t)window_);
+    ok_.resize((size_t)window_);
     head_ = 0;
 }
 
@@ -48,8 +50,9 @@ void WindowSumSq::Reset(int window) {
     invalid_ = 0;
     sum_ = 0.f;
     sum_sq_ = 0.f;
-    buf_.assign((size_t)window_, Nan());
-    ok_.assign((size_t)window_, 0);
+    // resize 而非 assign：保留 capacity → 反复调用不再分配
+    buf_.resize((size_t)window_);
+    ok_.resize((size_t)window_);
     head_ = 0;
 }
 
@@ -81,8 +84,9 @@ void WindowExtreme::Reset(int window, bool want_max) {
     count_ = 0;
     head_ = 0;
     cap_ = window_ + 1;
-    idx_.assign((size_t)cap_, 0);
-    val_.assign((size_t)cap_, Nan());
+    // resize 而非 assign：保留 capacity → 反复调用不再分配
+    idx_.resize((size_t)cap_);
+    val_.resize((size_t)cap_);
 }
 
 float WindowExtreme::Push(float x, int i) {
@@ -140,6 +144,7 @@ void OpsMa(const DslCtx& ctx, const Arg* args, int argc, float* out, int n) {
     if (window <= 0) return;
 
     if (const Series* src = FastSeries(args[0], n)) {
+        if (ctx.out_series) { sma_into(*src, window, *ctx.out_series); return; }   // 就地写，零分配
         const std::vector<float> r = sma(*src, window);
         for (int i = 0; i < n && i < (int)r.size(); ++i) out[i] = r[(size_t)i];
         return;
@@ -167,6 +172,7 @@ void OpsEma(const DslCtx& ctx, const Arg* args, int argc, float* out, int n) {
     if (window <= 0) return;
 
     if (const Series* src = FastSeries(args[0], n)) {
+        if (ctx.out_series) { ema_into(*src, window, *ctx.out_series); return; }
         const std::vector<float> r = ema(*src, window);
         for (int i = 0; i < n && i < (int)r.size(); ++i) out[i] = r[(size_t)i];
         return;
@@ -254,6 +260,7 @@ void OpsHhv(const DslCtx& ctx, const Arg* args, int argc, float* out, int n) {
     if (window <= 0) return;
 
     if (const Series* src = FastSeries(args[0], n)) {
+        if (ctx.out_series) { fiv_ts_max_strict_into(*src, window, *ctx.out_series, *ctx.scratch); return; }
         const std::vector<float> r = fiv_ts_max_strict(*src, window);
         for (int i = 0; i < n && i < (int)r.size(); ++i) out[i] = r[(size_t)i];
         return;
@@ -277,6 +284,7 @@ void OpsLlv(const DslCtx& ctx, const Arg* args, int argc, float* out, int n) {
     if (window <= 0) return;
 
     if (const Series* src = FastSeries(args[0], n)) {
+        if (ctx.out_series) { fiv_ts_min_strict_into(*src, window, *ctx.out_series, *ctx.scratch); return; }
         const std::vector<float> r = fiv_ts_min_strict(*src, window);
         for (int i = 0; i < n && i < (int)r.size(); ++i) out[i] = r[(size_t)i];
         return;
@@ -311,6 +319,11 @@ void OpsStd(const DslCtx& ctx, const Arg* args, int argc, float* out, int n) {
     if (window <= 0) return;
 
     if (const Series* src = FastSeries(args[0], n)) {
+        if (ctx.out_series) {
+            rolling_std_into(*src, window, 1, *ctx.out_series);
+            for (int i = 0; i < n && i < window - 1; ++i) (*ctx.out_series)[(size_t)i] = Nan();  // 预热段 NaN
+            return;
+        }
         const std::vector<float> r = rolling_std(*src, window, 1);
         for (int i = 0; i < n && i < (int)r.size(); ++i) {
             out[i] = (i >= window - 1) ? r[(size_t)i] : Nan();   // 预热段保持 NaN
