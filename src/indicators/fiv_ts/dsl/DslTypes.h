@@ -13,6 +13,8 @@
 //   5) 数值一律 float，禁止 double（用户硬规则）。
 // ============================================================
 #include <cmath>
+#include <map>
+#include <string>
 #include <vector>
 
 #include "ohlc.h"     // fivts::Frame（列式行情）
@@ -41,6 +43,16 @@ struct DslCtx {
     const Frame* frame = nullptr;               // 行情（供 CLOSE/OPEN 等内建变量取用）
     int          n = 0;                         // = frame 行数
 
+    // ---- 扩展数据表（宿主注入）----
+    //
+    // 有些通达信内建数据**不是本股行情**，必须由宿主提供：
+    //   INDEXC/INDEXO/INDEXH/INDEXL/INDEXV  大盘指数的开高低收量
+    //   ADVANCE/DECLINE                      上涨/下跌家数
+    //   PERIOD                                周期类型（0=日线 5=5分钟 …）
+    //   DATETODAY(见函数表)                   由函数处理
+    // key 为大写名字，value 为与 bars 等长的序列。
+    const std::map<std::string, Series>* extra = nullptr;
+
     // 取第 i 根的值；常量直接返回，序列越界返回 NaN
     float At(const Arg& a, int i) const {
         if (a.is_const) return a.c;
@@ -54,6 +66,13 @@ struct DslCtx {
         if (a.is_const) { out.assign((size_t)(n > 0 ? n : 0), a.c); return out; }
         if (a.s == nullptr) { out.assign((size_t)(n > 0 ? n : 0), Nan()); return out; }
         return *a.s;
+    }
+
+    // 从扩展数据表取序列；未提供返回 nullptr
+    const Series* FindExtra(const char* key) const {
+        if (extra == nullptr) return nullptr;
+        auto it = extra->find(key);
+        return (it == extra->end()) ? nullptr : &it->second;
     }
 };
 

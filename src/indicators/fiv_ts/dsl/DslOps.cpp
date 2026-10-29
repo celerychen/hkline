@@ -352,4 +352,197 @@ void OpsAvedev(const DslCtx& ctx, const Arg* args, int argc, float* out, int n) 
     }
 }
 
+// ============================================================
+// 补充函数（formula 有而 dsl 原先缺的纯计算函数）
+// 语义与 src/formula 对齐（该库是独立实现，可作交叉验证基准）
+// ============================================================
+
+// DMA(X,A)：Y = A*X + (1-A)*Y'（权重 A 可以是序列）
+void OpsDma(const DslCtx& ctx, const Arg* args, int argc, float* out, int n) {
+    FillNan(out, n);
+    if (argc < 2 || n <= 0) return;
+    float prev = Nan();
+    for (int i = 0; i < n; ++i) {
+        const float x = ctx.At(args[0], i);
+        const float w = ctx.At(args[1], i);
+        if (!IsValid(x) || !IsValid(w)) { prev = Nan(); continue; }
+        prev = IsValid(prev) ? w * x + (1.f - w) * prev : x;
+        out[i] = prev;
+    }
+}
+
+// MEMA(X,N)：= (X + (N-1)*prev)/N  ==  SMA(X,N,1)
+void OpsMema(const DslCtx& ctx, const Arg* args, int argc, float* out, int n) {
+    FillNan(out, n);
+    if (argc < 2 || n <= 0) return;
+    const int window = IntArg(ctx, args, 1, 1);
+    if (window <= 0) return;
+    const float alpha = 1.f / (float)window;
+    float prev = Nan();
+    for (int i = 0; i < n; ++i) {
+        const float x = ctx.At(args[0], i);
+        if (!IsValid(x)) { prev = Nan(); continue; }
+        prev = IsValid(prev) ? alpha * x + (1.f - alpha) * prev : x;
+        out[i] = prev;
+    }
+}
+
+// ROC(X,N)：(X - REF(X,N)) / REF(X,N) * 100
+void OpsRoc(const DslCtx& ctx, const Arg* args, int argc, float* out, int n) {
+    FillNan(out, n);
+    if (argc < 2 || n <= 0) return;
+    const int window = IntArg(ctx, args, 1, 12);
+    if (window <= 0) return;
+    for (int i = window; i < n; ++i) {
+        const float base = ctx.At(args[0], i - window);
+        if (!IsValid(base) || base == 0.f) continue;
+        const float cur = ctx.At(args[0], i);
+        if (!IsValid(cur)) continue;
+        out[i] = (cur - base) / base * 100.f;
+    }
+}
+
+// CCI(X,N)：典型价 (H+L+C)/3 的 CCI
+// 需要 OHLC 三列 → 从 ctx.frame 取（与 formula::ind::CCI 同口径）
+void OpsCci(const DslCtx& ctx, const Arg* args, int argc, float* out, int n) {
+    FillNan(out, n);
+    if (argc < 2 || n <= 0) return;
+    int win = IntArg(ctx, args, 1, 14);
+    if (win <= 0) win = 14;
+    if (ctx.frame == nullptr) return;
+
+    const std::vector<float>& hi = ctx.frame->high;
+    const std::vector<float>& lo = ctx.frame->low;
+    const std::vector<float>& cl = ctx.frame->close;
+    if ((int)hi.size() < n || (int)lo.size() < n || (int)cl.size() < n) return;
+
+    std::vector<float> typical((size_t)n, Nan());
+    for (int i = 0; i < n; ++i)
+        typical[(size_t)i] = (hi[(size_t)i] + lo[(size_t)i] + cl[(size_t)i]) / 3.f;
+
+    float sum = 0.f;
+    for (int i = 0; i < n; ++i) {
+        const float tp = typical[(size_t)i];
+        sum += tp;
+        if (i >= win) sum -= typical[(size_t)(i - win)];
+        if (i < win - 1) continue;
+
+        const float mean = sum / (float)win;
+        float dev = 0.f;
+        for (int t = i - win + 1; t <= i; ++t) dev += std::fabs(typical[(size_t)t] - mean);
+        dev /= (float)win;
+        out[i] = (dev != 0.f) ? (tp - mean) / (0.015f * dev) : Nan();
+    }
+}
+
+// PSY(X,N)：N 根内上涨根数占比 * 100
+void OpsPsy(const DslCtx& ctx, const Arg* args, int argc, float* out, int n) {
+    FillNan(out, n);
+    if (argc < 2 || n <= 0) return;
+    const int window = IntArg(ctx, args, 1, 12);
+    if (window <= 0) return;
+
+    int up = 0, valid = 0;
+    for (int i = 0; i < n; ++i) {
+        const float cur = ctx.At(args[0], i);
+        const float prv = (i >= 1) ? ctx.At(args[0], i - 1) : Nan();
+        if (IsValid(cur) && IsValid(prv)) {
+            ++valid;
+            if (cur > prv) ++up;
+        }
+        if (i >= window) {                     // 滑窗移出
+            const float old_cur = ctx.At(args[0], i - window);
+            const float old_prv = (i - window >= 1) ? ctx.At(args[0], i - window - 1) : Nan();
+            if (IsValid(old_cur) && IsValid(old_prv)) {
+                --valid;
+                if (old_cur > old_prv) --up;
+            }
+        }
+        if (i < window - 1) continue;          // 窗口未满
+        out[i] = (valid > 0) ? (float)up / (float)valid * 100.f : Nan();
+    }
+}
+
+// BARSNEXT(COND)：距下一次 COND 成立的根数（**未来函数**）
+void OpsBarsNext(const DslCtx& ctx, const Arg* args, int argc, float* out, int n) {
+    FillNan(out, n);
+    if (argc < 1 || n <= 0) return;
+    int next = -1;
+    for (int i = n - 1; i >= 0; --i) {
+        const float c = ctx.At(args[0], i);
+        if (IsValid(c) && c != 0.f) next = i;
+        if (next >= 0) out[i] = (float)(next - i);
+    }
+}
+
+// EXPMEMA(X,N)：指数平滑移动平均
+// 与 EMA(EXPMA) 的差别在**起始值为一平滑值**（不是直接取 X[0]）。
+// 实现：先算 EXPMA（加权移动平均），再对结果做 EMA 平滑。
+void OpsExpMema(const DslCtx& ctx, const Arg* args, int argc, float* out, int n) {
+    FillNan(out, n);
+    if (argc < 2 || n <= 0) return;
+    const int window = IntArg(ctx, args, 1, 1);
+    if (window <= 0) return;
+
+    // 第一步：EXPMA(X,N) = (X*(2*alpha) + prev*(1-2*alpha))，alpha = 1/N
+    // 通达信 EXPMA 的权重为 2/N（等价于 EMA 的 alpha=2/(N+1) 的常见实现）。
+    const float alpha = 2.f / (float)window;
+    std::vector<float> expma((size_t)n, Nan());
+    float prev = Nan();
+    for (int i = 0; i < n; ++i) {
+        const float x = ctx.At(args[0], i);
+        if (!IsValid(x)) { prev = Nan(); continue; }
+        prev = IsValid(prev) ? alpha * x + (1.f - alpha) * prev : x;
+        expma[(size_t)i] = prev;
+    }
+    // 第二步：对 EXPMA 结果做 EMA 平滑（起始值为第一个有效 EXPMA）
+    const float ema_alpha = 2.f / (float)(window + 1);
+    float smooth = Nan();
+    for (int i = 0; i < n; ++i) {
+        const float v = expma[(size_t)i];
+        if (!IsValid(v)) { smooth = Nan(); continue; }
+        smooth = IsValid(smooth) ? ema_alpha * v + (1.f - ema_alpha) * smooth : v;
+        out[i] = smooth;
+    }
+}
+
+// LAST(X,A,B)：从前 A 日到前 B 日一直满足 X 条件则返回 1
+// A=0 表示从第一天开始，B=0 表示到最后一日止。
+void OpsLast(const DslCtx& ctx, const Arg* args, int argc, float* out, int n) {
+    FillNan(out, n);
+    if (argc < 3 || n <= 0) return;
+    const int a = IntArg(ctx, args, 1, 0);
+    const int b = IntArg(ctx, args, 2, 0);
+
+    for (int i = 0; i < n; ++i) {
+        // 区间：前 a 日 到 前 b 日（相对当前根往回）
+        int start = i - (a > 0 ? a : 0);
+        int end   = i - (b > 0 ? b : 0);
+        if (a <= 0) start = 0;
+        if (b <= 0) end = i;
+        if (start < 0) start = 0;
+        if (end >= i) end = i - 1;
+        if (start > end) { out[i] = 0.f; continue; }
+
+        bool all = true;
+        for (int k = start; k <= end; ++k) {
+            const float c = ctx.At(args[0], k);
+            if (!Truthy(c)) { all = false; break; }
+        }
+        out[i] = all ? 1.f : 0.f;
+    }
+}
+
+// REFXV(X,A)：引用 A 周期后的 X 值（**未来函数**，未作平滑处理）
+// 与 REFX 的区别：越界时 REFXV **不插值**，直接留空。
+void OpsRefxv(const DslCtx& ctx, const Arg* args, int argc, float* out, int n) {
+    FillNan(out, n);
+    if (argc < 2 || n <= 0) return;
+    const int shift = IntArg(ctx, args, 1, 1);
+    for (int i = 0; i < n; ++i) {
+        const int j = i + shift;          // 引用未来
+        if (j >= 0 && j < n) out[i] = ctx.At(args[0], j);
+    }
+}
+
 }  // namespace fivts_dsl

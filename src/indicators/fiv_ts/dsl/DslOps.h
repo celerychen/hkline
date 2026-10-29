@@ -109,4 +109,15 @@ void OpsStd(const DslCtx& ctx, const Arg* args, int argc, float* out, int n);
 void OpsDevsq(const DslCtx& ctx, const Arg* args, int argc, float* out, int n);
 void OpsAvedev(const DslCtx& ctx, const Arg* args, int argc, float* out, int n);
 
+// ---- 补充：formula 有而 dsl 原先缺的纯计算函数（语义与 formula 对齐）----
+void OpsDma(const DslCtx& ctx, const Arg* args, int argc, float* out, int n);   // DMA(X,A)
+void OpsMema(const DslCtx& ctx, const Arg* args, int argc, float* out, int n);  // MEMA(X,N)
+void OpsRoc(const DslCtx& ctx, const Arg* args, int argc, float* out, int n);   // ROC(X,N)
+void OpsCci(const DslCtx& ctx, const Arg* args, int argc, float* out, int n);   // CCI(X,N)
+void OpsPsy(const DslCtx& ctx, const Arg* args, int argc, float* out, int n);   // PSY(X,N)
+void OpsBarsNext(const DslCtx& ctx, const Arg* args, int argc, float* out, int n);  // BARSNEXT(C)
+void OpsExpMema(const DslCtx& ctx, const Arg* args, int argc, float* out, int n);   // EXPMEMA(X,N)
+void OpsLast(const DslCtx& ctx, const Arg* args, int argc, float* out, int n);      // LAST(X,A,B)
+void OpsRefxv(const DslCtx& ctx, const Arg* args, int argc, float* out, int n);     // REFXV(X,A)
+
 }  // namespace fivts_dsl

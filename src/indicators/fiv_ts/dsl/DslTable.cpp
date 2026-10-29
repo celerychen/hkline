@@ -25,9 +25,11 @@ const DslEntry kTable[] = {
     { "BARSCOUNT", PosBarsCount, 0, 1 },   // E 常量/位置
     { "BARSLAST", CondBarsLast, 1, 1 },   // D 条件/状态
     { "BARSLASTCOUNT", CondBarsLastCount, 1, 1 },   // D 条件/状态
+    { "BARSNEXT",  OpsBarsNext, 1, 1 },
     { "BARSSINCE", CondBarsSince, 1, 1 },   // D 条件/状态
     { "BARSSINCEN", CondBarsSinceN, 2, 2 },   // D 条件/状态
     { "BETWEEN",  CondBetween, 3, 3 },   // D 条件/状态
+    { "CCI",       OpsCci, 1, 2 },
     { "CEILING",  MathCeiling, 1, 1 },   // A 纯数学
     { "CONST",    CondConst, 1, 1 },   // D 条件/状态
     { "COS",      MathCos, 1, 1 },   // A 纯数学
@@ -35,12 +37,14 @@ const DslEntry kTable[] = {
     { "CROSS",    CondCross, 2, 2 },   // D 条件/状态
     { "CURRBARSCOUNT", PosCurrBarsCount, 0, 0 },   // E 常量/位置
     { "DEVSQ",    OpsDevsq, 2, 2 },   // B 窗口统计
+    { "DMA",       OpsDma, 2, 2 },
     { "DOWNNDAY", CondDownNDay, 2, 2 },   // D 条件/状态
     { "DRAWNULL", PosDrawNull, 0, 0 },   // E 常量/位置
     { "EMA",      OpsEma, 2, 2 },   // B 窗口统计
     { "EVERY",    CondEvery, 2, 2 },   // D 条件/状态
     { "EXIST",    CondExist, 2, 2 },   // D 条件/状态
     { "EXP",      MathExp, 1, 1 },   // A 纯数学
+    { "EXPMEMA",   OpsExpMema, 2, 2 },
     { "FILTER",   CondFilter, 2, 2 },   // D 条件/状态
     { "FLOOR",    MathFloor, 1, 1 },   // A 纯数学
     { "HHV",      OpsHhv, 2, 2 },   // B 窗口统计
@@ -48,20 +52,25 @@ const DslEntry kTable[] = {
     { "IFC",      CondIf, 3, 3 },   // D 条件/状态
     { "INTPART",  MathIntPart, 1, 1 },   // A 纯数学
     { "ISLASTBAR", PosIsLastBar, 0, 0 },   // E 常量/位置
+    { "LAST",      OpsLast, 3, 3 },
     { "LLV",      OpsLlv, 2, 2 },   // B 窗口统计
     { "LOG",      MathLog, 1, 1 },   // A 纯数学
     { "LONGCROSS", CondLongCross, 3, 3 },   // D 条件/状态
     { "MA",       OpsMa, 2, 2 },   // B 窗口统计
     { "MAX",      MathMax, 2, 2 },   // A 纯数学
+    { "MEMA",      OpsMema, 2, 2 },
     { "MIN",      MathMin, 2, 2 },   // A 纯数学
     { "MOD",      MathMod, 2, 2 },   // A 纯数学
     { "NDAY",     CondNDay, 3, 3 },   // D 条件/状态
     { "NOT",      LogicNot, 1, 1 },   // F 逻辑
     { "OR",       LogicOr, 2, 2 },   // F 逻辑
     { "POW",      MathPow, 2, 2 },   // A 纯数学
+    { "PSY",       OpsPsy, 2, 2 },
     { "REF",      RefRef, 2, 2 },   // C 引用/时序
     { "REFV",     RefRefv, 2, 2 },   // C 引用/时序
     { "REFX",     RefRefx, 2, 2 },   // C 引用/时序
+    { "REFXV",     OpsRefxv, 2, 2 },
+    { "ROC",       OpsRoc, 2, 2 },
     { "ROUND",    MathRound, 1, 1 },   // A 纯数学
     { "SIGN",     MathSign, 1, 1 },   // A 纯数学
     { "SIN",      MathSin, 1, 1 },   // A 纯数学
@@ -87,15 +96,17 @@ constexpr int kTableSize = (int)(sizeof(kTable) / sizeof(kTable[0]));
 namespace {
 constexpr const char* kNames[] = {
     "ABS", "ACOS", "AND", "ASIN", "ATAN", "AVEDEV",
-    "BACKSET", "BARSCOUNT", "BARSLAST", "BARSLASTCOUNT", "BARSSINCE", "BARSSINCEN",
-    "BETWEEN", "CEILING", "CONST", "COS", "COUNT", "CROSS",
-    "CURRBARSCOUNT", "DEVSQ", "DOWNNDAY", "DRAWNULL", "EMA", "EVERY",
-    "EXIST", "EXP", "FILTER", "FLOOR", "HHV", "IF",
-    "IFC", "INTPART", "ISLASTBAR", "LLV", "LOG", "LONGCROSS",
-    "MA", "MAX", "MIN", "MOD", "NDAY", "NOT",
-    "OR", "POW", "REF", "REFV", "REFX", "ROUND",
-    "SIGN", "SIN", "SMA", "SQRT", "STD", "SUM",
-    "TAN", "TOTALBARSCOUNT", "UPNDAY", "VALUEWHEN",
+    "BACKSET", "BARSCOUNT", "BARSLAST", "BARSLASTCOUNT", "BARSNEXT", "BARSSINCE",
+    "BARSSINCEN", "BETWEEN", "CCI", "CEILING", "CONST", "COS",
+    "COUNT", "CROSS", "CURRBARSCOUNT", "DEVSQ", "DMA", "DOWNNDAY",
+    "DRAWNULL", "EMA", "EVERY", "EXIST", "EXP", "EXPMEMA",
+    "FILTER", "FLOOR", "HHV", "IF", "IFC", "INTPART",
+    "ISLASTBAR", "LAST", "LLV", "LOG", "LONGCROSS", "MA",
+    "MAX", "MEMA", "MIN", "MOD", "NDAY", "NOT",
+    "OR", "POW", "PSY", "REF", "REFV", "REFX",
+    "REFXV", "ROC", "ROUND", "SIGN", "SIN", "SMA",
+    "SQRT", "STD", "SUM", "TAN", "TOTALBARSCOUNT", "UPNDAY",
+    "VALUEWHEN",
 };
 
 constexpr int kNameCount = (int)(sizeof(kNames) / sizeof(kNames[0]));
