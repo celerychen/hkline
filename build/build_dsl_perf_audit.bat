@@ -15,7 +15,7 @@ mkdir build\obj\dslperf 2>nul
 if not exist build\bin mkdir build\bin 2>nul
 
 "%GXX%" -std=c++17 -O2 -static-libstdc++ -static-libgcc -I src -I src\indicators\fiv_ts ^
-   src\dsl\Lexer.cpp src\dsl\Parser.cpp src\dsl\Evaluator.cpp ^
+   src\dsl\Lexer.cpp src\dsl\Parser.cpp src\dsl\Binder.cpp src\dsl\Evaluator.cpp ^
    src\indicators\fiv_ts\dsl\DslOps.cpp ^
    src\indicators\fiv_ts\dsl\DslCond.cpp ^
    src\indicators\fiv_ts\dsl\DslMath.cpp ^

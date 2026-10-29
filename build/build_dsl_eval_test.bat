@@ -13,7 +13,7 @@ if not exist build\bin mkdir build\bin 2>nul
 
 cl /nologo /std:c++17 /EHsc /O2 /W3 /utf-8 /DNOMINMAX /I src /I src\indicators\fiv_ts ^
    /Fo:build\obj\dsleval\ ^
-   src\dsl\Lexer.cpp src\dsl\Parser.cpp src\dsl\Evaluator.cpp ^
+   src\dsl\Lexer.cpp src\dsl\Parser.cpp src\dsl\Binder.cpp src\dsl\Evaluator.cpp ^
    src\indicators\fiv_ts\dsl\DslOps.cpp ^
    src\indicators\fiv_ts\dsl\DslCond.cpp ^
    src\indicators\fiv_ts\dsl\DslMath.cpp ^

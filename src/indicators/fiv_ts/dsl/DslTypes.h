@@ -28,14 +28,37 @@ inline float Nan() { return std::nanf(""); }
 
 inline bool IsValid(float v) { return !std::isnan(v); }
 
-// ---------------- 参数（常量 或 序列） ----------------
+// ---------------- 参数（常量 / 序列 / 非拥有视图） ----------------
+//
+// 三种形态：
+//   1) 常量       —— Arg::C(v)
+//   2) 拥有型序列 —— Arg::S(&vector)，vector 归调用方所有
+//   3) **非拥有视图** —— Arg::V(ptr, len)，指向别处的连续内存
+//      （求值器用它把「结果 pool 里的一段」直接传给函数，零拷贝）
+//
+// 形态 3 是为了避免「为了传参而拷贝整列」—— 求值结果全部存放在
+// 一个连续 pool 里，某变量就是 pool 的一段，用裸指针 + 长度表达即可。
 struct Arg {
-    bool          is_const = true;
+    // 默认是**无效**实参（求值失败时返回它）。
+    // 不能默认 is_const = true —— 那会让"失败的 Arg"被当成合法常量 0，
+    // 把错误静默吞掉。
+    bool          is_const = false;
     float         c = 0.f;
-    const Series* s = nullptr;
+    const Series* s = nullptr;    // 形态 2
+    const float*  p = nullptr;    // 形态 3（非拥有视图）
+    int           len = 0;        // 形态 3 的长度
 
-    static Arg C(float v)         { Arg a; a.is_const = true;  a.c = v; a.s = nullptr; return a; }
-    static Arg S(const Series* v) { Arg a; a.is_const = false; a.c = 0.f; a.s = v;     return a; }
+    static Arg C(float v) {
+        Arg a; a.is_const = true;  a.c = v; a.s = nullptr; a.p = nullptr; a.len = 0; return a;
+    }
+    static Arg S(const Series* v) {
+        Arg a; a.is_const = false; a.c = 0.f; a.s = v; a.p = nullptr;
+        a.len = v ? (int)v->size() : 0; return a;
+    }
+    // 非拥有视图：指向外部连续内存（长度由调用方保证）
+    static Arg V(const float* ptr, int length) {
+        Arg a; a.is_const = false; a.c = 0.f; a.s = nullptr; a.p = ptr; a.len = length; return a;
+    }
 };
 
 // ---------------- 上下文 ----------------
@@ -56,14 +79,19 @@ struct DslCtx {
     // 取第 i 根的值；常量直接返回，序列越界返回 NaN
     float At(const Arg& a, int i) const {
         if (a.is_const) return a.c;
+        if (a.p != nullptr) {                       // 非拥有视图
+            if (i < 0 || i >= a.len) return Nan();
+            return a.p[i];
+        }
         if (a.s == nullptr || i < 0 || i >= (int)a.s->size()) return Nan();
         return (*a.s)[(size_t)i];
     }
 
-    // 整条序列取出（常量则铺满）
+    // 整条序列取出（常量则铺满；非拥有视图需要拷贝 —— 调用方应避免）
     Series Materialize(const Arg& a) const {
         Series out;
         if (a.is_const) { out.assign((size_t)(n > 0 ? n : 0), a.c); return out; }
+        if (a.p != nullptr) { out.assign(a.p, a.p + (a.len > 0 ? a.len : 0)); return out; }
         if (a.s == nullptr) { out.assign((size_t)(n > 0 ? n : 0), Nan()); return out; }
         return *a.s;
     }
@@ -139,6 +167,11 @@ inline float FloatArg(const DslCtx& ctx, const Arg* a, int idx, float def_val) {
 
 // 条件判定：非 NaN 且非 0 即成立
 inline bool Truthy(float v) { return IsValid(v) && v != 0.f; }
+
+// 实参是否有效（求值失败时返回的 Arg 是"空"的：三种形态都没有内容）
+inline bool IsValidArg(const Arg& a) {
+    return a.is_const || a.p != nullptr || a.s != nullptr;
+}
 
 // ---------------- 快路径辅助（复用 fiv_ts 内核） ----------------
 //

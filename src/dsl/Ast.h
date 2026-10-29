@@ -58,6 +58,17 @@ struct Expr {
     // kPeriod：周期后缀（如 WEEK）；object 为被引用的序列
     std::string period;
 
+    // ---- 绑定期解析出的槽位（通达信式）----
+    //
+    // kVariable 专用：**变量名 → 槽位号**。
+    // 通达信的做法是编译期把名字解析成索引，运行期只做 `base + index*4`
+    // 的数组访问（反编译实证：`*(float *)(local_17b8 + lVar6 * 4)`）。
+    // 本项目照此：绑定阶段一次解析完，求值阶段零查表、零字符串比较。
+    //
+    // slot >= 0：用户变量，值在结果 pool 的第 slot 段
+    // slot == -1：不是用户变量（内建行情 / 公式参数），求值时另行判定
+    int slot = -1;
+
     // 源码位置（报错用）
     int line = 1;
     int pos = 0;
@@ -76,6 +87,9 @@ struct Stmt {
     std::string name;      // 左侧变量名（已转大写）
     ExprPtr    expr;       // 右侧表达式
     std::vector<DrawAttr> attrs;   // 绘图属性（仅 kOutput）
+
+    // 绑定期解析出的槽位号（本语句的结果写入 pool 的第 slot 段）
+    int slot = -1;
 
     int line = 1;
     int pos = 0;

@@ -909,3 +909,155 @@ if (!buf_p || !ok_p) { buf_p = &local_buf; ok_p = &local_ok; }
 - `dsl_perf_audit` 效率断言 3/3
 - **语料求值基线不变**（169 组成功 / 真失败 72 组）→ 优化未改变任何数值
 - cl + gcc 双编译通过；App 主工程 kline.exe 回归正常
+
+
+---
+
+## 12. 数据结构重设计（S6.2，2026-10-29）
+
+### 12.1 问题：数据结构设计错误（不是局部优化能补的）
+
+用户指出「说明你引入的无效的copy，数据结构设计的不合理，请重新思路」。
+
+核实后确认：我用了**两个容器存同一份数据**，还各存了两遍：
+
+```
+Evaluator::vars_     (map<string, Series>)   ← 语句结果，第 1 份
+Evaluator::outputs_  (vector<OutputLine>)    ← 同样的数据，第 2 份
+   ↓ 深拷贝
+EvalResult::variables (map<string, Series>)  ← 第 3 份
+EvalResult::outputs  (vector<OutputLine>)   ← 第 4 份
+```
+
+**一条语句 `A:MA(C,5)` 的结果，存了 4 遍**（实测每次求值 4 次 8000 字节的长 buffer 分配）。
+
+根因：我把「变量」和「输出线」当成了两个东西 —— 其实**输出线只是带绘图属性、且标记为输出的变量**，是同一个集合的子集。
+
+### 12.2 通达信是怎么设计的（反编译实证）
+
+用 Ghidra 导出 TCalc64.dll 的 `CCalcBase` 区域（`_tools/ExportCCalcBase.java` → `_tools/ccalcbase.txt`）：
+
+**① 存储：一个连续 buffer，一次分配**
+
+```c
+// FUN_18008f4a0（CCalcBase 初始化）
+auVar1._0_8_ = (longlong)(*(int *)(param_1 + 0xfea8) + 1);   // K线数 + 1
+_Var8 = SUB168(ZEXT816(0x23) * auVar1, 0);                     // 0x23 = 35 字节/条
+pvVar9 = operator_new__(_Var8);                                 // ← 一次分配
+*(void **)(param_1 + 0xfe9e) = pvVar9;
+memset(*(void **)(param_1 + 0xfe9e), 0, (longlong)*(int *)(param_1 + 0xfea8) * 0x23);
+```
+
+**② 记录大小按周期类型定**
+
+| param_4 | 每根记录字节 | 周期 |
+|---|---|---|
+| 0x65 (101) | 0x0c = 12 | 分钟线 |
+| 0x67 (103) | 8 | — |
+| 0x68 (104) | 0x67 = 103 | **日线** |
+| 0x69 (105) | 0xc9 = 201 | — |
+| 0~24 | 0x23 = 35 | 默认 |
+
+**③ 变量访问 = 偏移索引（无容器、无拷贝）**
+
+```c
+// FUN_1800907d0（执行主循环）
+fVar8 = *(float *)(local_17b8 + -4 + lVar6 * 4);      // base + 变量索引 × 4
+```
+
+**④ 变量名在编译期绑定**
+
+`DAT_1804345e8` 是「类别 → 条目」表，每条目 **5088 字节**（`0x13e0`），
+内含名称（`+2` 处）与标志位（`+0x13dc`）。编译期把名字解析成条目索引，
+运行期只剩索引运算。
+
+**核心思想：编译期把名字解析成索引，运行期只做 `base + index*4` 的数组访问。**
+
+### 12.3 本项目的对应设计
+
+**① 绑定期（新增 `src/dsl/Binder.{h,cpp}`）**
+
+照搬「编译期绑定」：一次遍历 AST，把每个 `kVariable` 节点的 `slot` 填好。
+- 语句左侧的名字占一个槽位（同名复用）
+- 表达式里的引用 → 查表得槽位；查不到 → 是内建行情/参数（slot = -1）
+
+**② 存储：一个连续 pool，一次分配**
+
+```cpp
+struct EvalSlot {              // 槽位记录（视图）
+    std::string           name;
+    std::vector<DrawAttr> attrs;
+    size_t                offset;      // 在 pool 里的起始下标
+    size_t                length;
+    bool                  is_output;   // ← 输出线就是打了这个标记的槽位
+};
+
+struct EvalResult {
+    bool        ok = true;             // 错误信息
+    std::string message;
+    int         line = 0;
+    std::string var_name;
+    std::vector<float>   pool;         // ← 唯一的数据存储
+    std::vector<EvalSlot> slots;       // ← 每个槽位一条记录（不含数据）
+};
+```
+
+`pool` 容量 = `n × 槽位数`，**一次分配**；每个槽位占一段。
+**变量和输出线共享 pool 里的同一段数据** —— 不再存多遍。
+
+**③ 求值期：变量引用 = 一次数组下标**
+
+```cpp
+// EvalVariable
+if (expr->slot >= 0 && pool_base_ != nullptr)
+    return Arg::V(pool_base_ + (size_t)expr->slot * n, n_);   // 零查表、零拷贝
+```
+
+**④ `Arg` 扩展第三形态：非拥有视图**
+
+```cpp
+struct Arg {
+    bool          is_const = false;   // 默认**无效**（求值失败时返回它）
+    float         c;
+    const Series* s;                   // 拥有型序列
+    const float*  p;                   // ← 非拥有视图（裸指针）
+    int           len;
+    static Arg V(const float* ptr, int length);   // 新增
+};
+```
+
+`DslCtx::At()` 支持视图形态（`p` 优先于 `s`）→ 变量/行情/扩展数据都能零拷贝传给函数。
+
+### 12.4 实测效果
+
+| 公式 | 改造前 | 上一版（局部优化） | **本版（重设计）** |
+|---|---|---|---|
+| `A:CLOSE;` | 9 次 / 40336 B | 7 次 / 32256 B | **2 次 / 8084 B** |
+| `A:MA(CLOSE,5);` | 13 次 / 56416 B | 7 次 / 32256 B | **2 次 / 8084 B** |
+| `A:MA(MA(MA(CLOSE,5),5),5);` | 21 次 / 88576 B | 7 次 / 32256 B | **2 次 / 8084 B** |
+| `A:HHV(CLOSE,20);` | 14 次 | 7 次 | **2 次** |
+
+**每次求值只有 2 次分配**：
+- 1 次长 buffer（pool = n × 槽位数 × 4 字节）
+- 1 次小对象（slots vector）
+
+分配次数与**语句数**成正比（槽位数决定），与**嵌套深度无关**、与 AST 节点数无关。
+
+n=10000 时：2 次分配 / 40084 字节 / 4.89 us。
+
+### 12.5 实施中修掉的问题
+
+| # | 问题 | 原因 |
+|---|---|---|
+| B1 | `Arg` 默认 `is_const = true` | 求值失败返回的"空 Arg"被当成合法常量 0 → **错误被静默吞掉**（11 个断言失败）。改为默认无效 |
+| B2 | `Run` 开头不重置 `out.ok` | `out` 被复用时，上一轮的 false 会残留 |
+| B3 | `pool.resize(..., Nan())` | 每轮预先填一遍 NaN，而每段都会被完整写入 → 纯浪费的整列写入（STD 从 5.95us 涨到 16.60us）。改为不填 |
+| B4 | `EvalResult` 重写时丢了错误字段 | `ok`/`message`/`line`/`var_name` 被误删 |
+
+### 12.6 验证
+
+- `dsl_eval_test` 120/120（cl + gcc 双编译）
+- `dsl_fn_test` 58/58、`dsl_lexer_test` 104/104、`dsl_parser_test` 98/98 回归全绿
+- `dsl_perf_audit` 效率断言 3/3
+- **语料求值基线不变**（169 组成功 / 真失败 72）→ 重设计未改变任何数值
+- App 主工程 kline.exe 回归正常

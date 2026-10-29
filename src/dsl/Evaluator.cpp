@@ -16,6 +16,9 @@ using fivts_dsl::Truthy;
 Evaluator::Evaluator(const Frame& frame, const Formula& formula)
     : frame_(frame), formula_(formula), scope_((int)frame_.size()) {
     n_ = (int)frame_.size();
+    // 绑定期：把变量名解析成槽位号（照搬通达信「编译期绑定」）。
+    // 之后求值期变量引用只是**一次数组下标**，零 map 查找、零字符串比较。
+    Bind(const_cast<Formula&>(formula_), binding_);
 }
 
 bool Evaluator::Fail(const std::string& msg, int line, const std::string& var) {
@@ -31,9 +34,7 @@ bool Evaluator::Fail(const std::string& msg, int line, const std::string& var) {
 // 内建变量
 // ============================================================
 //
-// **零拷贝**：行情各列本来就在 frame_ 里，直接返回指针即可，
-// 不必拷进 out（原先 `out = frame_.close` 每次引用都整列拷贝 8KB）。
-// 调用方（EvalVariable / 算术运算）只读不写，安全。
+// **零拷贝**：行情各列本来就在 frame_ 里，直接返回指针即可。
 bool Evaluator::LookupBuiltin(const std::string& name, const Series*& out) {
     const size_t n = (size_t)(n_ > 0 ? n_ : 0);
 
@@ -93,10 +94,10 @@ void Evaluator::SetExtra(const std::string& name, const Series& values) {
 // 表达式求值（分派）
 // ============================================================
 //
-// **零拷贝约定**：返回的指针指向「已存在的数据」（变量/行情/扩展数据）
-// 或「scope_ 池里的中间缓冲」。调用方只读，不拷贝、不释放。
-const Series* Evaluator::EvalExpr(const Expr* expr) {
-    if (!expr) { Fail("空表达式", 0); return nullptr; }
+// 返回 `Arg`：能表达「常量 / 拥有型序列 / 非拥有视图」三种形态，
+// 从而变量、行情、扩展数据都能**零拷贝**地传给下游。
+Arg Evaluator::EvalExpr(const Expr* expr) {
+    if (!expr) { Fail("空表达式", 0); return Arg(); }
 
     switch (expr->type) {
         case NodeType::kNumber:   return EvalNumber(expr);
@@ -108,52 +109,52 @@ const Series* Evaluator::EvalExpr(const Expr* expr) {
         case NodeType::kMember:
             Fail("暂不支持指标成员访问（" + expr->name + "）：需要复合指标支持",
                  expr->line, expr->name);
-            return nullptr;
+            return Arg();
         case NodeType::kPeriod:
             Fail("暂不支持跨周期引用（#" + expr->period + "）：需要跨周期数据",
                  expr->line, expr->period);
-            return nullptr;
+            return Arg();
         default:
             Fail("未知的表达式节点", expr->line);
-            return nullptr;
+            return Arg();
     }
 }
 
 // ---- 数字：整列广播 ----
-const Series* Evaluator::EvalNumber(const Expr* expr) {
+Arg Evaluator::EvalNumber(const Expr* expr) {
     Series& buf = scope_.Take();
     buf.assign((size_t)(n_ > 0 ? n_ : 0), expr->number);
-    return &buf;
+    return Arg::S(&buf);
 }
 
-// 注：常量节点的缓冲**必须占一层**（不能复用调用者的层）——
-// 因为调用者随后还会 Take() 自己的输出层，两者不能是同一块缓冲。
-
 // ---- 字符串：整列广播（函数底座暂不支持字符串参数）----
-const Series* Evaluator::EvalString(const Expr* expr) {
+Arg Evaluator::EvalString(const Expr* expr) {
     Series& buf = scope_.Take();
     buf.assign((size_t)(n_ > 0 ? n_ : 0), Nan());
     (void)expr;
-    return &buf;
+    return Arg::S(&buf);
 }
 
 // ---- 变量引用 ----
 //
-// **零拷贝**：用户变量 / 内建行情 / 扩展数据都已经在某处存着，
-// 直接返回指针，不拷贝整列（原先每次引用都拷 8KB）。
-// 只有**公式参数**（标量 N/M/…）需要真的产出一列 —— 用 scratch 缓冲。
-const Series* Evaluator::EvalVariable(const Expr* expr) {
-    // 1) 用户变量（先查变量表，优先级高于内建——通达信允许同名覆盖）
-    auto it = vars_.find(expr->name);
-    if (it != vars_.end()) return &it->second;
+// **零拷贝 + 零查表**：
+//   · 用户变量 → 绑定期已解析成槽位号，这里直接算 pool 里的地址
+//   · 内建行情 / 扩展数据 → 本来就存在于别处
+//   两者都用**非拥有视图**（裸指针 + 长度）表达。
+Arg Evaluator::EvalVariable(const Expr* expr) {
+    // 1) 用户变量：槽位 → pool 的一段（一次数组下标，无 map 查找）
+    if (expr->slot >= 0 && pool_base_ != nullptr) {
+        const size_t offset = (size_t)expr->slot * (size_t)(n_ > 0 ? n_ : 0);
+        return Arg::V(pool_base_ + offset, n_);
+    }
 
     // 2) 内建行情变量（零拷贝）
     const Series* builtin = nullptr;
-    if (LookupBuiltin(expr->name, builtin)) return builtin;
+    if (LookupBuiltin(expr->name, builtin)) return Arg::S(builtin);
 
     // 3) 扩展数据（宿主注入：大盘指数 / 涨跌家数 / 周期类型）—— 零拷贝
     auto eit = extra_.find(expr->name);
-    if (eit != extra_.end()) return &eit->second;
+    if (eit != extra_.end()) return Arg::S(&eit->second);
 
     // 4) 公式参数（标量，每根 K 线同值）—— 需要产出整列
     auto pit = params_.find(expr->name);
@@ -162,67 +163,75 @@ const Series* Evaluator::EvalVariable(const Expr* expr) {
         // 按参数名分开的缓冲：不同参数不能共用同一块（否则两个实参会别名）
         Series& buf = param_buffers_[expr->name];
         buf.assign(n, pit->second);
-        return &buf;
+        return Arg::S(&buf);
     }
 
     Fail("未定义的变量：" + expr->name, expr->line, expr->name);
-    return nullptr;
+    return Arg();
 }
 
 // ---- 一元运算 ----
 //
 // 注意：运算循环会写满 out 的每一项，**不需要预填 NaN**
 // （原先 `out.assign(n, Nan())` 是一次多余的整列写入 —— 每个节点多写 8KB）。
-const Series* Evaluator::EvalUnary(const Expr* expr) {
+Arg Evaluator::EvalUnary(const Expr* expr) {
     // 先占自己的输出层，再求值子节点 —— 子节点会在更深的层
     const int my_level = scope_.depth();
     Series& out = scope_.Take();
 
-    const Series* operand = EvalExpr(expr->object.get());
-    if (!operand) { scope_.ReleaseTo(my_level); return nullptr; }
+    const Arg operand = EvalExpr(expr->object.get());
+    if (!IsValidArg(operand)) { scope_.ReleaseTo(my_level); return Arg(); }
 
     const size_t n = (size_t)(n_ > 0 ? n_ : 0);
+    DslCtx ctx;
+    ctx.n = n_;
 
     if (expr->op == "-") {
-        for (size_t i = 0; i < n; ++i)
-            out[i] = IsValid((*operand)[i]) ? -(*operand)[i] : Nan();
+        for (size_t i = 0; i < n; ++i) {
+            const float x = ctx.At(operand, (int)i);
+            out[i] = IsValid(x) ? -x : Nan();
+        }
         scope_.ReleaseTo(my_level + 1);
-        return &out;
+        return Arg::S(&out);
     }
     if (expr->op == "+") {
-        for (size_t i = 0; i < n; ++i) out[i] = (*operand)[i];
+        for (size_t i = 0; i < n; ++i) out[i] = ctx.At(operand, (int)i);
         scope_.ReleaseTo(my_level + 1);
-        return &out;
+        return Arg::S(&out);
     }
     if (expr->op == "NOT") {
         // 与 formula::NOT_ 一致：NaN 输入 → NaN 输出（非 0）
-        for (size_t i = 0; i < n; ++i)
-            out[i] = IsValid((*operand)[i]) ? ((*operand)[i] == 0.f ? 1.f : 0.f) : Nan();
+        for (size_t i = 0; i < n; ++i) {
+            const float x = ctx.At(operand, (int)i);
+            out[i] = IsValid(x) ? (x == 0.f ? 1.f : 0.f) : Nan();
+        }
         scope_.ReleaseTo(my_level + 1);
-        return &out;
+        return Arg::S(&out);
     }
     Fail("未支持的一元运算符：" + expr->op, expr->line);
     scope_.ReleaseTo(my_level);
-    return nullptr;
+    return Arg();
 }
 
 // ---- 二元运算（编译器内建，不在函数库里）----
 //
 // 效率：运算符判定**提到循环外**（原先在内层逐根做字符串比较，
 // 每根 3~6 次 std::string::operator==）。改用枚举分派。
-const Series* Evaluator::EvalBinary(const Expr* expr) {
-    if (expr->args.size() != 1) { Fail("二元运算符参数数异常", expr->line); return nullptr; }
+Arg Evaluator::EvalBinary(const Expr* expr) {
+    if (expr->args.size() != 1) { Fail("二元运算符参数数异常", expr->line); return Arg(); }
 
     // 先占自己的输出层，再求值两个操作数（它们在更深的层）
     const int my_level = scope_.depth();
     Series& out = scope_.Take();
 
-    const Series* lhs = EvalExpr(expr->object.get());
-    if (!lhs) { scope_.ReleaseTo(my_level); return nullptr; }
-    const Series* rhs = EvalExpr(expr->args[0].get());
-    if (!rhs) { scope_.ReleaseTo(my_level); return nullptr; }
+    const Arg lhs = EvalExpr(expr->object.get());
+    if (!IsValidArg(lhs)) { scope_.ReleaseTo(my_level); return Arg(); }
+    const Arg rhs = EvalExpr(expr->args[0].get());
+    if (!IsValidArg(rhs)) { scope_.ReleaseTo(my_level); return Arg(); }
 
     const size_t n = (size_t)(n_ > 0 ? n_ : 0);
+    DslCtx ctx;
+    ctx.n = n_;
     const std::string& op = expr->op;
 
     // 算术：字符判定（单字符比较，比字符串比较快得多）
@@ -230,7 +239,7 @@ const Series* Evaluator::EvalBinary(const Expr* expr) {
         const char c = op[0];
         if (c == '+' || c == '-' || c == '*' || c == '/') {
             for (size_t i = 0; i < n; ++i) {
-                const float x = (*lhs)[i], y = (*rhs)[i];
+                const float x = ctx.At(lhs, (int)i), y = ctx.At(rhs, (int)i);
                 if (!IsValid(x) || !IsValid(y)) { out[i] = Nan(); continue; }
                 switch (c) {
                     case '+': out[i] = x + y; break;
@@ -240,15 +249,15 @@ const Series* Evaluator::EvalBinary(const Expr* expr) {
                 }
             }
             scope_.ReleaseTo(my_level + 1);
-            return &out;
+            return Arg::S(&out);
         }
         if (c == '%') {
             for (size_t i = 0; i < n; ++i) {
-                const float x = (*lhs)[i], y = (*rhs)[i];
+                const float x = ctx.At(lhs, (int)i), y = ctx.At(rhs, (int)i);
                 out[i] = (IsValid(x) && IsValid(y) && y != 0.f) ? std::fmod(x, y) : Nan();
             }
             scope_.ReleaseTo(my_level + 1);
-            return &out;
+            return Arg::S(&out);
         }
     }
 
@@ -266,19 +275,19 @@ const Series* Evaluator::EvalBinary(const Expr* expr) {
         if (op == "AND" || op == "OR") {
             const bool is_and = (op == "AND");
             for (size_t i = 0; i < n; ++i) {
-                const bool x = Truthy((*lhs)[i]);
-                const bool y = Truthy((*rhs)[i]);
+                const bool x = Truthy(ctx.At(lhs, (int)i));
+                const bool y = Truthy(ctx.At(rhs, (int)i));
                 out[i] = (is_and ? (x && y) : (x || y)) ? 1.f : 0.f;
             }
             scope_.ReleaseTo(my_level + 1);
-            return &out;
+            return Arg::S(&out);
         }
         Fail("未支持的二元运算符：" + op, expr->line);
         scope_.ReleaseTo(my_level);
-        return nullptr;
+        return Arg();
     }
     for (size_t i = 0; i < n; ++i) {
-        const float x = (*lhs)[i], y = (*rhs)[i];
+        const float x = ctx.At(lhs, (int)i), y = ctx.At(rhs, (int)i);
         if (!IsValid(x) || !IsValid(y)) { out[i] = 0.f; continue; }
         bool r = false;
         switch (cmp) {
@@ -292,36 +301,34 @@ const Series* Evaluator::EvalBinary(const Expr* expr) {
         out[i] = r ? 1.f : 0.f;
     }
     scope_.ReleaseTo(my_level + 1);
-    return &out;
+    return Arg::S(&out);
 }
 
 // ---- 函数调用 ----
 //
 // 效率要点：
-//   1) 实参**零拷贝** —— `EvalExpr` 返回指针，直接 `Arg::S(ptr)`，
-//      不再为每个实参分配一个 vector（原先 `std::vector<Series> arg_series(nargs)`）。
+//   1) 实参**零拷贝** —— 实参是 `Arg`（可表达非拥有视图），直接传下去，
+//      不为每个实参分配一个 vector。
 //   2) `arg_list` 用**固定小数组**（最多 8 个实参）—— 避免每次调用分配 vector。
-//      超过 8 个才退化到堆分配。
 //   3) 结果写入 scope 池的缓冲，**不再预填 NaN**（每个内核开头自己 FillNan）。
-const Series* Evaluator::EvalFunction(const Expr* expr) {
+Arg Evaluator::EvalFunction(const Expr* expr) {
     // 被调对象（KDJ.K#WEEK(N,3,3) 这类）暂不支持
     if (expr->object) {
         Fail("暂不支持带被调对象的函数：" + expr->name, expr->line, expr->name);
-        return nullptr;
+        return Arg();
     }
-
 
     const fivts_dsl::DslEntry* entry = fivts_dsl::Lookup(expr->name.c_str());
     if (!entry) {
         Fail("未知的函数：" + expr->name, expr->line, expr->name);
-        return nullptr;
+        return Arg();
     }
     const int nargs = (int)expr->args.size();
     if (nargs < entry->min_args) {
         Fail("函数 " + expr->name + " 至少需要 " +
                  std::to_string(entry->min_args) + " 个参数",
              expr->line, expr->name);
-        return nullptr;
+        return Arg();
     }
 
     // 先占自己的输出层，再求值实参（实参在更深的层）
@@ -346,9 +353,8 @@ const Series* Evaluator::EvalFunction(const Expr* expr) {
             arg_list[i] = Arg::C(a->number);
             continue;
         }
-        const Series* series = EvalExpr(a);
-        if (!series) { scope_.ReleaseTo(my_level); return nullptr; }
-        arg_list[i] = Arg::S(series);
+        arg_list[i] = EvalExpr(a);
+        if (!IsValidArg(arg_list[i])) { scope_.ReleaseTo(my_level); return Arg(); }
     }
 
     // 调用：结果写入 scope 池缓冲
@@ -356,66 +362,77 @@ const Series* Evaluator::EvalFunction(const Expr* expr) {
     ctx.n = n_;
     if (!extra_.empty()) ctx.extra = &extra_;
     out.resize((size_t)(n_ > 0 ? n_ : 0));
+    scratch_.resize((size_t)(n_ > 0 ? n_ : 0));
     ctx.out_series = &out;         // 让快路径能就地写（省一次分配 + 一次拷贝）
     ctx.scratch = &scratch_;       // 通用临时缓冲（跨调用复用）
     ctx.window_buf = &window_buf_;
     ctx.window_ok  = &window_ok_;
     entry->impl(ctx, arg_list, nargs, out.data(), n_);
     scope_.ReleaseTo(my_level + 1);       // 释放实参占用的层
-    return &out;
+    return Arg::S(&out);
 }
 
 // ============================================================
 // 主流程
 // ============================================================
+//
+// 照搬通达信的设计（反编译实证见 _tools/ccalcbase.txt）：
+//   · 绑定期：变量名 → 槽位号（编译期完成，运行期零查表）
+//   · 存储：一个连续 pool，**一次分配** `(K线数+1) × 每根记录字节`
+//   · 变量 = pool 里的偏移，输出线 = 带 is_output 标记的槽位
 bool Evaluator::Run(EvalResult& out) {
     err_msg_.clear();
     err_line_ = 0;
     err_var_.clear();
-    vars_.clear();
-    outputs_.clear();
     scope_.Reset();
+    out.ok = true;          // out 可能被复用（上一轮失败过）
+
+    const size_t n = (size_t)(n_ > 0 ? n_ : 0);
+    const size_t slot_count = (size_t)binding_.slot_count;
+
+    // 一次分配：pool 容纳全部槽位（每槽位一段 n 根）。
+    // **不清零**：每个槽位的那一段都会在下面被完整写入，
+    // 预先填 NaN 是一次纯浪费的整列写入（n × 槽位数 个 float）。
+    // 容量在多次 Run 之间保留 → 稳态零分配。
+    out.pool.clear();
+    out.pool.resize(n * slot_count + 1);
+    out.slots.clear();
+    out.slots.resize(slot_count);
+    pool_base_ = out.pool.data();
+
+    DslCtx ctx;
+    ctx.n = (int)n;
 
     for (const auto& stmt : formula_.stmts) {
         if (!stmt) continue;
 
-        // 每条语句从同一层开始：语句结束后把池恢复到语句起始深度，
-        // 这样下一条语句复用同样的缓冲（否则深度单调上升 → 每次都新分配）
-        const int stmt_level = scope_.depth();
-
-        const Series* values = EvalExpr(stmt->expr.get());
-        if (!values) {
-            scope_.ReleaseTo(stmt_level);
+        const Arg values = EvalExpr(stmt->expr.get());
+        if (!IsValidArg(values)) {
             out.ok = false;
             out.message = err_msg_;
             out.line = err_line_;
             out.var_name = err_var_;
-            out.outputs = outputs_;
-            out.variables = vars_;
+            out.pool.clear();
+            out.slots.clear();
+            pool_base_ = nullptr;
             return false;
         }
 
-        // 写入变量表（`:=` 与 `:` 都会写）。
-        // 值可能指向 scope 池里的缓冲（下一条语句会复用那块缓冲），
-        // 所以必须**拷贝一份**存进变量表 —— 这是必要的拷贝，不是浪费。
-        vars_[stmt->name] = *values;
+        // 写入该语句对应槽位的那一段（零冗余写入：直接搬过去）
+        const int slot = stmt->slot;
+        if (slot >= 0) {
+            float* dst = out.pool.data() + (size_t)slot * n;
+            for (size_t i = 0; i < n; ++i) dst[i] = ctx.At(values, (int)i);
 
-        // 只有 `:` 才登记输出线
-        if (stmt->type == NodeType::kOutput) {
-            OutputLine line;
-            line.name = stmt->name;
-            line.values = *values;          // 与变量表共享内容（各自一份）
-            line.attrs = stmt->attrs;
-            outputs_.push_back(std::move(line));
+            EvalSlot& s = out.slots[(size_t)slot];
+            s.name      = stmt->name;
+            s.offset    = (size_t)slot * n;
+            s.length    = n;
+            s.is_output = (stmt->type == NodeType::kOutput);
+            if (s.is_output) s.attrs = stmt->attrs;
         }
-
-        // 语句结束：释放本语句占用的层（缓冲留在池里复用）
-        scope_.ReleaseTo(stmt_level);
     }
 
-    out.ok = true;
-    out.outputs = outputs_;
-    out.variables = vars_;
     return true;
 }
 

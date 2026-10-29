@@ -2,11 +2,10 @@
 // ============================================================
 // DSL 求值器
 // ------------------------------------------------------------
-// 依据：23_DSL函数底座规范.md §9.6
+// 依据：23_DSL函数底座规范.md §9.6 / §11
 //
 // 求值模型：**列式（逐语句、整列）**
 //   - 每个表达式节点一次算出**整条序列**（n 根）
-//   - 变量表：name → Series
 //   - 语句按源码顺序求值，后面的语句可引用前面的变量
 //
 // 语句语义（通达信）：
@@ -21,17 +20,30 @@
 // `formula` 的函数表中没有 ADD/SUB/MUL/DIV，印证这一点），本文件实现。
 //
 // ============================================================
-// 效率约定（重要）
+// 数据结构（重要）
 // ------------------------------------------------------------
-// 求值器是**零拷贝**设计：
-//   1) `EvalExpr` 返回 `const Series*` —— 指向「已存在的数据」或
-//      「求值作用域里的中间缓冲」，调用方**不拥有、不拷贝**。
-//   2) 用户变量 / 内建行情 / 扩展数据 → 直接返回既有序列的指针，
-//      **零拷贝**（原先每次引用都整列拷贝 8KB）。
-//   3) 需要产出的节点（一元/二元运算、函数调用）→ 从 `EvalScope`
-//      的**中间序列池**取一块缓冲。池按"最大嵌套深度"复用，
-//      同一深度反复求值不再分配。
-//   4) 输出线与变量表用 `std::move` 转移，避免末尾再拷一次。
+// **一份数据 + 索引**，不做冗余拷贝：
+//
+//   EvalResult::pool   —— 所有变量的值**连续存放**在同一个 buffer 里
+//                         （预留 n × 语句数 容量，**一次分配**）
+//   EvalResult::slots  —— 每个槽位一条记录：名字 + 在 pool 里的 offset + 绘图属性
+//
+// 「变量」和「输出线」不是两个东西：输出线只是**带绘图属性、且标记为输出**的变量。
+// 所以它们共享 pool 里的同一段数据 —— 早期版本用两个容器（map + vector）
+// 各存一份、再深拷贝进 EvalResult，同一条语句的数据被存了 **4 遍**，
+// 那是**数据结构设计错误**，不是局部优化能补的。
+//
+// 变量名在**绑定期**就解析成槽位号（照搬通达信「编译期绑定」，
+// 反编译实证：`*(float *)(base + 变量索引 * 4)`）——
+// 求值期变量引用变成**一次数组下标**，零 map 查找、零字符串比较。
+//
+// ============================================================
+// 效率约定
+// ------------------------------------------------------------
+//   1) `EvalExpr` 返回 `const Series*`（指向既有数据或中间缓冲），调用方不拷贝
+//   2) 用户变量 / 内建行情 / 扩展数据 → 直接返回指针，**零拷贝**
+//   3) 中间序列用 `EvalScope` 层级栈复用 → 稳态零分配
+//   4) 最终结果一次性写入 `pool` 的对应段 → 每条语句零冗余写入
 // ============================================================
 #include <deque>
 #include <map>
@@ -39,26 +51,65 @@
 #include <vector>
 
 #include "Ast.h"
+#include "Binder.h"
 #include "indicators/fiv_ts/dsl/DslTypes.h"
 #include "indicators/fiv_ts/ohlc.h"     // Frame（全局结构体）
 
 namespace dsl {
 
-// ---------------- 输出线 ----------------
-struct OutputLine {
-    std::string          name;      // 变量名（已转大写）
-    fivts_dsl::Series    values;    // 序列值
-    std::vector<DrawAttr> attrs;    // 绘图属性
+// ---------------- 槽位记录（pool 的索引视图）----------------
+struct EvalSlot {
+    std::string           name;        // 变量名（已转大写）
+    std::vector<DrawAttr> attrs;       // 绘图属性（仅输出线有意义）
+    size_t                offset = 0;  // 在 EvalResult::pool 中的起始下标
+    size_t                length = 0;  // 序列长度
+    bool                  is_output = false;   // 是否画到界面
 };
 
 // ---------------- 求值结果 ----------------
 struct EvalResult {
-    bool                    ok = true;
-    std::string             message;              // 失败原因
-    int                     line = 0;             // 出错行号
-    std::string             var_name;             // 出错涉及的变量名
-    std::vector<OutputLine> outputs;              // 输出线（按语句顺序）
-    std::map<std::string, fivts_dsl::Series> variables;  // 求值后的变量表
+    // ---- 错误信息 ----
+    bool        ok = true;
+    std::string message;              // 失败原因
+    int         line = 0;             // 出错行号
+    std::string var_name;             // 出错涉及的变量名
+
+    // **唯一的数据存储**：所有变量的值连续存放
+    std::vector<float>   pool;
+    // 每个变量一条记录（视图，不含数据）
+    std::vector<EvalSlot> slots;
+
+    // 取第 var_index 个变量的序列（零拷贝视图）；越界返回 nullptr
+    const float* data(size_t var_index) const {
+        if (var_index >= slots.size()) return nullptr;
+        return pool.data() + slots[var_index].offset;
+    }
+    size_t length(size_t var_index) const {
+        return var_index < slots.size() ? slots[var_index].length : 0;
+    }
+    // 按名字找变量下标；找不到返回 -1
+    int find(const std::string& name) const {
+        for (size_t i = 0; i < slots.size(); ++i)
+            if (slots[i].name == name) return (int)i;
+        return -1;
+    }
+    // 按名字取序列（零拷贝视图）；找不到返回 nullptr
+    const float* data_of(const std::string& name) const {
+        const int idx = find(name);
+        return idx < 0 ? nullptr : data((size_t)idx);
+    }
+    // 按名字取序列长度；找不到返回 0
+    size_t length_of(const std::string& name) const {
+        const int idx = find(name);
+        return idx < 0 ? 0 : length((size_t)idx);
+    }
+    // 输出线（is_output 的槽位）下标列表，按语句顺序
+    std::vector<size_t> output_slots() const {
+        std::vector<size_t> out;
+        for (size_t i = 0; i < slots.size(); ++i)
+            if (slots[i].is_output) out.push_back(i);
+        return out;
+    }
 };
 
 // ------------------------------------------------------------
@@ -73,10 +124,6 @@ struct EvalResult {
 //      std::vector 扩容会让父节点已持有的 Series& 变成悬垂引用 —— 这是
 //      真实存在的坑，不是理论担忧。
 //   3) **跨次求值复用**：缓冲留在池里，下次求值直接用 → 稳态零分配。
-//
-// 典型场景 MA(MA(CLOSE,5),5)：
-//   层 0 = 外层 MA 的输出，层 1 = 内层 MA 的输出，算完释放层 1。
-//   下次求值复用同样两层，**不再分配**。
 class EvalScope {
 public:
     explicit EvalScope(int n) : n_(n) {}
@@ -100,9 +147,9 @@ public:
     void Reset() { depth_ = 0; }
 
 private:
-    int                          n_ = 0;
-    int                          depth_ = 0;
-    std::deque<fivts_dsl::Series> buffers_;   // deque：引用稳定
+    int                            n_ = 0;
+    int                            depth_ = 0;
+    std::deque<fivts_dsl::Series>  buffers_;   // deque：引用稳定
 };
 
 // ---------------- 求值器 ----------------
@@ -113,7 +160,6 @@ public:
 
     // 设置公式参数（标量）。通达信里 N / M / M1..M6 / N1..N3 / P1..P3 / LL / LH
     // 等是**用户可调参数**，不是行情数据，必须由宿主提供。
-    // 未提供的参数按通达信默认约定取 0（宿主应在 UI 层给出缺省值）。
     void SetParam(const std::string& name, float value);
     bool HasParam(const std::string& name) const;
 
@@ -123,20 +169,28 @@ public:
     //   PERIOD                                周期类型
     void SetExtra(const std::string& name, const fivts_dsl::Series& values);
 
-    // 执行求值
+    // 执行求值。
+    //
+    // **out 会被复用**：out.pool 的容量在多次 Run 之间保留 → 稳态零分配。
+    // 调用方应重复使用同一个 EvalResult 对象（而不是每次新建）。
     bool Run(EvalResult& out);
 
 private:
     // ---- 表达式求值 ----
-    // 返回的指针指向：既有序列（变量/行情/扩展数据）或 scope 里的中间缓冲。
-    // **调用方不得释放**，只读。
-    const fivts_dsl::Series* EvalExpr(const Expr* expr);
-    const fivts_dsl::Series* EvalVariable(const Expr* expr);
-    const fivts_dsl::Series* EvalNumber(const Expr* expr);
-    const fivts_dsl::Series* EvalString(const Expr* expr);
-    const fivts_dsl::Series* EvalUnary(const Expr* expr);
-    const fivts_dsl::Series* EvalBinary(const Expr* expr);
-    const fivts_dsl::Series* EvalFunction(const Expr* expr);
+    //
+    // 返回 `Arg`（能表达常量 / 拥有型序列 / 非拥有视图三种形态）：
+    //   - 变量 / 行情 / 扩展数据 → 非拥有视图（零拷贝）
+    //   - 常量 → Arg::C
+    //   - 运算 / 函数 → scope_ 池里的中间缓冲（Arg::S 指向它）
+    //
+    // **调用方不得释放**，只读；中间缓冲的生命周期由 scope_ 的层级栈管理。
+    fivts_dsl::Arg EvalExpr(const Expr* expr);
+    fivts_dsl::Arg EvalVariable(const Expr* expr);
+    fivts_dsl::Arg EvalNumber(const Expr* expr);
+    fivts_dsl::Arg EvalString(const Expr* expr);
+    fivts_dsl::Arg EvalUnary(const Expr* expr);
+    fivts_dsl::Arg EvalBinary(const Expr* expr);
+    fivts_dsl::Arg EvalFunction(const Expr* expr);
 
     // ---- 内建变量（零拷贝：直接返回 frame_ / 缓存的指针）----
     bool LookupBuiltin(const std::string& name, const fivts_dsl::Series*& out);
@@ -147,22 +201,27 @@ private:
     const Frame&          frame_;    // 行情（注意：Frame 是全局结构体，不在 fivts 命名空间）
     const Formula&        formula_;
     int                  n_ = 0;                       // K 线根数
-    std::map<std::string, fivts_dsl::Series> vars_;    // 变量表
-    std::map<std::string, float> params_;              // 公式参数（标量）
+
+    // ---- 绑定期产物：变量名 → 槽位（求值期只用 slot 索引，不查表）----
+    Binding               binding_;
+    const float*          pool_base_ = nullptr;         // 当前 pool 首地址（变量引用用）
+
+    // ---- 公式参数与扩展数据（宿主注入）----
+    std::map<std::string, float>  params_;              // 公式参数（标量）
     std::map<std::string, fivts_dsl::Series> extra_;   // 扩展数据（宿主注入）
-    std::vector<OutputLine> outputs_;                  // 输出线
-    std::string          err_msg_;
-    int                  err_line_ = 0;
-    std::string          err_var_;
 
     // ---- 效率：复用缓冲（避免每次求值重新分配）----
     EvalScope                 scope_;              // 中间序列池
-    std::map<std::string, fivts_dsl::Series> param_buffers_;  // 标量参数展开的整列（按名分开，避免别名）
-    fivts_dsl::Series         scratch_;            // 通用临时缓冲（跨调用复用）
-    fivts_dsl::Series         window_buf_;         // 滑窗环形缓冲（跨调用复用）
-    std::vector<char>         window_ok_;          // 滑窗有效性标记（跨调用复用）
+    std::map<std::string, fivts_dsl::Series> param_buffers_;  // 标量参数展开的整列
+    fivts_dsl::Series         scratch_;            // 通用临时缓冲
+    fivts_dsl::Series         window_buf_;         // 滑窗环形缓冲
+    std::vector<char>         window_ok_;          // 滑窗有效性标记
     fivts_dsl::Series         vol_cache_;          // VOL 转 float 的缓存
     fivts_dsl::Series         amount_cache_;       // AMOUNT 转 float 的缓存
+
+    std::string          err_msg_;
+    int                  err_line_ = 0;
+    std::string          err_var_;
 };
 
 }  // namespace dsl

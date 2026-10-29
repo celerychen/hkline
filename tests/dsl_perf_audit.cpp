@@ -20,6 +20,7 @@
 #include "dsl/Evaluator.h"
 #include "dsl/Parser.h"
 #include "indicators/fiv_ts/ohlc.h"
+#include "dsl/Evaluator.h"
 
 using namespace dsl;
 
@@ -29,8 +30,25 @@ static long long g_alloc_count = 0;
 static long long g_alloc_bytes = 0;
 static bool     g_counting    = false;
 
+// 记录每次分配的大小（用于区分"长 buffer"与"小对象"）
+//
+// **必须用固定数组**：若用 std::vector，push_back 会再调 operator new →
+// 无限递归 → 栈溢出崩溃。（踩过）
+static const int kMaxSizes = 64;
+static size_t  g_sizes[kMaxSizes];
+static int     g_size_count = 0;
+
+// 分配点的标签由 Evaluator 通过 dsl::g_alloc_phase 设置
+
 void* operator new(size_t sz) {
-    if (g_counting) { ++g_alloc_count; g_alloc_bytes += (long long)sz; }
+    if (g_counting) {
+        ++g_alloc_count;
+        g_alloc_bytes += (long long)sz;
+        if (g_size_count < kMaxSizes) {
+            g_sizes[g_size_count] = sz;
+            ++g_size_count;
+        }
+    }
     void* p = std::malloc(sz ? sz : 1);
     if (!p) throw std::bad_alloc();
     return p;
@@ -68,6 +86,8 @@ static Frame MakeFrame(int n) {
 struct Stat {
     long long allocs = 0;
     long long bytes  = 0;
+    size_t sizes[kMaxSizes];
+    int    size_count = 0;
     double   us     = 0.0;
     bool     ok     = false;
     std::string err;
@@ -89,6 +109,7 @@ static Stat Run(const Frame& f, const std::string& src, int reps = 50) {
     // 复用同一个 Evaluator（真实场景下求值器会被复用；每次新建则池每次都重建）
     g_alloc_count = 0;
     g_alloc_bytes = 0;
+    g_size_count = 0;
     g_counting = true;
     const auto t0 = std::chrono::steady_clock::now();
     for (int r = 0; r < reps; ++r) {
@@ -100,6 +121,8 @@ static Stat Run(const Frame& f, const std::string& src, int reps = 50) {
 
     st.allocs = g_alloc_count / reps;
     st.bytes  = g_alloc_bytes / reps;
+    st.size_count = g_size_count;
+    for (int i = 0; i < g_size_count && i < kMaxSizes; ++i) st.sizes[i] = g_sizes[i];
     st.us     = std::chrono::duration<double, std::micro>(t1 - t0).count() / reps;
     st.ok     = true;
     return st;
@@ -179,6 +202,34 @@ int main() {
 
         g_pass += (ok ? 1 : 0) + (ok2 ? 1 : 0) + (ok3 ? 1 : 0);
         g_fail += (ok ? 0 : 1) + (ok2 ? 0 : 1) + (ok3 ? 0 : 1);
+    }
+
+    // ---- 每次分配的大小明细（区分长 buffer 与小对象）----
+    std::printf("\n=== 每次分配的大小明细（A:MA(CLOSE,5)，n=%d）===\n", N);
+    {
+        const Stat st = Run(f, "A:MA(CLOSE,5);");
+        std::printf("  总 %lld 次，共 %lld 字节（平均 %lld B/次）\n",
+                    st.allocs, st.bytes, st.bytes / (st.allocs ? st.allocs : 1));
+        int idx = 0;
+        for (int i = 0; i < st.size_count; ++i) {
+            ++idx;
+            const size_t sz = st.sizes[i];
+            const char* kind = "小对象";
+            if      (sz >= 4000) kind = "长 buffer（整列 float）";
+            else if (sz >= 512)  kind = "中等（几百字节）";
+            std::printf("    #%d  %6zu 字节  %s\n", idx, sz, kind);
+        }
+        // 分类统计
+        long long big = 0, mid = 0, small = 0;
+        long long big_bytes = 0;
+        for (int i = 0; i < st.size_count; ++i) {
+            const size_t sz = st.sizes[i];
+            if      (sz >= 4000) { ++big; big_bytes += (long long)sz; }
+            else if (sz >= 512)  { ++mid; }
+            else                  { ++small; }
+        }
+        std::printf("  分类：长 buffer %lld 次（%lld 字节） / 中等 %lld 次 / 小对象 %lld 次\n",
+                    big, big_bytes, mid, small);
     }
 
     // ---- 分配来源分解：单独测 EvalVariable / 常量 ----

@@ -103,14 +103,16 @@ Series CallDirect(const char* name, const std::vector<Series>& args,
 }
 
 // 逐点比对两条序列
-void CompareSeries(const char* what, const Series& a, const Series& b) {
+// 比较两条序列（指针 + 长度形式 —— EvalResult 现在是零拷贝视图）
+void CompareSeries(const char* what, const float* a, size_t a_len,
+                   const float* b, size_t b_len) {
     ++g_total;
-    if (a.size() != b.size()) {
+    if (a_len != b_len) {
         ++g_fail;
-        std::printf("  [FAIL] %s: 长度不同 %zu vs %zu\n", what, a.size(), b.size());
+        std::printf("  [FAIL] %s: 长度不同 %zu vs %zu\n", what, a_len, b_len);
         return;
     }
-    for (size_t i = 0; i < a.size(); ++i) {
+    for (size_t i = 0; i < a_len; ++i) {
         const bool both_nan = std::isnan(a[i]) && std::isnan(b[i]);
         const bool same = both_nan ||
             (!std::isnan(a[i]) && !std::isnan(b[i]) &&
@@ -135,32 +137,32 @@ int main() {
     {
         EvalResult r;
         Check("求值 1+2", Eval("X:=1+2;", frame, r));
-        CheckNear("  1+2=3", r.variables["X"][0], 3.f);
+        CheckNear("  1+2=3", r.data_of("X")[0], 3.f);
 
         Check("求值 10-3.5", Eval("X:=10-3.5;", frame, r));
-        CheckNear("  10-3.5=6.5", r.variables["X"][0], 6.5f);
+        CheckNear("  10-3.5=6.5", r.data_of("X")[0], 6.5f);
 
         Check("求值 2*3", Eval("X:=2*3;", frame, r));
-        CheckNear("  2*3=6", r.variables["X"][0], 6.f);
+        CheckNear("  2*3=6", r.data_of("X")[0], 6.f);
 
         Check("求值 7/2", Eval("X:=7/2;", frame, r));
-        CheckNear("  7/2=3.5", r.variables["X"][0], 3.5f);
+        CheckNear("  7/2=3.5", r.data_of("X")[0], 3.5f);
 
         // 除零 → 无效值（NaN）
         Check("求值 1/0", Eval("X:=1/0;", frame, r));
-        Check("  1/0=NaN", std::isnan(r.variables["X"][0]));
+        Check("  1/0=NaN", std::isnan(r.data_of("X")[0]));
 
         // 优先级：1+2*3 = 7（不是 9）
         Check("求值 1+2*3", Eval("X:=1+2*3;", frame, r));
-        CheckNear("  1+2*3=7", r.variables["X"][0], 7.f);
+        CheckNear("  1+2*3=7", r.data_of("X")[0], 7.f);
 
         // 括号
         Check("求值 (1+2)*3", Eval("X:=(1+2)*3;", frame, r));
-        CheckNear("  (1+2)*3=9", r.variables["X"][0], 9.f);
+        CheckNear("  (1+2)*3=9", r.data_of("X")[0], 9.f);
 
         // 一元负号
         Check("求值 -5", Eval("X:=-5;", frame, r));
-        CheckNear("  -5", r.variables["X"][0], -5.f);
+        CheckNear("  -5", r.data_of("X")[0], -5.f);
     }
 
     // ---------------- 2. 内建变量 ----------------
@@ -168,20 +170,20 @@ int main() {
     {
         EvalResult r;
         Check("求值 CLOSE", Eval("X:=CLOSE;", frame, r));
-        CheckNear("  CLOSE 第0根", r.variables["X"][0], frame.close[0]);
-        Check("  长度正确", r.variables["X"].size() == (size_t)n);
+        CheckNear("  CLOSE 第0根", r.data_of("X")[0], frame.close[0]);
+        Check("  长度正确", r.length_of("X") == (size_t)n);
 
         Check("求值 C（缩写）", Eval("X:=C;", frame, r));
-        CheckNear("  C == CLOSE", r.variables["X"][0], frame.close[0]);
+        CheckNear("  C == CLOSE", r.data_of("X")[0], frame.close[0]);
 
         Check("求值 HIGH", Eval("X:=HIGH;", frame, r));
-        CheckNear("  HIGH 第0根", r.variables["X"][0], frame.high[0]);
+        CheckNear("  HIGH 第0根", r.data_of("X")[0], frame.high[0]);
 
         Check("求值 VOL", Eval("X:=VOL;", frame, r));
-        CheckNear("  VOL 第0根", r.variables["X"][0], (float)frame.volume[0]);
+        CheckNear("  VOL 第0根", r.data_of("X")[0], (float)frame.volume[0]);
 
         Check("求值 AMOUNT", Eval("X:=AMOUNT;", frame, r));
-        CheckNear("  AMOUNT 第0根", r.variables["X"][0], (float)frame.amount[0]);
+        CheckNear("  AMOUNT 第0根", r.data_of("X")[0], (float)frame.amount[0]);
     }
 
     // ---------------- 3. 变量引用与中间变量 ----------------
@@ -189,7 +191,7 @@ int main() {
     {
         EvalResult r;
         Check("求值 A:=CLOSE; B:=A*2", Eval("A:=CLOSE;B:=A*2;", frame, r));
-        CheckNear("  B 第0根 = CLOSE*2", r.variables["B"][0], frame.close[0] * 2.f);
+        CheckNear("  B 第0根 = CLOSE*2", r.data_of("B")[0], frame.close[0] * 2.f);
 
         // 未定义变量 → 报错
         EvalResult r2;
@@ -202,21 +204,21 @@ int main() {
     {
         EvalResult r;
         Check("求值 A:=1; B:2", Eval("A:=1;B:2;", frame, r));
-        Check("  输出线 1 条", r.outputs.size() == 1);
-        Check("  输出线名 B", !r.outputs.empty() && r.outputs[0].name == "B");
-        Check("  变量表有 2 个", r.variables.size() == 2);
+        Check("  输出线 1 条", r.output_slots().size() == 1);
+        Check("  输出线名 B", !r.output_slots().empty() && r.slots[r.output_slots()[0]].name == "B");
+        Check("  变量表有 2 个", r.slots.size() == 2);
 
         EvalResult r2;
         Check("求值 A:=1; B:=2", Eval("A:=1;B:=2;", frame, r2));
-        Check("  输出线 0 条", r2.outputs.empty());
-        Check("  变量表有 2 个", r2.variables.size() == 2);
+        Check("  输出线 0 条", r2.output_slots().empty());
+        Check("  变量表有 2 个", r2.slots.size() == 2);
 
         // 输出顺序 = 语句顺序
         EvalResult r3;
         Eval("A:1;B:2;C:3;", frame, r3);
-        Check("  3 条输出线", r3.outputs.size() == 3);
-        Check("  顺序 A,B,C", r3.outputs.size() == 3 && r3.outputs[0].name == "A" &&
-                               r3.outputs[1].name == "B" && r3.outputs[2].name == "C");
+        Check("  3 条输出线", r3.output_slots().size() == 3);
+        Check("  顺序 A,B,C", r3.output_slots().size() == 3 && r3.slots[r3.output_slots()[0]].name == "A" &&
+                               r3.slots[r3.output_slots()[1]].name == "B" && r3.slots[r3.output_slots()[2]].name == "C");
     }
 
     // ---------------- 5. 比较与逻辑 ----------------
@@ -224,42 +226,42 @@ int main() {
     {
         EvalResult r;
         Eval("X:=1=1;", frame, r);
-        CheckNear("  1=1 → 1", r.variables["X"][0], 1.f);
+        CheckNear("  1=1 → 1", r.data_of("X")[0], 1.f);
         Eval("X:=1=2;", frame, r);
-        CheckNear("  1=2 → 0", r.variables["X"][0], 0.f);
+        CheckNear("  1=2 → 0", r.data_of("X")[0], 0.f);
         Eval("X:=1==1;", frame, r);
-        CheckNear("  1==1 → 1", r.variables["X"][0], 1.f);
+        CheckNear("  1==1 → 1", r.data_of("X")[0], 1.f);
         Eval("X:=1<>2;", frame, r);
-        CheckNear("  1<>2 → 1", r.variables["X"][0], 1.f);
+        CheckNear("  1<>2 → 1", r.data_of("X")[0], 1.f);
         Eval("X:=1!=2;", frame, r);
-        CheckNear("  1!=2 → 1", r.variables["X"][0], 1.f);
+        CheckNear("  1!=2 → 1", r.data_of("X")[0], 1.f);
 
         Eval("X:=1<2;", frame, r);
-        CheckNear("  1<2 → 1", r.variables["X"][0], 1.f);
+        CheckNear("  1<2 → 1", r.data_of("X")[0], 1.f);
         Eval("X:=2<=2;", frame, r);
-        CheckNear("  2<=2 → 1", r.variables["X"][0], 1.f);
+        CheckNear("  2<=2 → 1", r.data_of("X")[0], 1.f);
         Eval("X:=3>2;", frame, r);
-        CheckNear("  3>2 → 1", r.variables["X"][0], 1.f);
+        CheckNear("  3>2 → 1", r.data_of("X")[0], 1.f);
         Eval("X:=3>=4;", frame, r);
-        CheckNear("  3>=4 → 0", r.variables["X"][0], 0.f);
+        CheckNear("  3>=4 → 0", r.data_of("X")[0], 0.f);
 
         // 逻辑
         Eval("X:=1 AND 0;", frame, r);
-        CheckNear("  1 AND 0 → 0", r.variables["X"][0], 0.f);
+        CheckNear("  1 AND 0 → 0", r.data_of("X")[0], 0.f);
         Eval("X:=1 AND 1;", frame, r);
-        CheckNear("  1 AND 1 → 1", r.variables["X"][0], 1.f);
+        CheckNear("  1 AND 1 → 1", r.data_of("X")[0], 1.f);
         Eval("X:=1 OR 0;", frame, r);
-        CheckNear("  1 OR 0 → 1", r.variables["X"][0], 1.f);
+        CheckNear("  1 OR 0 → 1", r.data_of("X")[0], 1.f);
         Eval("X:=NOT 0;", frame, r);
-        CheckNear("  NOT 0 → 1", r.variables["X"][0], 1.f);
+        CheckNear("  NOT 0 → 1", r.data_of("X")[0], 1.f);
         Eval("X:=NOT 1;", frame, r);
-        CheckNear("  NOT 1 → 0", r.variables["X"][0], 0.f);
+        CheckNear("  NOT 1 → 0", r.data_of("X")[0], 0.f);
 
         // 符号形式 && ||
         Eval("X:=1&&0;", frame, r);
-        CheckNear("  1&&0 → 0", r.variables["X"][0], 0.f);
+        CheckNear("  1&&0 → 0", r.data_of("X")[0], 0.f);
         Eval("X:=1||0;", frame, r);
-        CheckNear("  1||0 → 1", r.variables["X"][0], 1.f);
+        CheckNear("  1||0 → 1", r.data_of("X")[0], 1.f);
     }
 
     // ---------------- 6. 函数调用（交叉验证）----------------
@@ -298,7 +300,7 @@ int main() {
                 cs.push_back(c.period);
                 if (std::strcmp(c.name, "SMA") == 0) cs.push_back(1.f);
                 const Series d2 = CallDirect(c.name, seqs, cs, n);
-                CompareSeries(c.name, r.variables["X"], d2);
+                CompareSeries(c.name, r.data_of("X"), r.length_of("X"), d2.data(), d2.size());
             } else {
                 // 这些函数第一个参数是序列
                 std::vector<Series> seqs;
@@ -307,7 +309,7 @@ int main() {
                 std::vector<float> cs;
                 cs.push_back(c.period);
                 const Series d2 = CallDirect(c.name, seqs, cs, n);
-                CompareSeries(c.name, r.variables["X"], d2);
+                CompareSeries(c.name, r.data_of("X"), r.length_of("X"), d2.data(), d2.size());
             }
         }
     }
@@ -317,19 +319,19 @@ int main() {
     {
         EvalResult r;
         Check("求值 MA(MAX(CLOSE,1),5)", Eval("X:=MA(MAX(CLOSE,1),5);", frame, r));
-        Check("  长度正确", r.variables["X"].size() == (size_t)n);
+        Check("  长度正确", r.length_of("X") == (size_t)n);
 
         // 与手工计算比对
         EvalResult r2;
         Eval("Y:=MAX(CLOSE,1);X:=MA(Y,5);", frame, r2);
-        CompareSeries("嵌套结果一致", r.variables["X"], r2.variables["X"]);
+        CompareSeries("嵌套结果一致", r.data_of("X"), r.length_of("X"), r2.data_of("X"), r2.length_of("X"));
 
         // 嵌套 + 算术：MA(CLOSE,5)*2
         EvalResult r3;
         Eval("X:=MA(CLOSE,5)*2;", frame, r3);
         EvalResult r4;
         Eval("Y:=MA(CLOSE,5);X:=Y*2;", frame, r4);
-        CompareSeries("嵌套*2 一致", r3.variables["X"], r4.variables["X"]);
+        CompareSeries("嵌套*2 一致", r3.data_of("X"), r3.length_of("X"), r4.data_of("X"), r4.length_of("X"));
     }
 
     // ---------------- 8. 输出线与绘图属性 ----------------
@@ -337,12 +339,12 @@ int main() {
     {
         EvalResult r;
         Check("求值带属性输出线", Eval("A:MA(CLOSE,5),COLORRED,LINETHICK2;", frame, r));
-        Check("  1 条输出线", r.outputs.size() == 1);
-        Check("  2 个属性", !r.outputs.empty() && r.outputs[0].attrs.size() == 2);
-        Check("  属性1 COLORRED", !r.outputs.empty() && r.outputs[0].attrs.size() > 0 &&
-                                  r.outputs[0].attrs[0].name == "COLORRED");
-        Check("  属性2 LINETHICK2", !r.outputs.empty() && r.outputs[0].attrs.size() > 1 &&
-                                    r.outputs[0].attrs[1].name == "LINETHICK2");
+        Check("  1 条输出线", r.output_slots().size() == 1);
+        Check("  2 个属性", !r.output_slots().empty() && r.slots[r.output_slots()[0]].attrs.size() == 2);
+        Check("  属性1 COLORRED", !r.output_slots().empty() && r.slots[r.output_slots()[0]].attrs.size() > 0 &&
+                                  r.slots[r.output_slots()[0]].attrs[0].name == "COLORRED");
+        Check("  属性2 LINETHICK2", !r.output_slots().empty() && r.slots[r.output_slots()[0]].attrs.size() > 1 &&
+                                    r.slots[r.output_slots()[0]].attrs[1].name == "LINETHICK2");
     }
 
     // ---------------- 9. 公式参数与扩展数据 ----------------
@@ -363,7 +365,7 @@ int main() {
             // 与直接用常量 5 的结果一致
             EvalResult r2;
             Eval("X:=MA(CLOSE,5);", frame, r2);
-            CompareSeries("  参数 N=5 与常量 5 一致", r.variables["X"], r2.variables["X"]);
+            CompareSeries("  参数 N=5 与常量 5 一致", r.data_of("X"), r.length_of("X"), r2.data_of("X"), r2.length_of("X"));
         }
 
         // 未设置参数 → 报"未定义的变量"
@@ -390,7 +392,7 @@ int main() {
                 ev.SetExtra("INDEXC", idx);
                 EvalResult r;
                 Check("扩展数据求值成功", ev.Run(r));
-                CheckNear("  INDEXC 第0根", r.variables["X"][0], 3000.f);
+                CheckNear("  INDEXC 第0根", r.data_of("X")[0], 3000.f);
             }
         }
     }
@@ -431,7 +433,7 @@ int main() {
             const bool ok = Eval(c.formula, frame, r);
             Check(c.name, ok);
             if (ok) {
-                Check("  长度正确", r.variables["X"].size() == (size_t)n);
+                Check("  长度正确", r.length_of("X") == (size_t)n);
             }
         }
 
@@ -439,13 +441,13 @@ int main() {
         EvalResult a, b;
         Eval("X:=MEMA(CLOSE,5);", frame, a);
         Eval("X:=SMA(CLOSE,5,1);", frame, b);
-        CompareSeries("MEMA == SMA(X,N,1)", a.variables["X"], b.variables["X"]);
+        CompareSeries("MEMA == SMA(X,N,1)", a.data_of("X"), a.length_of("X"), b.data_of("X"), b.length_of("X"));
 
         // REFXV 与 REFX 的区别：REFXV 越界不插值（留 NaN）
         EvalResult c;
         Eval("X:=REFXV(CLOSE,1);", frame, c);
         Check("REFXV 末根为 NaN（引用未来越界）",
-              std::isnan(c.variables["X"][n - 1]));
+              std::isnan(c.data_of("X")[n - 1]));
     }
 
     // ---------------- 12. 性能 ----------------
