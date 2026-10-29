@@ -24,6 +24,7 @@ enum class TokenType {
     kIdentifier,   // 标识符（变量名 / 函数名 / 关键字 / 绘图属性）
     kPeriodMark,   // 周期后缀引导符 '#'
     kDot,          // 成员访问点 '.'（KDJ.K、SAR.SAR；小数点已归入数字）
+    kDollar,       // 跨品种引用 '$'（如 "000001$CLOSE"；语料 0 例但官方语法有）
 
     // ---- 运算符 ----
     kPlus,         // +
@@ -52,8 +53,6 @@ enum class TokenType {
     kRParen,       // )
     kLBracket,     // [
     kRBracket,     // ]
-    kLBrace,       // {
-    kRBrace,       // }
 };
 
 struct Token {

@@ -103,8 +103,8 @@ int main(int argc, char** argv) {
             const std::vector<Token> t = Scan(c.src, &ok);
             Check(c.src, ok && t.size() == 2 && t[0].type == c.t1 && t[1].type == c.t2);
         }
-        // 单字符运算符
-        const char* singles = "+-*/%^=<>!:;,()[]{}";
+        // 单字符运算符（{ } 是注释，不在此列）
+        const char* singles = "+-*/%^=<>!:,;()[]$";
         for (const char* p = singles; *p; ++p) {
             const std::string src(1, *p);
             bool ok = false;
@@ -162,22 +162,40 @@ int main(int argc, char** argv) {
         Check("  2", TypeAt(t2,2)==TokenType::kNumber);
     }
 
-    // ---------------- 6. 花括号 = 块定界符（非注释）----------------
-    std::printf("\n=== 6. 花括号为块定界符 ===\n");
+    // ---------------- 6. 花括号 = 块注释（可跨行）----------------
+    std::printf("\n=== 6. 花括号为块注释 ===\n");
     {
         bool ok = false;
-        // 语料形态：语句以 ';' 结尾后跟 '{'
-        const std::vector<Token> t = Scan("A0:=1;{", &ok);
-        Check("';{' 正常扫过（不报未闭合）", ok);
-        Check("  含 kLBrace", TypeAt(t, 4) == TokenType::kLBrace);
+        // 官方语法：{ 简单均线指标 } —— 注释内容被跳过
+        const std::vector<Token> t = Scan("{ 简单均线指标 } MA5:MA(C,5);", &ok);
+        Check("注释被跳过", ok && t.size() == 10);
+        Check("  首记号是 MA5", t.size() > 0 && t[0].type == TokenType::kIdentifier
+                                   && t[0].text == "MA5");
 
-        // 未配对的 '{' 也不报错（语料按定长切块，块尾 '}' 被截掉）
-        const std::vector<Token> t2 = Scan("A0:=1;{", &ok);
-        Check("孤立 '{' 不报错", ok);
+        // 跨行注释（"A:=1;" 在第 1 行，注释占 2~4 行，"B:=2;" 在第 5 行）
+        const std::vector<Token> t2 = Scan("A:=1;\n{ 多行\n注释\n}\nB:=2;", &ok);
+        Check("跨行注释被跳过", ok && t2.size() == 9);
+        Check("  注释后的 B 可识别", t2.size() > 4 && t2[4].text == "B");
+        Check("  注释后行号正确", t2.size() > 4 && t2[4].line == 5);
 
-        const std::vector<Token> t3 = Scan("A:1;}", &ok);
-        Check("孤立 '}' 不报错", ok);
-        Check("  含 kRBrace", TypeAt(t3, 4) == TokenType::kRBrace);
+        // 未闭合（语料切块产物）：吞掉剩余，不报错
+        const std::vector<Token> t3 = Scan("A0:=1;{", &ok);
+        Check("未闭合 '{' 不报错", ok);
+        Check("  剩余被吞掉", t3.size() == 5);
+
+        // 语料形态：';' 后紧跟 '{'（原文件里是 '{...}' 注释块）
+        const std::vector<Token> t4 = Scan("A0:=((C>O*1.08));{", &ok);
+        Check("语料形态正常扫过", ok && t4.size() == 13);
+    }
+
+    // ---------------- 6b. 跨品种引用 $ ----------------
+    std::printf("\n=== 6b. 跨品种引用 $ ===\n");
+    {
+        bool ok = false;
+        const std::vector<Token> t = Scan("'000001$CLOSE'", &ok);
+        Check("字符串内 $ 不分词", ok && t.size() == 2 && TypeAt(t,0) == TokenType::kString);
+        const std::vector<Token> t2 = Scan("$", &ok);
+        Check("裸 $ 是独立记号", ok && t2.size() == 2 && TypeAt(t2,0) == TokenType::kDollar);
     }
 
     // ---------------- 7. 位置与行号 ----------------

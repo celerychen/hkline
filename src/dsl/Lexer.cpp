@@ -74,17 +74,31 @@ public:
     }
 
 private:
-    // 跳过空白
+    // 跳过空白与**块注释**
     //
-    // **注意：通达信公式没有块注释语法**（996 条真实语料中 `/* */` 0 例）。
-    // `{` `}` 是**多行公式块的定界符**（块内多条语句），不是注释：
-    // 语料里 35 处 `{` **全部在行尾**，是因为语料按定长切块抽取时把
-    // 块尾的 `}` 截掉了——所以不能用"缺配对"来判错。
+    // `{ }` 是通达信的注释（官方语法：`{ 简单均线指标 }`），**可跨行**。
+    //
+    // 关于"未闭合"：996 条真实语料里 35 处 `{` **全部在行尾**、全语料 **0 个 `}`**，
+    // 且第 0 行的 `{` 之后紧跟 `A10:=CROSS(`（括号未闭合）——这说明
+    // **`{` 之后的原文在原文件里是被 `}` 闭合的注释内容**，只是语料按定长切块时
+    // 把 `}` 切掉了。因此"缺配对"是语料抽取的产物，不是公式错误。
+    //
+    // 处理：遇 `{` 一直吞到 `}`（含跨行）；若到文件末尾仍未闭合，
+    // **不报错**（吞掉剩余全部），避免把切块产物误判为语法错误。
     void SkipSpaceAndComments() {
         while (pos_ < src_.size()) {
             const char c = src_[pos_];
             if (c == '\n') { ++line_; ++pos_; continue; }
             if (c == ' ' || c == '\t' || c == '\r') { ++pos_; continue; }
+            if (c == '{') {
+                ++pos_;
+                while (pos_ < src_.size() && src_[pos_] != '}') {
+                    if (src_[pos_] == '\n') ++line_;
+                    ++pos_;
+                }
+                if (pos_ < src_.size()) ++pos_;   // 跳过 '}'（若有）
+                continue;                        // 未闭合则吞掉剩余，不报错
+            }
             break;
         }
     }
@@ -182,8 +196,7 @@ private:
         else if (c == ')')              { tt = TokenType::kRParen;        }
         else if (c == '[')              { tt = TokenType::kLBracket;      }
         else if (c == ']')              { tt = TokenType::kRBracket;      }
-        else if (c == '{')              { tt = TokenType::kLBrace;        }
-        else if (c == '}')              { tt = TokenType::kRBrace;        }
+        else if (c == '$')              { tt = TokenType::kDollar;        }
         else {
             Fail(std::string("无法识别的字符 '") + c + "'", start, start_line);
             return false;
@@ -226,6 +239,7 @@ const char* TokenTypeName(TokenType t) {
         case TokenType::kIdentifier:   return "标识符";
         case TokenType::kPeriodMark:   return "周期符#";
         case TokenType::kDot:          return "点.";
+        case TokenType::kDollar:       return "跨品种符$";
         case TokenType::kPlus:         return "+";
         case TokenType::kMinus:        return "-";
         case TokenType::kStar:         return "*";
@@ -250,8 +264,6 @@ const char* TokenTypeName(TokenType t) {
         case TokenType::kRParen:       return ")";
         case TokenType::kLBracket:     return "[";
         case TokenType::kRBracket:     return "]";
-        case TokenType::kLBrace:       return "{";
-        case TokenType::kRBrace:       return "}";
     }
     return "未知";
 }
