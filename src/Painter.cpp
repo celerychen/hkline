@@ -1,5 +1,8 @@
 #include "Painter.h"
 #include "CostDistribution.h"
+#include "formula_host/FormulaHost.h"   // formula_host::FormulaState（用户公式 DSL 渲染）
+#include "FormulaManager.h"             // 键盘精灵候选里的用户公式显示
+#include "IndicatorManager.h"           // indicator_manager::LayoutPanes（每帧保证子图矩形与面板组成一致）
 #include <cmath>
 #include <cstdio>
 #include <cwctype>
@@ -97,7 +100,10 @@ static drawcmd::DrawCommand MakeLineSeries(int pane, const std::vector<float>& v
 static drawcmd::DrawCommand MakeBarSeries(int pane, const float* values, int count,
                                           const uint8_t* color_index, float bar_width,
                                           D2D1_COLOR_F up, D2D1_COLOR_F down,
-                                          float baseline, float min_height) {
+                                          float baseline, float min_height,
+                                          bool hollow = false, float bar_ratio = 0.f,
+                                          D2D1_COLOR_F hollow_bg = D2D1_COLOR_F{ 0.f, 0.f, 0.f, 0.f },
+                                          const float* base_series = nullptr) {
     drawcmd::DrawCommand command;
     command.prim = drawcmd::Prim::BarV;
     command.pane = pane;
@@ -110,7 +116,10 @@ static drawcmd::DrawCommand MakeBarSeries(int pane, const float* values, int cou
     command.style.color2 = down;
     command.style.baseline = baseline;
     command.style.min_height = min_height;
-    command.style.hollow = false;      // 默认实心（STICKLINE 会按 EMPTY 覆盖）
+    command.style.hollow = hollow;     // 空心（虚框）：STICKLINE 的 EMPTY≠0
+    command.style.bar_ratio = bar_ratio;  // >0 时按柱距比例算宽（STICKLINE 的 WIDTH/10）
+    command.style.hollow_bg = hollow_bg;   // 空心柱内部填充色（alpha>0 才擦）
+    command.values.y2 = base_series;        // 柱体起点序列（STICKLINE 的 PRICE1，逐根）
     return command;
 }
 
@@ -138,6 +147,21 @@ static void ComputeRange(const indicator_catalog::Result& result, int first, int
     }
     if (low > high) { vmin = 0.f; vmax = 1.f; return; }   // 无有效值
 
+    // 柱体起点序列（STICKLINE 的 PRICE1）也要纳入量程：起点低于终点的柱
+    // （基准 0、终点 -86）若不计入，会被裁到量程外画到子图外面。
+    for (size_t i = 0; i < result.bar_base_lines.size(); ++i) {
+        const std::vector<float>& b = result.bar_base_lines[i];
+        if (b.empty()) continue;
+        const int from = (first > 0) ? first : 0;
+        const int to   = (last < (int)b.size() - 1) ? last : (int)b.size() - 1;
+        for (int k = from; k <= to; ++k) {
+            const float value = b[(size_t)k];
+            if (!IsValid(value)) continue;
+            if (value < low)  low = value;
+            if (value > high) high = value;
+        }
+    }
+
     // 柱状 / 带 0 轴的指标要把基准值纳入量程
     bool needs_baseline = result.show_zero_line;
     for (indicator_catalog::LineStyle style : result.styles)
@@ -149,6 +173,10 @@ static void ComputeRange(const indicator_catalog::Result& result, int first, int
     if (result.from_zero && low > 0.f) low = 0.f;
 
     if (high - low < 1e-6f) high = low + 1.f;
+    // 顶部留白：图例（各线的数值文字）画在子图顶部 rect.top，若柱/线顶端直接顶上去
+    // 就会和标签文字叠在一起（成交量柱、多排柱都会中招）。给量程上方留出一截避开标签。
+    const float span = high - low;
+    if (span > 0.f) high += span * 0.12f;
     vmin = low;
     vmax = high;
 }
@@ -381,7 +409,9 @@ static PaletteRect ComputePaletteRect(const AppState& state) {
     PaletteRect r;
     r.x0 = (float)state.client_w - panel_w - 8.f;
     r.x1 = r.x0 + panel_w;
-    r.y1 = (float)state.client_h - AppState::kAxisBottom - 6.f;
+    // 锚定主图底部（而非屏幕底部）：屏幕底部是最后一个子图（公式/VOL 等），
+    // 旧逻辑把键盘精灵面板压在子图上，会遮住整个子图（表现为"公式没柱子/渲染不出来"）
+    r.y1 = state.main_pane.bottom - 6.f;
     r.y0 = r.y1 - panel_h;
     return r;
 }
@@ -502,7 +532,10 @@ ParamPanelLayout ComputeParamPanel(AppState& state) {
     // 位置：默认贴**左下角**（原来靠右，会压住右侧筹码面板的底部统计信息）；
     // 键盘精灵打开时若横向有重叠才上移避让；用户拖动过后用其位置。
     float px = 8.f;
-    float py = h - AppState::kAxisBottom - 6.f - ph;
+    // 锚定主图底部（而非屏幕底部）：屏幕底部是最后一个子图（公式/VOL 等），
+    // 旧逻辑把参数面板压在子图上，会遮住整个子图（表现为"公式没柱子/渲染不出来"）
+    float py = state.main_pane.bottom - 6.f - ph;
+    if (py < AppState::kTopBand) py = AppState::kTopBand;
     if (state.palette_active) {
         const PaletteRect palette = ComputePaletteRect(state);
         if (px + pw > palette.x0) {            // 仅横向重叠才需要避让（面板在左下、精灵在右下，通常不重叠）
@@ -514,7 +547,8 @@ ParamPanelLayout ComputeParamPanel(AppState& state) {
         px = state.param_panel_x;
         py = state.param_panel_y;
         const float max_x = (float)state.client_w - pw;
-        const float max_y = (float)state.client_h - AppState::kAxisBottom - ph;
+        float max_y = state.main_pane.bottom - ph;   // 不允许拖到主图下方的子图上
+        if (max_y < AppState::kTopBand) max_y = AppState::kTopBand;
         if (px < 0.f) px = 0.f;
         if (max_x >= 0.f && px > max_x) px = max_x;
         if (py < AppState::kTopBand) py = AppState::kTopBand;
@@ -620,6 +654,25 @@ int HitTestIndicator(AppState& state, float x, float y) {
         // （对齐通达信"右键指标窗口 = 操作该窗口的指标"；
         //   主图仍要求点中具体某条线，避免在 K 线上右键误弹叠加指标菜单）
         if (best_catalog < 0) best_catalog = item.catalog;
+    }
+
+    // ---- 用户公式（DSL）：副图占最后一个子图位；主图叠加则要求点中线条 ----
+    if (state.formula.enabled) {
+        if (!state.formula.placement_main &&
+            state.sub_rects.size() > state.sub_panes.size()) {
+            // 与指标副图同一套语义：整块窗口都算命中该公式
+            const PaneRect& r = state.sub_rects[state.sub_panes.size()];
+            if (y >= r.top && y <= r.bottom) return AppState::kHitFormula;
+        } else if (state.formula.placement_main &&
+                   y >= state.main_pane.top && y <= state.main_pane.bottom) {
+            for (const std::vector<float>& line : state.formula.result.lines) {
+                if (index >= (int)line.size()) continue;
+                const float v = line[(size_t)index];
+                if (!IsValid(v)) continue;
+                const float d = std::fabs(view.PriceToY(v) - y);
+                if (d <= kHitPx && d < best_dist) { best_dist = d; best_catalog = AppState::kHitFormula; }
+            }
+        }
     }
 
     // 必须点中指标线本身才返回指标（点 K 线或 pane 空白处不弹右键菜单）
@@ -748,6 +801,16 @@ static void DrawCostDistribution(AppState& state, const MarketData& md,
     commands.push_back(MakeClipPop());
 }
 
+// 用户公式（DSL）渲染辅助函数前向声明（函数体定义在文件下方，BuildFrame 内调用）
+static void DrawFormulaOverlay(AppState& state, const formula_host::FormulaState& fstate,
+                               std::vector<drawcmd::DrawCommand>& commands,
+                               std::deque<std::wstring>& text_pool);
+static void DrawFormulaSubPane(AppState& state,
+                                std::vector<drawcmd::DrawCommand>& commands,
+                                std::deque<std::wstring>& text_pool,
+                                int pane, const PaneRect& rect,
+                                const formula_host::FormulaState& fstate, float draw_w);
+
 static void BuildFrame(AppState& state, const MarketData& md,
                        std::vector<drawcmd::DrawCommand>& commands,
                        std::deque<std::wstring>& text_pool,
@@ -756,6 +819,10 @@ static void BuildFrame(AppState& state, const MarketData& md,
     const float w = (float)state.client_w;
     const float h = (float)state.client_h;
     ChartView& view = state.view();
+
+    // 防御性：保证 state.sub_rects / state.main_pane 与当前面板组成（含用户公式子图）
+    // 一致。否则运行时应用公式后旧矩形未重算，公式线会画到成交量等已有子图上。
+    indicator_manager::LayoutPanes(state, (int)w, (int)h);
 
     commands.push_back(MakeFillRect(0, 0, w, h, AppState::kBg, drawcmd::Z_BACKGROUND));
 
@@ -783,7 +850,10 @@ static void BuildFrame(AppState& state, const MarketData& md,
 
     const float bar_w  = view.BarWidth();
     const float draw_w = (bar_w - 1.f > 1.f) ? bar_w - 1.f : 1.f;
-    const int   sub_count = (int)state.sub_panes.size();
+    const int   regular_sub = (int)state.sub_panes.size();
+    // 用户公式作为子图时，额外占一个子图位（与指标子图共用布局/裁剪/图例）
+    const int   formula_sub = (state.formula.enabled && !state.formula.placement_main) ? 1 : 0;
+    const int   sub_count = regular_sub + formula_sub;
     constexpr float kGridDash = 4.f;        // 网格虚线节距（像素）
 
     // ---- pane 映射 ----
@@ -797,7 +867,7 @@ static void BuildFrame(AppState& state, const MarketData& md,
     state.pane_maps[0].vmax        = view.PriceMax();
     state.pane_maps[0].view        = &view;
 
-    for (int s = 0; s < sub_count; ++s) {
+    for (int s = 0; s < regular_sub; ++s) {
         float vmin = 0.f;
         float vmax = 1.f;
         ComputeRange(state.sub_panes[(size_t)s].result, first, last, vmin, vmax);
@@ -809,6 +879,40 @@ static void BuildFrame(AppState& state, const MarketData& md,
         mapping.bottom      = state.sub_rects[(size_t)s].bottom;
         mapping.vmin        = vmin;
         mapping.vmax        = vmax;
+    }
+
+    // 用户公式（子图位）：占用 sub_rects 最后一个槽，量程按可见区计算
+    if (formula_sub) {
+        float vmin = 0.f, vmax = 1.f;
+        ComputeRange(state.formula.result, first, last, vmin, vmax);
+
+        // 价格类公式（如 MA/EMA of CLOSE）共享主图价格轴：否则平滑的 MA 被
+        // 子图自身量程拉伸放大，肉眼会误判成更敏感的短周期均线（如 MA5）。
+        // 判定：公式全量值域落在主图价格轴 [0.5×, 1.5×] 区间内且为正。
+        const float price_lo = state.pane_maps[0].vmin;
+        const float price_hi = state.pane_maps[0].vmax;
+        const float price_mid = 0.5f * (price_lo + price_hi);
+        float fmin = 1e30f, fmax = -1e30f;
+        for (const std::vector<float>& line : state.formula.result.lines) {
+            for (float v : line) {
+                if (!IsValid(v)) continue;
+                if (v < fmin) fmin = v;
+                if (v > fmax) fmax = v;
+            }
+        }
+        const bool price_like = (price_mid > 0.f) && IsValid(fmin) && IsValid(fmax) &&
+                                (fmin >= price_lo * 0.5f) && (fmax <= price_hi * 1.5f);
+        if (price_like) { vmin = price_lo; vmax = price_hi; }
+
+        drawcmd::PaneMapping& mapping = state.pane_maps[(size_t)sub_count];
+        mapping.x_origin    = view.IndexToX(0.f);
+        mapping.bar_spacing = bar_w;
+        mapping.top         = state.sub_rects[(size_t)regular_sub].top;
+        mapping.bottom      = state.sub_rects[(size_t)regular_sub].bottom;
+        mapping.vmin        = vmin;
+        mapping.vmax        = vmax;
+        // 子图不得挂 view：否则 ValueToY 走 view->PriceToY（主图股价映射），
+        // 会把指标值当成股价映射到屏幕外，柱/线全部消失。必须用 vmin/vmax 映射。
     }
 
     // ---- 主图网格（水平虚线）+ 右侧价格刻度 ----
@@ -859,6 +963,11 @@ static void BuildFrame(AppState& state, const MarketData& md,
     }
     commands.push_back(MakeClipPop());
 
+    // 用户公式主图叠加（MYL 模式）：只画 Line 输出（柱留给子图）
+    if (state.formula.enabled && state.formula.placement_main) {
+        DrawFormulaOverlay(state, state.formula, commands, text_pool);
+    }
+
     // ---- 筹码分布（CYQ）：主图右侧竖直分布 + 底部统计信息 ----
     if (state.cost.enabled) {
         if (state.cost.cache.ok) {
@@ -876,7 +985,7 @@ static void BuildFrame(AppState& state, const MarketData& md,
     }
 
     // ---- 子图 ----
-    for (int s = 0; s < sub_count; ++s) {
+    for (int s = 0; s < regular_sub; ++s) {
         const ActiveIndicator& item = state.sub_panes[(size_t)s];
         const int pane = s + 1;
         const drawcmd::PaneMapping& mapping = state.pane_maps[(size_t)pane];
@@ -966,6 +1075,12 @@ static void BuildFrame(AppState& state, const MarketData& md,
         }
 
         commands.push_back(MakeClipPop());
+    }
+
+    // 用户公式子图（MYS 模式）：占用最后一个子图位，与指标子图同构
+    if (formula_sub) {
+        DrawFormulaSubPane(state, commands, text_pool, sub_count,
+                           state.sub_rects[(size_t)regular_sub], state.formula, draw_w);
     }
 
     // ---- pane 分隔线 ----
@@ -1067,6 +1182,10 @@ static void BuildFrame(AppState& state, const MarketData& md,
                 row = item.symbol + L"   " + item.name;
                 if (!item.abbrev.empty()) row += L"   " + item.abbrev;
                 row += L"   [换股]";
+            } else if (item.kind == 2) {
+                // 用户公式（DSL）
+                row = item.name + L"   [公式]";
+                if (item.uf_main) row += L"   [主图]";
             } else {
                 const indicator_catalog::Entry& entry = indicator_catalog::At(item.index);
                 row = std::wstring(entry.code) + L"   " + entry.name;
@@ -1078,7 +1197,7 @@ static void BuildFrame(AppState& state, const MarketData& md,
         }
 
         if (row_count == 0) {
-            text_pool.emplace_back(L"（无匹配指标/标的）");
+            text_pool.emplace_back(L"（无匹配指标/标的/公式）");
             commands.push_back(MakeText(panel_x + 8.f, panel_y + row_h + 2.f,
                                         text_pool.back().c_str(), AppState::kText, drawcmd::Z_CURSOR));
         }
@@ -1189,6 +1308,174 @@ static void BuildFrame(AppState& state, const MarketData& md,
             }
         }
     }
+}
+
+// ============================================================
+// 用户公式（DSL）渲染辅助
+// ============================================================
+// 主图叠加：只画 Line 输出（柱类 COLORSTICK 留给子图）；带线宽 + 顶部图例
+static void DrawFormulaOverlay(AppState& state, const formula_host::FormulaState& fstate,
+                               std::vector<drawcmd::DrawCommand>& commands,
+                               std::deque<std::wstring>& text_pool) {
+    const indicator_catalog::Result& result = fstate.result;
+    const ChartView& view = state.view();
+    const int last  = view.LastVisibleIndex();
+    const int probe = view.HasCrosshair() ? view.CrossIndex() : last;
+
+    float legend_x = 4.f;
+    const float legend_right = (float)state.client_w - AppState::kMainPlotRight - 6.f;
+    if (!result.title.empty()) {
+        commands.push_back(MakeText(legend_x, state.main_pane.top + 1.f, result.title.c_str(),
+                                    AppState::kText, drawcmd::Z_OVERLAY));
+        legend_x += EstimateTextWidth(result.title) + 8.f;
+    }
+    for (size_t line = 0; line < result.lines.size(); ++line) {
+        if (result.styles[line] != indicator_catalog::LineStyle::Line) continue;  // 柱留给子图
+        const std::vector<float>& values = result.lines[line];
+
+        // NODRAW：不画线（数值仍进图例）
+        const bool do_draw = !(line < result.draw_flags.size() && !result.draw_flags[line]);
+        if (do_draw) {
+            drawcmd::DrawCommand cmd;
+            cmd.prim = drawcmd::Prim::Line;
+            cmd.pane = 0;
+            cmd.z    = drawcmd::Z_SERIES;
+            cmd.values.y1 = values.data();
+            cmd.values.count = (int)values.size();
+            cmd.style.color  = result.colors[line];
+            cmd.style.stroke = (line < result.line_widths.size()) ? result.line_widths[line] : 1.f;
+            commands.push_back(cmd);
+        }
+
+        if (values.empty()) continue;
+        int idx = probe; if (idx < 0) idx = 0; if (idx >= (int)values.size()) idx = (int)values.size() - 1;
+        std::wstring entry = Utf8ToWide(result.column_names[line]);
+        entry += L":";
+        entry += FormatLegendValue(result.axis_format, values[(size_t)idx]);
+        const float entry_w = EstimateTextWidth(entry);
+        if (legend_x + entry_w > legend_right) break;
+        text_pool.push_back(entry);
+        commands.push_back(MakeText(legend_x, state.main_pane.top + 1.f, text_pool.back().c_str(),
+                                    result.colors[line], drawcmd::Z_OVERLAY));
+        legend_x += entry_w + 10.f;
+    }
+}
+
+// 子图：网格 + 裁剪 + 两趟线/柱 + 0 轴 + 图例（与现有指标子图一致）
+static void DrawFormulaSubPane(AppState& state,
+                                std::vector<drawcmd::DrawCommand>& commands,
+                                std::deque<std::wstring>& text_pool,
+                                int pane, const PaneRect& rect,
+                                const formula_host::FormulaState& fstate, float draw_w) {
+    const indicator_catalog::Result& result = fstate.result;
+    const ChartView& view = state.view();
+    const int first = view.FirstVisibleIndex();
+    const int last  = view.LastVisibleIndex();
+    if (last < first) return;
+
+    const drawcmd::PaneMapping& mapping = state.pane_maps[(size_t)pane];
+    const float sub_h = rect.bottom - rect.top;
+    const int   kSubGridLines = std::clamp((int)std::lround(sub_h / 72.f), 2, 6);
+    for (int i = 1; i <= kSubGridLines; ++i) {
+        const float y = rect.top + sub_h * (float)i / (float)(kSubGridLines + 1);
+        commands.push_back(MakeDashedLine(0, y, (float)state.client_w - AppState::kMainPlotRight, y,
+                                          AppState::kGrid, 4.f, 1.f, drawcmd::Z_GRID));
+        wchar_t buffer[32];
+        FormatAxisValue(result.axis_format, mapping.YToValue(y), buffer, 32);
+        text_pool.emplace_back(buffer);
+        commands.push_back(MakeText((float)state.client_w - AppState::kAxisRight + 4.f, y - 7.f,
+                                    text_pool.back().c_str(), AppState::kText, drawcmd::Z_OVERLAY));
+    }
+
+    commands.push_back(MakeClip(0, rect.top, (float)state.client_w, rect.bottom));
+    if (result.show_zero_line) {
+        const float y_zero = mapping.ValueToY(result.baseline);
+        commands.push_back(MakeLineSeg(0, y_zero, (float)state.client_w, y_zero, AppState::kGrid, drawcmd::Z_GRID));
+    }
+
+    // 两趟：pass0 柱，pass1 线（MACD 柱子在均线之下，与通达信一致）
+    for (int pass = 0; pass < 2; ++pass) {
+        for (size_t line = 0; line < result.lines.size(); ++line) {
+            // NODRAW：仅输出数值（图例已显示），不绘制线/柱
+            if (line < result.draw_flags.size() && !result.draw_flags[line]) continue;
+            const bool is_line = (result.styles[line] == indicator_catalog::LineStyle::Line);
+            if ((pass == 1) != is_line) continue;
+
+            const std::vector<float>& values = result.lines[line];
+            if (is_line) {
+                drawcmd::DrawCommand cmd;
+                cmd.prim = drawcmd::Prim::Line;
+                cmd.pane = pane;
+                cmd.z    = drawcmd::Z_SERIES;
+                cmd.values.y1 = values.data();
+                cmd.values.count = (int)values.size();
+                cmd.style.color  = result.colors[line];
+                cmd.style.stroke = (line < result.line_widths.size()) ? result.line_widths[line] : 1.f;
+                commands.push_back(cmd);
+            } else {
+                const uint8_t* color_index =
+                    (line < fstate.bar_colors.size() && !fstate.bar_colors[line].empty())
+                        ? fstate.bar_colors[line].data() : nullptr;
+                // 无取色掩码（STICKLINE 带自己的 COLORxxx）= 单色柱：
+                // 直接用它自己的颜色画全部柱，而不是红涨绿跌双色。
+                D2D1_COLOR_F c_up = AppState::kUp, c_down = AppState::kDown;
+                if (!color_index && line < result.colors.size()) {
+                    c_up = c_down = result.colors[line];
+                }
+                const bool  hollow =
+                    (line < result.bar_hollow.size()) ? (result.bar_hollow[line] != 0) : false;
+                // 柱宽：**不接** STICKLINE 的 WIDTH。依据 09_STICKLINE反汇编与实现.md §7.1，
+                // 通达信的柱宽由「窗口宽/(组数+1)/点数」决定（钳 2~46px），WIDTH 并不参与；
+                // 而 DrawCommand 里 bar_ratio>0 会**替代** bar_width（宽=柱距×ratio），
+                // 传 0.2 会把柱子压成 1~2px（实心看不出、空心描边直接消失）。
+                // 柱体起点：STICKLINE 的 PRICE1 序列（逐根）。空则用统一 baseline。
+                const std::vector<float>* base_line =
+                    (line < result.bar_base_lines.size()) ? &result.bar_base_lines[line] : nullptr;
+                const float* base_ptr =
+                    (base_line && !base_line->empty()) ? base_line->data() : nullptr;
+                // 柱宽：通达信 CChartBarSerie::GetBarRectangle 反编译得柱宽 = 半个 X 间距
+                // （iVar15 = (right-left)/2）；满宽画会让相邻柱连成一片色带。
+                // 柱高下限 2px（同上：if (height < 2) 补到 2）。
+                const float bar_w = state.pane_maps[(size_t)pane].bar_spacing * 0.5f;
+                commands.push_back(MakeBarSeries(pane, values.empty() ? nullptr : values.data(),
+                                                (int)values.size(), color_index, bar_w,
+                                                c_up, c_down,
+                                                result.baseline, 2.f, hollow, 0.f,
+                                                AppState::kPanel, base_ptr));
+            }
+        }
+    }
+
+    // 图例
+    {
+        const int probe = view.HasCrosshair() ? view.CrossIndex() : last;
+        float legend_x = 4.f;
+        const float legend_right = (float)state.client_w - AppState::kMainPlotRight - 6.f;
+        if (!result.title.empty()) {
+            commands.push_back(MakeText(legend_x, rect.top + 1.f, result.title.c_str(),
+                                        AppState::kText, drawcmd::Z_OVERLAY));
+            legend_x += EstimateTextWidth(result.title) + 8.f;
+        }
+        for (size_t line = 0; line < result.lines.size(); ++line) {
+            // 绘图语句（STICKLINE 等）只画柱、不输出数值 -> 不进图例
+            if (line < result.legend_flags.size() && !result.legend_flags[line]) continue;
+            const std::vector<float>& values = result.lines[line];
+            if (values.empty()) continue;
+            int idx = probe; if (idx < 0) idx = 0; if (idx >= (int)values.size()) idx = (int)values.size() - 1;
+            std::wstring entry = Utf8ToWide(result.column_names[line]);
+            entry += L":";
+            entry += FormatLegendValue(result.axis_format, values[(size_t)idx]);
+            const float entry_w = EstimateTextWidth(entry);
+            if (legend_x + entry_w > legend_right) break;
+            text_pool.push_back(entry);
+            const D2D1_COLOR_F color = (line < result.colors.size()) ? result.colors[line] : AppState::kText;
+            commands.push_back(MakeText(legend_x, rect.top + 1.f, text_pool.back().c_str(),
+                                        color, drawcmd::Z_OVERLAY));
+            legend_x += entry_w + 10.f;
+        }
+    }
+
+    commands.push_back(MakeClipPop());
 }
 
 // ============================================================

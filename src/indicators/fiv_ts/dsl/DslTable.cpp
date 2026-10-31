@@ -80,6 +80,7 @@ const DslEntry kTable[] = {
     { "SMA",      OpsSma, 3, 3 },   // B 窗口统计
     { "SQRT",     MathSqrt, 1, 1 },   // A 纯数学
     { "STD",      OpsStd, 2, 2 },   // B 窗口统计
+    { "STICKLINE", OpsStickline, 5, 5 },   // G 绘图（条件柱线）
     { "SUM",      OpsSum, 2, 2 },   // B 窗口统计
     { "SUMBARS",  OpsSumBars, 2, 2 },   // B 窗口统计（向前累加到指定值）
     { "TAN",      MathTan, 1, 1 },   // A 纯数学
@@ -110,7 +111,7 @@ constexpr const char* kNames[] = {
     "MAX", "MEMA", "MIN", "MOD", "NDAY", "NOT",
     "OR", "POW", "PSY", "REF", "REFV", "REFX",
     "REFXV", "ROC", "ROUND", "SIGN", "SIN", "SLOPE", "SMA",
-    "SQRT", "STD", "SUM", "SUMBARS", "TAN", "TOTALBARSCOUNT", "UPNDAY",
+    "SQRT", "STD", "STICKLINE", "SUM", "SUMBARS", "TAN", "TOTALBARSCOUNT", "UPNDAY",
     "VALUEWHEN", "ZIG",
 };
 

@@ -34,6 +34,12 @@ cl /nologo /std:c++17 /EHsc /O2 /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /D_USE_MA
    src\indicators\fiv_ts\fiv_ts_one_euro.cpp src\indicators\fiv_ts\fiv_ts_rsi.cpp ^
    src\indicators\fiv_ts\fiv_ts_rsrs.cpp src\indicators\fiv_ts\fiv_ts_supertrend.cpp src\indicators\fiv_ts\fiv_ts_vol.cpp ^
    src\indicators\fiv_ts\fiv_ts_yz_volatility.cpp src\indicators\fiv_ts\fiv_ts_zigzag.cpp ^
+   src\formula_host\FormulaHost.cpp ^
+   src\formula_host\FormulaDepCache.cpp ^
+   src\FormulaManager.cpp ^
+   src\dsl\Lexer.cpp src\dsl\Parser.cpp src\dsl\Binder.cpp src\dsl\Evaluator.cpp src\dsl\UserFormula.cpp ^
+   src\indicators\fiv_ts\dsl\DslOps.cpp src\indicators\fiv_ts\dsl\DslCond.cpp src\indicators\fiv_ts\dsl\DslMath.cpp ^
+   src\indicators\fiv_ts\dsl\DslTable.cpp src\indicators\fiv_ts\dsl\DslTrend.cpp ^
    /Fe:kline.exe ^
    /link /SUBSYSTEM:WINDOWS d2d1.lib dwrite.lib windowscodecs.lib ole32.lib user32.lib gdi32.lib
 

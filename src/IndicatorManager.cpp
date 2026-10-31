@@ -3,6 +3,7 @@
 #include "SymbolIndex.h"
 #include "CostDistribution.h"
 #include "CapitalStore.h"
+#include "formula_host/FormulaHost.h"
 #include <algorithm>
 #include <cmath>
 #include <cwctype>
@@ -112,6 +113,15 @@ void RebuildAllIndicators(AppState& state) {
     for (ActiveIndicator& sub : state.sub_panes)
         if (sub.catalog >= 0)
             RebuildIndicator(state, sub, *md);
+    RebuildFormula(state);   // 用户公式随指标一起重建（开启且已解析才有效）
+}
+
+// 用户公式（DSL）：开启且已解析时，用当前行情重算并映射成绘制层 Result
+void RebuildFormula(AppState& state) {
+    if (!state.formula.enabled || !state.formula.parsed_ok) return;
+    auto md = state.LockMarketData();
+    if (!md || md->frame.close.empty()) return;
+    formula_host::RebuildFormula(state.formula, md->frame);
 }
 
 void RebuildCatalog(AppState& state, int catalog) {
@@ -206,7 +216,9 @@ void RebuildCost(AppState& state) {
 void LayoutPanes(AppState& state, int w, int h) {
     const float gap    = 4.f;
     const float usable = (float)h - AppState::kAxisBottom;
-    const int   sub_count = (int)state.sub_panes.size();
+    int   sub_count = (int)state.sub_panes.size();
+    // 用户公式作为子图时，额外占一个子图位（与指标子图共用同一套布局/裁剪/图例）
+    if (state.formula.enabled && !state.formula.placement_main) ++sub_count;
 
     float main_ratio = 1.f;
     if (sub_count == 1)      main_ratio = 0.62f;

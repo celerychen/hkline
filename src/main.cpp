@@ -7,6 +7,7 @@
 // ============================================================
 #include <windows.h>
 #include <windowsx.h>
+#include <cstdio>
 #include <cwctype>
 #include <string>
 #include <vector>
@@ -22,6 +23,8 @@
 #include "TdxDayLoader.h"
 #include "SymbolIndex.h"
 #include "CapitalStore.h"
+#include "formula_host/FormulaHost.h"
+#include "FormulaManager.h"
 
 // 窗口过程：仅做 C 回调转发
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -123,6 +126,21 @@ static bool ParsePaletteText(std::wstring& out_text) {
     return !out_text.empty();
 }
 
+// 读取文本文件到字符串（解析用户公式 formula.txt 用）
+static bool LoadTextFile(const std::string& path, std::string& out) {
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) return false;
+    fseek(f, 0, SEEK_END);
+    const long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz <= 0) { fclose(f); return false; }
+    out.resize((size_t)sz);
+    const size_t rd = fread(&out[0], 1, (size_t)sz, f);
+    fclose(f);
+    if (rd != (size_t)sz) out.clear();
+    return !out.empty();
+}
+
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     AppState& state = AppState::Get();
 
@@ -138,6 +156,12 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     const bool has_cursor    = ParseIntArg(L"--cursor", cursor_override);
     int zoom_steps = 0;
     const bool has_zoom      = ParseIntArg(L"--zoom", zoom_steps);
+    // headless 回归：--formula <NAME> 按名应用一条用户公式（验证跨公式引用）
+    std::string formula_name;
+    const bool has_formula   = ParseAsciiArg(L"--formula", formula_name);
+    // headless 回归：--testformula <NAME> 模拟编辑器「测试公式」路径（自行构造 Evaluator）
+    std::string testformula_name;
+    const bool has_testformula = ParseAsciiArg(L"--testformula", testformula_name);
 
     // 加载本地数据；失败则生成假数据降级
     // ── 数据源优先级（11_ 方案 §5.3）──
@@ -230,8 +254,115 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     // 初始化各指标默认参数（跨激活保持；键盘精灵也用它）
     indicator_manager::EnsureParams(state);
 
+    // 用户公式（DSL）：启动不再自动挂公式，由用户在「公式管理器」里自选应用。
+    // 如需恢复内置样例，把下面这段取消注释即可：
+    // {
+    //     std::string src;
+    //     const std::string fp = AppState::GetExeDir() + "\\formula.txt";
+    //     if (LoadTextFile(fp, src) && !src.empty()) {
+    //         if (!formula_host::ParseFormula(state.formula, src))
+    //             printf("[formula] parse error: %s\n", state.formula.parse_error.c_str());
+    //         else
+    //             printf("[formula] loaded formula.txt (%zu bytes)\n", src.size());
+    //     } else {
+    //         static const char* kDefaultFormula =
+    //             "MTM:CLOSE-REF(CLOSE,12),COLORSTICK;\n"
+    //             "MTMMA:MA(MTM,6);\n";
+    //         formula_host::ParseFormula(state.formula, kDefaultFormula);
+    //         printf("[formula] using built-in sample (MTM momentum)\n");
+    //     }
+    //     state.formula.enabled = state.formula.parsed_ok;
+    //     state.formula.placement_main = false;   // 默认子图（MACD 友好）
+    // }
+
     indicator_manager::UpdateIndicators(state);
     if (has_indicators) indicator_manager::ApplyIndicatorList(state, indicator_list);
+
+    // headless 回归：--formula <NAME> 按名应用一条用户公式（验证跨公式引用链路）
+    if (has_formula && !formula_name.empty()) {
+        formula_manager::RefreshUserFormulas();
+        formula_manager::FormulaDef fdef;
+        if (formula_manager::FindFormulaDef(formula_name, fdef)) {
+            formula_manager::ApplyFormula(&state, fdef);
+            if (dump_mode) {
+                printf("[formula] applied: %s  enabled=%d\n",
+                       formula_name.c_str(), (int)state.formula.enabled);
+                // 数值校验：把每条输出线的有限值之和/最小/最大打印出来，
+                // 便于 headless 比对「引用版」与「等价内联版」是否逐值一致。
+                const auto& res = state.formula.result;
+                for (size_t li = 0; li < res.lines.size(); ++li) {
+                    const auto& v = res.lines[li];
+                    double sum = 0.0; long nfinite = 0;
+                    float mn = 1e30f, mx = -1e30f;
+                    for (float x : v) {
+                        if (x == x) { sum += (double)x; ++nfinite; if (x < mn) mn = x; if (x > mx) mx = x; }
+                    }
+                    const char* nm = (li < res.column_names.size()) ? res.column_names[li].c_str() : "?";
+                    const int st = (li < res.styles.size()) ? (int)res.styles[li] : -1;
+                    const int dw = (li < res.draw_flags.size()) ? (int)res.draw_flags[li] : -1;
+                    const int lg = (li < res.legend_flags.size()) ? (int)res.legend_flags[li] : -1;
+                    const float bb = (li < res.bar_base_lines.size() && !res.bar_base_lines[li].empty())
+                                  ? res.bar_base_lines[li][0] : 0.f;
+                    const int hw = (li < res.bar_hollow.size()) ? (int)res.bar_hollow[li] : -1;
+                    const float br = (li < res.bar_ratios.size()) ? res.bar_ratios[li] : 0.f;
+                    printf("[formula]   line[%zu] name=%-8s n=%-5zu finite=%ld sum=%.10g min=%.8g max=%.8g style=%d draw=%d legend=%d bar_base=%.6g hollow=%d ratio=%.6g\n",
+                           li, nm, v.size(), nfinite, sum, mn, mx, st, dw, lg, bb, hw, br);
+                    // 采样首/尾精确值，便于判定"引用版"与"内联版"是否逐值一致（区分浮点噪声与逻辑错误）
+                    if (!v.empty()) {
+                        const size_t N = v.size();
+                        const size_t idxs[5] = {0, 1, 2, N > 2 ? N - 2 : 0, N > 1 ? N - 1 : 0};
+                        char sample[256] = {0}; int off = 0;
+                        for (int s = 0; s < 5; ++s)
+                            off += snprintf(sample + off, sizeof(sample) - (size_t)off, " %.9g", v[idxs[s]]);
+                        printf("[formula]      sample%s\n", sample);
+                    }
+                }
+            }
+        } else if (dump_mode) {
+            printf("[formula] not found: '%s' (len=%zu)\n", formula_name.c_str(), formula_name.size());
+            // 列出公式库里实际存在的公式（名称/类型/参数个数），便于定位「明明存了却找不到」
+            for (int t = 0; t < 2; ++t) {
+                const formula_manager::FormulaType ft = (t == 0) ? formula_manager::FormulaType::Tech
+                                                             : formula_manager::FormulaType::Select;
+                for (const auto& d : formula_manager::ListFormulas(ft))
+                    printf("[formula]   have: %-14s type=%-6s params=%zu\n",
+                           d.name.c_str(), (t == 0) ? "TECH" : "SELECT", d.params.size());
+            }
+        }
+    }
+
+    // headless 回归：--testformula <NAME> 复现编辑器「测试公式」路径
+    // （ParseFormula + 自行构造 Evaluator + 参数注入），验证引用其他用户公式是否可用。
+    if (has_testformula && !testformula_name.empty()) {
+        formula_manager::RefreshUserFormulas();
+        formula_manager::FormulaDef fdef;
+        if (!formula_manager::FindFormulaDef(testformula_name, fdef)) {
+            printf("[testformula] not found: %s\n", testformula_name.c_str());
+        } else {
+            formula_host::FormulaState tmp;
+            if (!formula_host::ParseFormula(tmp, fdef.source)) {
+                printf("[testformula] parse failed: %s\n", tmp.parse_error.c_str());
+            } else {
+                auto md = state.LockMarketData();
+                if (!md || md->frame.close.empty()) {
+                    printf("[testformula] no market data\n");
+                } else {
+                    dsl::Evaluator ev(md->frame, tmp.formula);
+                    ev.SetResolver(formula_host::GetDepResolver());
+                    for (const auto& p : fdef.params) ev.SetParam(p.name, p.def);
+                    dsl::EvalResult res;
+                    if (!ev.Run(res)) {
+                        printf("[testformula] eval failed: line %d %s\n",
+                               res.line, res.message.c_str());
+                    } else {
+                        printf("[testformula] OK: outputs=%zu (引用解析已生效)\n",
+                               res.output_slots().size());
+                    }
+                }
+            }
+        }
+    }
+
     indicator_manager::PrepareView(state);
 
     // 参数面板默认聚焦当前主图指标（MA）
@@ -294,6 +425,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     }
 
     state.hwnd = hwnd;
+    formula_manager::RefreshUserFormulas();   // 启动即加载用户公式缓存，键盘精灵可直接按名调出
     indicator_manager::UpdateWindowTitle(state);
 
     // 菜单栏：数据 / 指标 / AI模型（指标项勾选状态随指标增删自动同步）

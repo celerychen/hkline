@@ -132,6 +132,12 @@ struct Result {
     std::vector<std::vector<double>> vol_lines;  // 原始 double 列（VOL 专属，保留精度）
     std::vector<D2D1_COLOR_F>        colors;     // 与 lines 等长
     std::vector<LineStyle>           styles;     // 与 lines 等长
+    std::vector<float>               line_widths; // 与 lines 等长（LINETHICK 等线宽；默认 1）
+    std::vector<uint8_t>            draw_flags; // 与 lines 等长：1=画线，0=不画（NODRAW 仅输出数值、不画线）
+    std::vector<uint8_t>            legend_flags;// 与 lines 等长：1=显示数值标签，0=不显示（STICKLINE 等绘图语句只画柱、不输出数值）
+    std::vector<std::vector<float>>  bar_base_lines; // 与 lines 等长：柱体起点序列（STICKLINE 的 PRICE1，逐根）
+    std::vector<uint8_t>            bar_hollow; // 与 lines 等长：1=空心柱（虚框，STICKLINE 的 EMPTY≠0）
+    std::vector<float>              bar_ratios; // 与 lines 等长：柱宽比例（STICKLINE 的 WIDTH/10；0=用默认 bar_width）
     std::wstring                    title;      // 头部文字，如 L"MA(5,10,20)"
 
     bool  fixed_range    = false;  // true → 量程固定（RSI 的 0~100）

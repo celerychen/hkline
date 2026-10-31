@@ -1,7 +1,9 @@
 #include "Evaluator.h"
 
 #include <cmath>
+#include <map>
 
+#include "dsl/UserFormula.h"                              // dsl::UserFormulaResolver / CompiledFormula
 #include "indicators/fiv_ts/dsl/DslTable.h"
 
 namespace dsl {
@@ -82,6 +84,14 @@ bool Evaluator::HasParam(const std::string& name) const {
     return params_.find(key) != params_.end();
 }
 
+void Evaluator::SetSeriesParam(const std::string& name, const fivts_dsl::Arg& a) {
+    std::string key = name;
+    for (char& ch : key) {
+        if (ch >= 'a' && ch <= 'z') ch = (char)(ch - 32);   // 转大写（与标识符一致）
+    }
+    series_params_[key] = a;
+}
+
 void Evaluator::SetExtra(const std::string& name, const Series& values) {
     std::string key = name;
     for (char& ch : key) {
@@ -155,6 +165,10 @@ Arg Evaluator::EvalVariable(const Expr* expr) {
     // 3) 扩展数据（宿主注入：大盘指数 / 涨跌家数 / 周期类型）—— 零拷贝
     auto eit = extra_.find(expr->name);
     if (eit != extra_.end()) return Arg::S(&eit->second);
+
+    // 3.5) 序列型参数（被引用公式时，外层把序列实参按名绑给 P1.. 等）
+    auto sit = series_params_.find(expr->name);
+    if (sit != series_params_.end()) return sit->second;
 
     // 4) 公式参数（标量，每根 K 线同值）—— 需要产出整列
     auto pit = params_.find(expr->name);
@@ -311,16 +325,151 @@ Arg Evaluator::EvalBinary(const Expr* expr) {
 //      不为每个实参分配一个 vector。
 //   2) `arg_list` 用**固定小数组**（最多 8 个实参）—— 避免每次调用分配 vector。
 //   3) 结果写入 scope 池的缓冲，**不再预填 NaN**（每个内核开头自己 FillNan）。
-Arg Evaluator::EvalFunction(const Expr* expr) {
-    // 被调对象（KDJ.K#WEEK(N,3,3) 这类）暂不支持
-    if (expr->object) {
-        Fail("暂不支持带被调对象的函数：" + expr->name, expr->line, expr->name);
+// ---- 用户公式引用（USERFORMULA[.OUT](...)）----
+//
+// 流程：
+//   1) 经 resolver_ 解析成已编译公式（缓存 + 依赖图 + 环检测由实现负责）。
+//   2) 实参位置映射到子公式参数 P1/P2/…，标量或序列皆可。
+//   3) 建一个独立子求值器（复用同一 frame）求值，取指定输出线拷回。
+//   4) 子结果写入 cf->result（缓存持有，稳定存储），再拷进本层缓冲，
+//      避免同一公式被多次引用时互相别名。
+Arg Evaluator::EvalUserCall(const CompiledFormula* cf, const Expr* expr) {
+    const int my_level = scope_.depth();
+    const size_t n = (size_t)(n_ > 0 ? n_ : 0);
+    const std::string& name = expr->name;
+
+    // 1) 确定目标输出线：OUT 选择器优先，否则取主输出（首条输出线）
+    std::string target;
+    if (expr->object && expr->object->type == NodeType::kMember)
+        target = expr->object->name;
+    else if (!cf->output_names.empty())
+        target = cf->output_names.front();
+
+    if (!target.empty()) {
+        bool found = false;
+        for (const auto& o : cf->output_names) if (o == target) { found = true; break; }
+        if (!found) {
+            Fail("公式 " + name + " 无输出 " + target, expr->line, name);
+            scope_.ReleaseTo(my_level);
+            return Arg();
+        }
+    }
+    if (target.empty()) {
+        Fail("公式 " + name + " 没有可引用的输出线", expr->line, name);
+        scope_.ReleaseTo(my_level);
         return Arg();
     }
 
+    // 2) 实参个数校验
+    const int nargs = (int)expr->args.size();
+    const int nparams = (int)cf->param_defaults.size();
+    if (nargs > nparams) {
+        Fail("公式 " + name + " 参数过多（最多 " + std::to_string(nparams) + " 个）",
+             expr->line, name);
+        scope_.ReleaseTo(my_level);
+        return Arg();
+    }
+
+    // 3) 先占输出缓冲（与 EvalFunction 同层管理）
+    Series& dst = scope_.Take();
+
+    // 4) 求值各实参（可能占用更深层）
+    std::vector<Arg> argvals;
+    argvals.reserve((size_t)nargs);
+    for (int i = 0; i < nargs; ++i) {
+        const Expr* a = expr->args[(size_t)i].get();
+        if (a->type == NodeType::kNumber) { argvals.push_back(Arg::C(a->number)); continue; }
+        Arg v = EvalExpr(a);
+        if (!IsValidArg(v)) { scope_.ReleaseTo(my_level); return Arg(); }
+        argvals.push_back(v);
+    }
+
+    // 5) 构建子求值器（复用同一 frame），注入参数
+    Evaluator sub(frame_, cf->formula);
+    sub.SetResolver(resolver_);
+    for (const auto& pd : cf->param_defaults) sub.SetParam(pd.first, pd.second);  // 默认值
+    // 序列实参统一转成「拥有型」Arg::S 再注入：FastSeries 只认 Arg::S（视图 Arg::V
+    // 会被迫退回慢速窗口累加器 —— 数值等价但浮点顺序不同、且慢 5~8 倍）。
+    // 一次复制成本远低于快路径收益；缓冲存活到本函数返回（晚于 sub.Run）。
+    std::vector<std::vector<float>> series_copies;
+    for (int i = 0; i < nargs; ++i) {
+        const std::string& pname = cf->param_defaults[(size_t)i].first;
+        if (expr->args[(size_t)i]->type == NodeType::kNumber) {
+            sub.SetParam(pname, expr->args[(size_t)i]->number);   // 字面量覆盖默认值
+        } else {
+            const Arg& av = argvals[(size_t)i];
+            if (av.is_const || av.s == nullptr) {
+                const float* p = (av.s != nullptr) ? av.s->data() : av.p;
+                const int   len = (av.s != nullptr) ? (int)av.s->size() : (int)n;
+                series_copies.emplace_back();
+                auto& buf = series_copies.back();
+                const int take = (len > (int)n) ? (int)n : len;
+                buf.assign(p, p + take);
+                sub.SetSeriesParam(pname, Arg::S(&buf));
+            } else {
+                sub.SetSeriesParam(pname, av);                     // 已是拥有型，零拷贝
+            }
+        }
+    }
+
+    // 6) 求值子公式（结果写入 cf->result，稳定存储）
+    //    cf 是 const 指针，但 result 是求值器的复用缓冲（可写），这里 const_cast 是安全的：
+    //    缓存实际持有的是非 const 对象，const 只是接口层的只读契约。
+    dsl::CompiledFormula* cf_nc = const_cast<dsl::CompiledFormula*>(cf);
+    if (!sub.Run(cf_nc->result)) {
+        Fail("引用公式 " + name + " 求值失败：" + cf_nc->result.message, expr->line, name);
+        scope_.ReleaseTo(my_level);
+        return Arg();
+    }
+
+    // 7) 取目标输出列，拷进 dst（避免多次引用互相别名）
+    const int slot = cf_nc->result.find(target);
+    if (slot < 0) {
+        Fail("公式 " + name + " 输出 " + target + " 未找到", expr->line, name);
+        scope_.ReleaseTo(my_level);
+        return Arg();
+    }
+    const float* src = cf_nc->result.data((size_t)slot);
+    const size_t len = cf_nc->result.length((size_t)slot);
+    dst.resize(n);
+    for (size_t i = 0; i < n; ++i) dst[i] = (src && i < len) ? src[i] : Nan();
+
+    scope_.ReleaseTo(my_level + 1);   // 释放实参占用的层，保留 dst
+    return Arg::S(&dst);
+}
+
+// ---- 函数调用 ----
+//
+// 效率要点：
+//   1) 实参**零拷贝** —— 实参是 `Arg`（可表达非拥有视图），直接传下去，
+//      不为每个实参分配一个 vector。
+//   2) `arg_list` 用**固定小数组**（最多 8 个实参）—— 避免每次调用分配 vector。
+//   3) 结果写入 scope 池的缓冲，**不再预填 NaN**（每个内核开头自己 FillNan）。
+Arg Evaluator::EvalFunction(const Expr* expr) {
     const fivts_dsl::DslEntry* entry = fivts_dsl::Lookup(expr->name.c_str());
     if (!entry) {
-        Fail("未知的函数：" + expr->name, expr->line, expr->name);
+        // 非系统函数：尝试用户公式引用
+        if (resolver_ == nullptr) {
+            Fail("未知的函数：" + expr->name, expr->line, expr->name);
+            return Arg();
+        }
+        ResolveStatus st;
+        const CompiledFormula* cf = resolver_->Resolve(expr->name, &st);
+        if (!cf) {
+            if (st == ResolveStatus::Cycle)
+                Fail("公式循环引用：" + expr->name, expr->line, expr->name);
+            else if (st == ResolveStatus::BadSource)
+                Fail("被引用公式 " + expr->name + " 自身存在错误", expr->line, expr->name);
+            else
+                Fail("引用的公式不存在：" + expr->name, expr->line, expr->name);
+            return Arg();
+        }
+        return EvalUserCall(cf, expr);
+    }
+
+    // 系统函数不支持带被调对象（如 KDJ.K#WEEK(N,3,3)）
+    if (expr->object) {
+        Fail("暂不支持带被调对象的函数：" + expr->name, expr->line, expr->name);
         return Arg();
     }
     const int nargs = (int)expr->args.size();
@@ -428,8 +577,58 @@ bool Evaluator::Run(EvalResult& out) {
             s.name      = stmt->name;
             s.offset    = (size_t)slot * n;
             s.length    = n;
-            s.is_output = (stmt->type == NodeType::kOutput);
+            // 绘图语句（STICKLINE 等）无赋值目标，但同样要画到界面 -> 按输出处理
+            s.is_output = (stmt->type == NodeType::kOutput ||
+                           stmt->type == NodeType::kDraw);
+            if (stmt->type == NodeType::kDraw) s.is_draw_stmt = true;
             if (s.is_output) s.attrs = stmt->attrs;
+            // STICKLINE(COND, PRICE1, PRICE2, ...)：柱子从 PRICE1 画到 PRICE2。
+            // 记下起点坐标 PRICE1，让绘制层按「每条柱子线各自的基线」画；
+            // 否则所有柱子共用一条基线（默认 0），多组柱子会糊成一片。
+            if (stmt->type == NodeType::kDraw && stmt->expr &&
+                stmt->expr->type == NodeType::kFunction &&
+                stmt->expr->name == "STICKLINE" &&
+                stmt->expr->args.size() >= 2) {
+                const fivts_dsl::Arg base = EvalExpr(stmt->expr->args[1].get());
+                // PRICE1 → 柱体**起点序列**（逐根）。常量与序列统一成序列存：
+                // 通达信就是逐根从 PRICE1 画到 PRICE2（CChartBarSerie::GetBarRectangle），
+                // 只存标量的话 PRICE1 一旦是序列就全错。
+                s.bar_base_series.clear();
+                if (base.is_const) {
+                    s.bar_base_series.assign((size_t)n_, base.c);
+                } else {
+                    const float* bp   = base.s ? base.s->data() : base.p;
+                    const int    blen = base.s ? (int)base.s->size() : base.len;
+                    if (bp && blen > 0) {
+                        const int take = (blen < n_) ? blen : n_;
+                        s.bar_base_series.assign(bp, bp + take);
+                        if (take < n_) s.bar_base_series.resize((size_t)n_, Nan());
+                    }
+                }
+                // STICKLINE(COND,PRICE1,PRICE2,WIDTH,EMPTY)：EMPTY≠0 → 空心柱（虚框，只描边）
+                if (stmt->expr->args.size() >= 5) {
+                    const fivts_dsl::Arg empty = EvalExpr(stmt->expr->args[4].get());
+                    float ev = 0.f;
+                    if (empty.is_const) ev = empty.c;
+                    else if (empty.s && !empty.s->empty()) ev = (*empty.s)[0];
+                    else if (empty.p && empty.len > 0)   ev = empty.p[0];
+                    s.hollow = (ev != 0.f);
+                }
+                // WIDTH：柱宽比例 = WIDTH/10（10 视为满宽），钳到 [0,1]
+                if (stmt->expr->args.size() >= 4) {
+                    const fivts_dsl::Arg w = EvalExpr(stmt->expr->args[3].get());
+                    float wv = 0.f;
+                    if (w.is_const) wv = w.c;
+                    else if (w.s && !w.s->empty()) wv = (*w.s)[0];
+                    else if (w.p && w.len > 0)    wv = w.p[0];
+                    if (wv == wv) {                       // 非 NaN
+                        if (wv < 0.f) wv = 0.f;
+                        if (wv > 10.f) wv = 10.f;
+                        s.has_bar_ratio = true;
+                        s.bar_ratio = wv / 10.f;
+                    }
+                }
+            }
         }
     }
 

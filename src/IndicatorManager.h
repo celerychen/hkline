@@ -36,6 +36,9 @@ void PrepareView(AppState& state);
 // 筹码分布（CYQ）：开启且缓存失效时重算（symbol 切换 / 键盘精灵开启时调用）
 void RebuildCost(AppState& state);
 
+// 用户公式（DSL）：开启且已解析时随指标一起重建（输出线映射成绘制层 Result）
+void RebuildFormula(AppState& state);
+
 // 确保某指标激活并聚焦其参数面板（菜单 / 键盘精灵 / 命令行共用）
 void ActivateIndicator(AppState& state, int catalog_index);
 // 切换标的：从通达信 vipdoc 重新读取该代码的 .day 并重算全部指标

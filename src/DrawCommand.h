@@ -85,6 +85,10 @@ struct Style {
     float radius     = 3.f;    // Dot 半径（像素）
     bool  hollow     = true;   // 阳线空心 / 柱空心
     bool  stroke_only = false; // StrokeRect 用
+    // 空心柱的内部填充色（alpha>0 时：先用它填掉内部，再描边）。
+    // 通达信里 STICKLINE 的 EMPTY=1 柱是独立空心矩形；我们若把空心柱叠在实心柱上，
+    // 只描边会保留底层实心色 → 看起来仍是实心，故需要先擦成背景色。
+    D2D1_COLOR_F hollow_bg = { 0.f, 0.f, 0.f, 0.f };
 };
 
 struct DrawCommand {

@@ -4,6 +4,7 @@
 #include "KeyboardWizard.h"
 #include "Painter.h"
 #include "AppMenu.h"
+#include "FormulaManager.h"
 #include "LocalDataLoader.h"
 #include "CapitalStore.h"
 #include <windowsx.h>
@@ -518,18 +519,28 @@ LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
         } else if (id == AppState::kIdModifyParam) {
             // 右键菜单：修改指标参数（聚焦该指标的参数面板）
-            if (state.context_catalog >= 0) {
+            if (state.context_catalog == AppState::kHitFormula) {
+                // 用户公式副图：打开公式编辑器直接改公式（改完即保存并重新应用）
+                formula_manager::EditCurrentFormula(hwnd, &state);
+                InvalidateRect(hwnd, nullptr, FALSE);
+            } else if (state.context_catalog >= 0) {
                 indicator_manager::ActivateIndicator(state, state.context_catalog);
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
         } else if (id == AppState::kIdDeleteIndicator) {
             // 右键菜单：删除指标
-            if (state.context_catalog >= 0) {
+            if (state.context_catalog == AppState::kHitFormula) {
+                // 用户公式副图：从图上移除（公式文件保留）
+                formula_manager::RemoveCurrentFormula(&state);
+                InvalidateRect(hwnd, nullptr, FALSE);
+            } else if (state.context_catalog >= 0) {
                 indicator_manager::DeactivateIndicator(state, state.context_catalog);
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
+        } else if (id == AppState::kIdFormulaManager) {
+            formula_manager::RunFormulaManager(hwnd, &state);
+            InvalidateRect(hwnd, nullptr, FALSE);
         } else if (id == AppState::kIdExportPng) {
-            // 注意：GetExeDir() 返回的是临时 std::string，必须先存下来再取迭代器/转换，
             // 直接写 std::wstring(a.begin(), b.end()) 会让 begin/end 指向两个不同的临时对象。
             const std::wstring dir = Utf8ToWide(AppState::GetExeDir());
             const std::wstring png = dir + L"\\export.png";

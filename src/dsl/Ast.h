@@ -34,6 +34,8 @@ enum class NodeType {
     // ---- 语句 ----
     kAssign,         // NAME := expr     （中间变量，不输出）
     kOutput,         // NAME : expr      （输出线，画到界面）
+    kDraw,           // 绘图语句：FUNC(args), ATTR;（通达信 STICKLINE/DRAWTEXT 等，
+                     //   无赋值目标，直接以函数调用成句）
 };
 
 // ---------------- 表达式节点 ----------------

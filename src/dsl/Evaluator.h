@@ -57,6 +57,9 @@
 
 namespace dsl {
 
+class UserFormulaResolver;   // 用户公式解析接口（求值器只依赖它，不引头文件循环）
+struct CompiledFormula;      // 被引用公式（已编译）快照
+
 // ---------------- 槽位记录（pool 的索引视图）----------------
 struct EvalSlot {
     std::string           name;        // 变量名（已转大写）
@@ -64,6 +67,18 @@ struct EvalSlot {
     size_t                offset = 0;  // 在 EvalResult::pool 中的起始下标
     size_t                length = 0;  // 序列长度
     bool                  is_output = false;   // 是否画到界面
+    bool                  is_draw_stmt = false;// 绘图语句（STICKLINE/DRAWTEXT/DRAWICON 等）：是绘图指令，不计入数值输出线
+    // 柱体起点序列（STICKLINE 的 PRICE1）：通达信是**逐根**从 PRICE1 画到 PRICE2
+    // （见 CChartBarSerie::GetBarRectangle / DrawBar 的反编译），故这里存整条序列，
+    // 不能只存标量——PRICE1 一旦是序列（例如随 K 线变化），标量做法立刻失效。
+    std::vector<float>       bar_base_series;
+    // 空心柱（虚框）：STICKLINE(...,EMPTY) 的 EMPTY≠0 时只描边，不填充。
+    bool                  hollow = false;
+    // 柱宽比例：STICKLINE 的 WIDTH/10（10≈满宽）。**仅记录，暂不参与柱宽计算**——
+    // 依据 09_STICKLINE反汇编与实现.md §7.1，通达信的柱宽由「窗口宽/(组数+1)/点数」
+    // 决定、WIDTH 并不参与；而 DrawCommand 里 bar_ratio>0 会替代 bar_width 把柱子压窄。
+    bool                  has_bar_ratio = false;
+    float                 bar_ratio = 0.f;
 };
 
 // ---------------- 求值结果 ----------------
@@ -169,6 +184,13 @@ public:
     //   PERIOD                                周期类型
     void SetExtra(const std::string& name, const fivts_dsl::Series& values);
 
+    // 注入**用户公式解析器**：引用其他公式（USERFORMULA(...)）时按需查编译缓存。
+    void SetResolver(UserFormulaResolver* r) { resolver_ = r; }
+
+    // 注入「序列型参数」：被引用公式的 P1.. 可接收外部序列（而非仅标量）。
+    // 求值器在引用其他公式时，把外层实参（可能是序列表达式）按位置绑给子公式的参数名。
+    void SetSeriesParam(const std::string& name, const fivts_dsl::Arg& a);
+
     // 执行求值。
     //
     // **out 会被复用**：out.pool 的容量在多次 Run 之间保留 → 稳态零分配。
@@ -191,6 +213,8 @@ private:
     fivts_dsl::Arg EvalUnary(const Expr* expr);
     fivts_dsl::Arg EvalBinary(const Expr* expr);
     fivts_dsl::Arg EvalFunction(const Expr* expr);
+    // 用户公式引用（USERFORMULA[.OUT](...)）：查解析器、建子求值器、取指定输出线。
+    fivts_dsl::Arg EvalUserCall(const CompiledFormula* cf, const Expr* expr);
 
     // ---- 内建变量（零拷贝：直接返回 frame_ / 缓存的指针）----
     bool LookupBuiltin(const std::string& name, const fivts_dsl::Series*& out);
@@ -205,6 +229,10 @@ private:
     // ---- 绑定期产物：变量名 → 槽位（求值期只用 slot 索引，不查表）----
     Binding               binding_;
     const float*          pool_base_ = nullptr;         // 当前 pool 首地址（变量引用用）
+
+    // ---- 用户公式引用 ----
+    UserFormulaResolver*  resolver_ = nullptr;          // 用户公式解析器（可为空）
+    std::map<std::string, fivts_dsl::Arg> series_params_;  // 序列型参数（P1.. 可接序列）
 
     // ---- 公式参数与扩展数据（宿主注入）----
     std::map<std::string, float>  params_;              // 公式参数（标量）

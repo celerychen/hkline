@@ -47,6 +47,11 @@ HMENU Build(AppState& state, HINSTANCE hInst, HWND hwnd) {
     AppendMenuW(hAi, MF_STRING | MF_DISABLED | MF_GRAYED, 0, L"（敬请期待）");
     AppendMenuW(hMenu, MF_POPUP, (UINT_PTR)hAi, L"AI模型");
 
+    // ---- 公式：公式管理器 ----
+    HMENU hFormula = CreatePopupMenu();
+    AppendMenuW(hFormula, MF_STRING, AppState::kIdFormulaManager, L"公式管理器...");
+    AppendMenuW(hMenu, MF_POPUP, (UINT_PTR)hFormula, L"公式");
+
     SetMenu(hwnd, hMenu);
     state.menu = hMenu;
 
@@ -55,13 +60,28 @@ HMENU Build(AppState& state, HINSTANCE hInst, HWND hwnd) {
 }
 
 bool ShowIndicatorContextMenu(AppState& state, HWND hwnd, int catalog, int x, int y) {
-    if (catalog < 0 || hwnd == nullptr) return false;
+    if (catalog < 0 && catalog != AppState::kHitFormula) return false;
+    if (hwnd == nullptr) return false;
     indicator_manager::EnsureParams(state);
 
     HMENU h = CreatePopupMenu();
     // 顶部：当前指标及参数（禁用项，仅提示）
-    const std::wstring title =
-        indicator_catalog::ParamTitle(catalog, state.indicator_params[(size_t)catalog]);
+    std::wstring title;
+    if (catalog == AppState::kHitFormula) {
+        // 用户公式：显示公式名 + 参数（p1=20 之类），与指标口径一致
+        const std::string& nm = state.formula.def_name;
+        title = std::wstring(nm.begin(), nm.end());
+        if (title.empty()) title = L"用户公式";
+        else title += L"（用户公式）";
+        if (!state.formula.user_params.empty()) {
+            title += L"  ";
+            for (const auto& kv : state.formula.user_params)
+                title += std::wstring(kv.first.begin(), kv.first.end()) + L"=" +
+                         std::to_wstring((int)kv.second) + L" ";
+        }
+    } else {
+        title = indicator_catalog::ParamTitle(catalog, state.indicator_params[(size_t)catalog]);
+    }
     AppendMenuW(h, MF_STRING | MF_DISABLED | MF_GRAYED, 0, title.c_str());
     AppendMenuW(h, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(h, MF_STRING, AppState::kIdModifyParam,     L"修改指标参数");

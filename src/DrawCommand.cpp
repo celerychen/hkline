@@ -87,7 +87,9 @@ void DrawBarSeries(Renderer& renderer, const DrawCommand& command,
     const float width = (command.style.bar_ratio > 0.f)
                             ? mapping.bar_spacing * command.style.bar_ratio
                             : command.style.bar_width;
-    const float half = width * 0.5f;
+    // 柱宽：调用方给定（通达信 CChartBarSerie::GetBarRectangle 反编译：柱宽 = 半个 X 间距），
+    // 这里不再额外每侧收 1px —— 两次收缩会把柱子压成 1px 细线。
+    const float half = std::max(0.5f, width * 0.5f);
     const float y_base_const = mapping.ValueToY(command.style.baseline);
 
     for (int i = from; i <= to; ++i) {
@@ -111,6 +113,10 @@ void DrawBarSeries(Renderer& renderer, const DrawCommand& command,
 
         const float cx = mapping.IndexToX((float)i);
         if (command.style.hollow) {
+            // 空心柱：先把内部擦成背景色，再描边。
+            // 否则空心柱叠在同位置的实心柱上时，内部仍保留底层实心色 → 看着跟实心一样。
+            if (command.style.hollow_bg.a > 0.f)
+                renderer.FillRect(cx - half, top, cx + half, bottom, command.style.hollow_bg);
             renderer.DrawRect(cx - half, top, cx + half, bottom, color, 1.f);
         } else {
             renderer.FillRect(cx - half, top, cx + half, bottom, color);

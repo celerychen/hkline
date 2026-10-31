@@ -48,6 +48,11 @@ private:
     // ---------------- 记号访问 ----------------
     const Token& Cur() const { return toks_[pos_]; }
     TokenType CurType() const { return toks_[pos_].type; }
+    // 向前看一个记号（末尾处返回 kEnd，不越界）
+    TokenType PeekType() const {
+        const size_t nx = pos_ + 1;
+        return (nx < toks_.size()) ? toks_[nx].type : TokenType::kEnd;
+    }
     bool AtEnd() const { return toks_[pos_].type == TokenType::kEnd; }
     void Advance() { if (!AtEnd()) ++pos_; }
 
@@ -86,6 +91,19 @@ private:
         st->name = Cur().text;
         st->line = Cur().line;
         st->pos = Cur().pos;
+
+        // ---- 绘图语句（通达信口径）：函数名(...) 直接成句，无赋值目标 ----
+        // 例：`STICKLINE(D1>0, 0, D1, 2, 0), COLORRED;`
+        // 判定：标识符紧跟 '(' —— 而 `A:MA(C,5)` 的标识符后是 ':'，不会误判。
+        if (PeekType() == TokenType::kLParen) {
+            st->type = NodeType::kDraw;
+            st->expr = ParseExpr();
+            if (!st->expr) return nullptr;
+            if (!ParseAttrs(*st)) return nullptr;
+            if (!Expect(TokenType::kSemicolon, "';'")) return nullptr;
+            return st;
+        }
+
         Advance();
 
         if (CurType() == TokenType::kAssign) {
@@ -101,16 +119,22 @@ private:
         st->expr = ParseExpr();
         if (!st->expr) return nullptr;
 
-        // 绘图属性（顶层逗号分隔）：**在分号之前**（语料实证 `A:MA(C,5),COLORRED;`，
-        // `;,` 形式 0 例）。':=' 也容忍（语料里有 `X:=REF(...),NODRAW;` 的写法）。
-        // 允许**末尾逗号**（语料实证 `A:PLOYLINE(1,A),COLORBROWN,;`）。
+        if (!ParseAttrs(*st)) return nullptr;
+        if (!Expect(TokenType::kSemicolon, "';'")) return nullptr;
+        return st;
+    }
+
+    // 绘图属性（顶层逗号分隔）：**在分号之前**（语料实证 `A:MA(C,5),COLORRED;`，
+    // `;,` 形式 0 例）。':=' 也容忍（语料里有 `X:=REF(...),NODRAW;` 的写法）。
+    // 允许**末尾逗号**（语料实证 `A:PLOYLINE(1,A),COLORBROWN,;`）。
+    bool ParseAttrs(Stmt& st) {
         while (CurType() == TokenType::kComma) {
             Advance();
             if (CurType() == TokenType::kSemicolon) break;   // 尾逗号：属性列表结束
             DrawAttr attr;
             if (CurType() != TokenType::kIdentifier) {
                 Fail("绘图属性应为标识符");
-                return nullptr;
+                return false;
             }
             attr.name = Cur().text;
             Advance();
@@ -128,15 +152,12 @@ private:
                     first = false;
                     Advance();
                 }
-                if (!Expect(TokenType::kRParen, "')'")) return nullptr;
+                if (!Expect(TokenType::kRParen, "')'")) return false;
                 attr.argument = arg;
             }
-            st->attrs.push_back(attr);
+            st.attrs.push_back(attr);
         }
-
-        if (!Expect(TokenType::kSemicolon, "';'")) return nullptr;
-
-        return st;
+        return true;
     }
 
     // ---------------- 表达式（按优先级分层） ----------------

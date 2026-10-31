@@ -28,6 +28,7 @@
 #include "DrawCommand.h"
 #include "IndicatorCatalog.h"
 #include "CostDistribution.h"
+#include "formula_host/FormulaHost.h"   // 用户公式（DSL）宿主状态
 
 namespace drawcmd { struct PaneMapping; }
 
@@ -119,6 +120,9 @@ public:
     static constexpr int kIdExportPng     = 2001;
     static constexpr int kIdModifyParam   = 2002;   // 指标右键菜单：修改指标参数
     static constexpr int kIdDeleteIndicator = 2003; // 指标右键菜单：删除指标
+    static constexpr int kIdFormulaManager = 2004;  // 公式：公式管理器
+    // 右键命中结果里表示「用户公式」的哨兵值（指标目录索引恒 >= 0，故用负值区分）
+    static constexpr int kHitFormula      = -2;
 
     static std::string GetExeDir();
 
@@ -210,11 +214,12 @@ public:
 
     // 键盘命令面板（通达信"键盘精灵"）：候选既可以是"指标"，也可以是"标的"
     struct PaletteEntry {
-        int         kind = 0;    // 0 = 指标（index = 目录索引）；1 = 标的（股票/指数）
+        int         kind = 0;    // 0 = 指标（index = 目录索引）；1 = 标的（股票/指数）；2 = 用户公式
         int         index = 0;
         std::wstring symbol;     // kind=1：代码，如 sh600000
-        std::wstring name;       // kind=1：中文名
+        std::wstring name;       // kind=1：中文名；kind=2：公式显示名
         std::wstring abbrev;     // kind=1：拼音缩写
+        bool        uf_main = false;  // kind=2：用户公式是否主图叠加
     };
 
     // 筹码分布（CYQ）状态：开关 + 缓存（symbol 切换时由 IndicatorManager 重算）
@@ -234,6 +239,9 @@ public:
     int                     palette_sel = 0;
 
     CostState               cost;                      // 筹码分布状态
+
+    // 用户公式（DSL）：键盘精灵 MYF 开关；解析一次、随行情/换股重建
+    formula_host::FormulaState formula;
 
     // 右键框选缩放
     bool               sel_dragging = false;

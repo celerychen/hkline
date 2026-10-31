@@ -49,10 +49,16 @@ void Bind(Formula& formula, Binding& out) {
     out.slot_names.clear();
     out.slot_count = 0;
 
+    int draw_seq = 0;
     for (auto& stmt : formula.stmts) {
         if (!stmt) continue;
         // 语句左侧的名字占用一个槽位（同名复用）
-        stmt->slot = AllocSlot(out, stmt->name);
+        // 绘图语句（STICKLINE…）没有变量名：同名多条语句必须各自独立占槽位，
+        // 否则后一条会覆盖前一条的柱子。
+        const std::string key = (stmt->type == NodeType::kDraw)
+            ? stmt->name + "#" + std::to_string(draw_seq++)
+            : stmt->name;
+        stmt->slot = AllocSlot(out, key);
         // 右侧表达式里的引用绑定到已分配的槽位
         BindExpr(stmt->expr.get(), out);
     }

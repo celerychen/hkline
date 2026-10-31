@@ -12,6 +12,9 @@
 #include <cmath>
 #include <chrono>
 #include <cstring>
+#include <memory>
+#include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -19,6 +22,8 @@
 #include "dsl/Evaluator.h"
 #include "dsl/Lexer.h"
 #include "dsl/Parser.h"
+#include "dsl/Binder.h"
+#include "dsl/UserFormula.h"
 #include "indicators/fiv_ts/dsl/DslTable.h"
 
 using namespace dsl;
@@ -124,6 +129,68 @@ void CompareSeries(const char* what, const float* a, size_t a_len,
         }
     }
 }
+
+// 解析 + 求值（带用户公式解析器）
+bool EvalWith(const std::string& src, const Frame& frame, EvalResult& out,
+              dsl::UserFormulaResolver* res) {
+    Formula f;
+    ParseError pe;
+    if (!ParseSource(src, f, pe)) {
+        out.ok = false;
+        out.message = "语法错误: " + pe.message;
+        out.line = pe.line;
+        return false;
+    }
+    Evaluator ev(frame, f);
+    ev.SetResolver(res);
+    return ev.Run(out);
+}
+
+// 内存 stub 解析器：用硬编码的「公式名 -> 源码 + 参数默认值」模拟公式库。
+// 用于验证引用引擎（Evaluator 只依赖 dsl::UserFormulaResolver 抽象）。
+class StubResolver : public dsl::UserFormulaResolver {
+public:
+    struct Entry { std::string source; std::vector<std::pair<std::string, float>> params; };
+    std::map<std::string, Entry> reg;
+
+    const dsl::CompiledFormula* Resolve(const std::string& name,
+                                        dsl::ResolveStatus* st) override {
+        std::string up = name;
+        for (char& c : up) if (c >= 'a' && c <= 'z') c = (char)(c - 32);
+        if (st) *st = dsl::ResolveStatus::Ok;
+        auto it = cache_.find(up);
+        if (it != cache_.end()) return it->second.get();
+        if (compiling_.count(up)) { if (st) *st = dsl::ResolveStatus::Cycle; return nullptr; }
+        compiling_.insert(up);
+
+        auto rit = reg.find(up);
+        if (rit == reg.end()) { compiling_.erase(up); if (st) *st = dsl::ResolveStatus::NotFound; return nullptr; }
+
+        dsl::ParseError pe;
+        auto cf = std::make_unique<dsl::CompiledFormula>();
+        cf->name = up;
+        if (!ParseSource(rit->second.source, cf->formula, pe)) {
+            compiling_.erase(up); if (st) *st = dsl::ResolveStatus::BadSource; return nullptr;
+        }
+        dsl::Bind(cf->formula, cf->binding);
+        cf->param_defaults = rit->second.params;
+        dsl::ExtractOutputs(cf->formula, cf->output_names);
+
+        std::vector<std::string> refs;
+        dsl::CollectFormulaRefs(cf->formula, refs);
+        for (const auto& r : refs) {
+            dsl::ResolveStatus ds = dsl::ResolveStatus::Ok;
+            if (!Resolve(r, &ds)) { compiling_.erase(up); if (st) *st = ds; return nullptr; }
+        }
+        dsl::CompiledFormula* p = cf.get();
+        cache_[up] = std::move(cf);
+        compiling_.erase(up);
+        return p;
+    }
+private:
+    std::map<std::string, std::unique_ptr<dsl::CompiledFormula>> cache_;
+    std::set<std::string> compiling_;
+};
 
 }  // namespace
 
@@ -465,6 +532,96 @@ int main() {
         const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count() / loops;
         std::printf("  5 条输出线（%d 根）: %.4f ms/次\n", n, ms);
         Check("单次求值 < 1ms", ms < 1.0);
+    }
+
+    // ---------------- 13. 公式引用（引用其他公式）----------------
+    std::printf("\n=== 13. 公式引用（引用其他公式）===\n");
+    {
+        StubResolver res;
+        // MYMA: 序列参数 P1（数据）+ 标量周期 P2；P2 默认 10
+        res.reg["MYMA"]  = { "OUT:MA(P1,P2);", {{"P1", 0.f}, {"P2", 10.f}} };
+        // MYMA2: 通达信式 —— 数据来自内部 CLOSE，只暴露周期参数 P1（默认 10）
+        res.reg["MYMA2"] = { "OUT:MA(CLOSE,P1);", {{"P1", 10.f}} };
+        // MYKDJ: 多输出，无参数（数据来自内部 CLOSE）
+        res.reg["MYKDJ"] = { "K:MA(C,9); D:MA(C,3);", {} };
+        // 循环引用 A<->B
+        res.reg["AREF"]  = { "X:=BREF();", {} };
+        res.reg["BREF"]  = { "Y:=AREF();", {} };
+
+        EvalResult r, oracle;
+
+        // 13.1 序列参数 + 显式周期
+        Check("MYMA(CLOSE,5) 解析", EvalWith("X:=MYMA(CLOSE,5);", frame, r, &res));
+        Eval("X:=MA(CLOSE,5);", frame, oracle);
+        CompareSeries("  MYMA(CLOSE,5)==MA(CLOSE,5)",
+                      r.data_of("X"), r.length_of("X"),
+                      oracle.data_of("X"), oracle.length_of("X"));
+
+        // 13.2 指定输出线 MYMA.OUT(...)
+        Check("MYMA.OUT(CLOSE,5) 解析", EvalWith("X:=MYMA.OUT(CLOSE,5);", frame, r, &res));
+        CompareSeries("  MYMA.OUT==MA(CLOSE,5)",
+                      r.data_of("X"), r.length_of("X"),
+                      oracle.data_of("X"), oracle.length_of("X"));
+
+        // 13.3 省略周期 -> 用默认参数（P2=10）
+        Check("MYMA(CLOSE) 解析（默认 P2=10）", EvalWith("X:=MYMA(CLOSE);", frame, r, &res));
+        Eval("X:=MA(CLOSE,10);", frame, oracle);
+        CompareSeries("  MYMA(CLOSE)==MA(CLOSE,10)",
+                      r.data_of("X"), r.length_of("X"),
+                      oracle.data_of("X"), oracle.length_of("X"));
+
+        // 13.4 序列参数本身也是表达式
+        Check("MYMA(MA(C,2),5) 解析", EvalWith("X:=MYMA(MA(C,2),5);", frame, r, &res));
+        Eval("X:=MA(MA(C,2),5);", frame, oracle);
+        CompareSeries("  MYMA(MA(C,2),5)==MA(MA(C,2),5)",
+                      r.data_of("X"), r.length_of("X"),
+                      oracle.data_of("X"), oracle.length_of("X"));
+
+        // 13.5 通达信式：数据来自内部 CLOSE，只传周期
+        Check("MYMA2(5) 解析", EvalWith("X:=MYMA2(5);", frame, r, &res));
+        Eval("X:=MA(CLOSE,5);", frame, oracle);
+        CompareSeries("  MYMA2(5)==MA(CLOSE,5)",
+                      r.data_of("X"), r.length_of("X"),
+                      oracle.data_of("X"), oracle.length_of("X"));
+        Check("MYMA2(20) 解析", EvalWith("X:=MYMA2(20);", frame, r, &res));
+        Eval("X:=MA(CLOSE,20);", frame, oracle);
+        CompareSeries("  MYMA2(20)==MA(CLOSE,20)",
+                      r.data_of("X"), r.length_of("X"),
+                      oracle.data_of("X"), oracle.length_of("X"));
+
+        // 13.6 多输出选择
+        Check("MYKDJ.K() 解析", EvalWith("X:=MYKDJ.K();", frame, r, &res));
+        Eval("X:=MA(C,9);", frame, oracle);
+        CompareSeries("  MYKDJ.K()==MA(C,9)",
+                      r.data_of("X"), r.length_of("X"),
+                      oracle.data_of("X"), oracle.length_of("X"));
+        Check("MYKDJ.D() 解析", EvalWith("X:=MYKDJ.D();", frame, r, &res));
+        Eval("X:=MA(C,3);", frame, oracle);
+        CompareSeries("  MYKDJ.D()==MA(C,3)",
+                      r.data_of("X"), r.length_of("X"),
+                      oracle.data_of("X"), oracle.length_of("X"));
+
+        // 13.7 循环引用：直接解析应返回 Cycle
+        {
+            dsl::ResolveStatus st = dsl::ResolveStatus::Ok;
+            const dsl::CompiledFormula* cf = res.Resolve("AREF", &st);
+            Check("AREF 循环引用 -> null", cf == nullptr);
+            Check("  status==Cycle", st == dsl::ResolveStatus::Cycle);
+        }
+        // 13.8 循环引用：求值报错
+        EvalResult rcyc;
+        Check("AREF() 求值报循环引用", !EvalWith("X:=AREF();", frame, rcyc, &res));
+        Check("  信息含'循环引用'", rcyc.message.find("循环引用") != std::string::npos);
+
+        // 13.9 引用不存在的公式：求值报错
+        EvalResult rmiss;
+        Check("NOPE() 求值报不存在", !EvalWith("X:=NOPE();", frame, rmiss, &res));
+        Check("  信息含'不存在'", rmiss.message.find("不存在") != std::string::npos);
+
+        // 13.10 引用不存在的输出线：求值报错
+        EvalResult rbad;
+        Check("MYMA.ZZZ(CLOSE,5) 报错", !EvalWith("X:=MYMA.ZZZ(CLOSE,5);", frame, rbad, &res));
+        Check("  信息含'无输出'", rbad.message.find("无输出") != std::string::npos);
     }
 
     std::printf("\n========================================\n");

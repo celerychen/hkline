@@ -681,4 +681,19 @@ void OpsRefxv(const DslCtx& ctx, const Arg* args, int argc, float* out, int n) {
     }
 }
 
+// STICKLINE(COND, PRICE1, PRICE2, WIDTH, EMPTY)：条件柱线
+//
+// 通达信语义：COND 为真时，在 PRICE1..PRICE2 之间画一根柱（WIDTH 控制粗细，
+// EMPTY=0 实心 / 1 空心）。本引擎的绘制层是「基线 + 数值」的柱状线，
+// 故这里产出：COND 为真 -> 取 PRICE2（基线取 0，与通达信里 P1 恒为 0 的
+// 主流写法一致），为假 -> NaN（该根不画，柱子自然断开）。
+void OpsStickline(const DslCtx& ctx, const Arg* args, int argc, float* out, int n) {
+    FillNan(out, n);
+    if (argc < 3 || n <= 0) return;
+    for (int i = 0; i < n; ++i) {
+        const float cond = ctx.At(args[0], i);
+        if (cond == cond && cond != 0.f) out[i] = ctx.At(args[2], i);
+    }
+}
+
 }  // namespace fivts_dsl

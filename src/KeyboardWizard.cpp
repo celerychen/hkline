@@ -1,6 +1,7 @@
 #include "KeyboardWizard.h"
 #include "IndicatorManager.h"
 #include "SymbolIndex.h"
+#include "FormulaManager.h"
 #include <cwctype>
 
 namespace keyboard_wizard {
@@ -34,6 +35,17 @@ void Rebuild(AppState& state) {
         state.palette_matches.push_back(std::move(item));
     }
 
+    // 用户公式（DSL）：键盘精灵也能按名字调出用户写的指标
+    const std::vector<int> uformulas = formula_manager::SearchFormulas(state.palette_text);
+    for (int i : uformulas) {
+        PaletteEntry item;
+        item.kind    = 2;
+        item.index   = i;
+        item.name    = formula_manager::FormulaDisplayName(i);
+        item.uf_main = formula_manager::FormulaIsMain(i);
+        state.palette_matches.push_back(std::move(item));
+    }
+
     if (state.palette_sel < 0) state.palette_sel = 0;
     if (state.palette_sel >= (int)state.palette_matches.size())
         state.palette_sel = (int)state.palette_matches.size() - 1;
@@ -46,6 +58,22 @@ void Rebuild(AppState& state) {
         for (size_t i = 0; i < state.palette_matches.size(); ++i) {
             const PaletteEntry& item = state.palette_matches[i];
             if (item.kind != 0 || item.index != exact_indicator) continue;
+            if (i != 0) {
+                PaletteEntry lifted = item;
+                state.palette_matches.erase(state.palette_matches.begin() + (long)i);
+                state.palette_matches.insert(state.palette_matches.begin(), std::move(lifted));
+            }
+            state.palette_sel = 0;
+            break;
+        }
+    }
+
+    // 用户公式精确命中同样提到第一位
+    const int exact_uf = formula_manager::FindFormulaByName(state.palette_text);
+    if (exact_uf >= 0) {
+        for (size_t i = 0; i < state.palette_matches.size(); ++i) {
+            const PaletteEntry& item = state.palette_matches[i];
+            if (item.kind != 2 || item.index != exact_uf) continue;
             if (i != 0) {
                 PaletteEntry lifted = item;
                 state.palette_matches.erase(state.palette_matches.begin() + (long)i);
@@ -85,6 +113,8 @@ void PaletteConfirm(AppState& state) {
         if (picked.kind == 1) {
             std::string code(picked.symbol.begin(), picked.symbol.end());
             indicator_manager::SwitchSymbol(state, code);
+        } else if (picked.kind == 2) {
+            formula_manager::ApplyUserFormulaByIndex(&state, picked.index);
         } else {
             indicator_manager::ActivateIndicator(state, picked.index);
         }
