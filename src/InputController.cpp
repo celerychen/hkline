@@ -301,6 +301,45 @@ LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         ScreenToClient(hwnd, &pt);
         int delta = GET_WHEEL_DELTA_WPARAM(wp);
         float factor = (delta > 0) ? 1.15f : (1.f / 1.15f);
+        // Ctrl + 滚轮 = 垂直(价格轴)缩放，锚定光标处价格；普通滚轮 = 水平(时间轴)缩放。
+        if (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) {
+            if (!state.sub_rects.empty() &&
+                (int)pt.y >= (int)state.sub_rects[0].top) {
+                // 光标落在副图区：缩放对应副图 Y 轴
+                for (size_t i = 0; i < state.sub_rects.size(); ++i) {
+                    const PaneRect& r = state.sub_rects[i];
+                    if ((int)pt.y >= (int)r.top && (int)pt.y <= (int)r.bottom) {
+                        const float vmin0 = (i + 1 < state.pane_maps.size())
+                                                ? state.pane_maps[i + 1].vmin
+                                                : 0.f;
+                        const float vmax0 = (i + 1 < state.pane_maps.size())
+                                                ? state.pane_maps[i + 1].vmax
+                                                : 1.f;
+                        float nmin = 0.f, nmax = 0.f;
+                        VZoomRange(r.top, r.bottom, vmin0, vmax0, (float)pt.y, factor,
+                                   nmin, nmax);
+                        if ((size_t)i >= state.sub_zoom_min.size()) {
+                            state.sub_zoom_min.resize(state.sub_rects.size(), 0.f);
+                            state.sub_zoom_max.resize(state.sub_rects.size(), 1.f);
+                            state.sub_zoomed.resize(state.sub_rects.size(), 0);
+                        }
+                        state.sub_zoom_min[i] = nmin;
+                        state.sub_zoom_max[i] = nmax;
+                        state.sub_zoomed[i]  = 1;
+                        InvalidateRect(hwnd, nullptr, FALSE);
+                        return 0;
+                    }
+                }
+            } else if ((int)pt.y >= (int)state.main_pane.top &&
+                       (int)pt.y <= (int)state.main_pane.bottom) {
+                // 主图区：缩放主图价格轴（Ctrl+滚轮即垂直缩放，不必精确落在右轴条带）
+                state.view().VZoomAtPixel((float)pt.y, factor);
+                indicator_manager::RebuildCost(state);
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            // 不在任何 pane 内：退回普通水平缩放
+        }
         ZoomKeepingCursor(state, (float)pt.x, factor);
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
@@ -686,6 +725,31 @@ LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
+    }
+
+    case WM_SETCURSOR: {
+        // 鼠标悬停在右侧价格轴条带（主图或副图）上方时，显示竖向缩放光标，
+        // 提示「这里可以上下拖动做垂直缩放」（普通箭头则代表平移/十字光标）。
+        POINT pt; GetCursorPos(&pt); ScreenToClient(hwnd, &pt);
+        const float ax0 = (float)state.client_w - AppState::kAxisRight;
+        const float ax1 = (float)state.client_w;
+        const bool over_axis = (pt.x >= (int)ax0 && pt.x <= (int)ax1);
+        bool in_pane = ((int)pt.y >= (int)state.main_pane.top &&
+                        (int)pt.y <= (int)state.main_pane.bottom);
+        if (!in_pane && !state.sub_rects.empty()) {
+            for (size_t i = 0; i < state.sub_rects.size(); ++i) {
+                const PaneRect& r = state.sub_rects[i];
+                if ((int)pt.y >= (int)r.top && (int)pt.y <= (int)r.bottom) {
+                    in_pane = true;
+                    break;
+                }
+            }
+        }
+        if (over_axis && in_pane) {
+            SetCursor(LoadCursor(nullptr, IDC_SIZENS));
+            return TRUE;          // 已处理，阻止 DefWindowProc 复位成箭头
+        }
+        break;                    // 交给 DefWindowProc（默认箭头）
     }
 
     case WM_PAINT: {

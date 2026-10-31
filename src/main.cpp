@@ -74,6 +74,12 @@ static bool ParseAsciiArg(const wchar_t* name, std::string& out_value) {
 static bool ParseCode(std::string& out_code)   { return ParseAsciiArg(L"--code", out_code);   }
 static bool ParseVipdoc(std::string& out_root) { return ParseAsciiArg(L"--vipdoc", out_root); }
 
+// 纯开关 flag：命令行里出现该 token 即返回 true（无需 =value），用于 --simvzoom 等。
+static bool ParseFlag(const wchar_t* name) {
+    const wchar_t* cmd = GetCommandLineW();
+    return (cmd != nullptr) ? (wcsstr(cmd, name) != nullptr) : false;
+}
+
 // 整数参数：--cursor N（自动化验证：把光标定位到指定根后再出图）
 static bool ParseIntArg(const wchar_t* name, int& out_value) {
     const wchar_t* cmd = GetCommandLineW();
@@ -561,6 +567,43 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
                                   svset_index, svset_min, svset_max, state.sub_zoom_min.size());
         } else if (dump_mode) {
             printf("[svset] index %d out of range (n=%zu)\n", svset_index, state.sub_zoom_min.size());
+        }
+    }
+
+    // headless 回归：--simvzoom 用合成消息驱动 InputController，
+    // 验证「左键在右侧价格轴条带上下拖动」是否真能触发主图垂直缩放（不需要真实窗口）。
+    {
+        if (ParseFlag(L"--simvzoom")) {
+            const float cw = 1200.f, ch = 700.f;   // 固定窗口尺寸（仅用于布局，避免依赖真实 WM_SIZE）
+            state.client_w = cw;
+            state.client_h = ch;
+            indicator_manager::LayoutPanes(state, cw, ch);
+            HWND fake = (HWND)0x1234;
+            const int ax = (int)cw - 30;            // 价格轴条带内（w-64 .. w）
+            const float mid = state.main_pane.top +
+                             (state.main_pane.bottom - state.main_pane.top) * 0.5f;
+            const int ay = (int)mid;
+            const float lo0 = state.view().PriceMin();
+            const float hi0 = state.view().PriceMax();
+            // —— 路径①：左键在右轴条带按下 → 上拖 40px → 抬起 ——
+            input_controller::HandleMessage(fake, WM_LBUTTONDOWN, 0, MAKELPARAM(ax, ay));
+            const bool down_zoom = state.vzoom_dragging;
+            input_controller::HandleMessage(fake, WM_MOUSEMOVE, 0, MAKELPARAM(ax, ay - 40)); // 上拖=放大
+            const float lo1 = state.view().PriceMin();
+            const float hi1 = state.view().PriceMax();
+            input_controller::HandleMessage(fake, WM_LBUTTONUP, 0, MAKELPARAM(ax, ay - 40));
+            printf("[simvzoom] fixed cw=%.0f main_pane=[%.0f,%.0f] drag-hit=%d\n",
+                   cw, state.main_pane.top, state.main_pane.bottom, (int)down_zoom);
+            printf("[simvzoom] drag range [%.4f,%.4f] -> [%.4f,%.4f] zoomed=%d\n",
+                   lo0, hi0, lo1, hi1, (int)state.view().PriceZoomed());
+            // —— 路径②：Ctrl + 滚轮（光标落在主图区中部）垂直缩放 ——
+            const float wy = mid;
+            input_controller::HandleMessage(fake, WM_MOUSEWHEEL,
+                                           MAKEWPARAM(MK_CONTROL, 120),
+                                           MAKELPARAM(ax, (int)wy));
+            printf("[simwheel] after Ctrl+wheel-up range [%.4f,%.4f] zoomed=%d\n",
+                   state.view().PriceMin(), state.view().PriceMax(),
+                   (int)state.view().PriceZoomed());
         }
     }
 
