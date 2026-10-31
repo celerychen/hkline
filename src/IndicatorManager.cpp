@@ -117,11 +117,14 @@ void RebuildAllIndicators(AppState& state) {
 }
 
 // 用户公式（DSL）：开启且已解析时，用当前行情重算并映射成绘制层 Result
+// （每条公式独立求值，互不干扰；支持多条公式并存）
 void RebuildFormula(AppState& state) {
-    if (!state.formula.enabled || !state.formula.parsed_ok) return;
     auto md = state.LockMarketData();
     if (!md || md->frame.close.empty()) return;
-    formula_host::RebuildFormula(state.formula, md->frame);
+    for (auto& f : state.formulas) {
+        if (f.enabled && f.parsed_ok)
+            formula_host::RebuildFormula(f, md->frame);
+    }
 }
 
 void RebuildCatalog(AppState& state, int catalog) {
@@ -217,25 +220,59 @@ void LayoutPanes(AppState& state, int w, int h) {
     const float gap    = 4.f;
     const float usable = (float)h - AppState::kAxisBottom;
     int   sub_count = (int)state.sub_panes.size();
-    // 用户公式作为子图时，额外占一个子图位（与指标子图共用同一套布局/裁剪/图例）
-    if (state.formula.enabled && !state.formula.placement_main) ++sub_count;
+    // 用户公式：每条「非主图叠加」公式各占一个子图位（与指标子图共用布局/裁剪/图例）
+    for (const auto& f : state.formulas)
+        if (f.enabled && !f.placement_main) ++sub_count;
 
-    float main_ratio = 1.f;
-    if (sub_count == 1)      main_ratio = 0.62f;
-    else if (sub_count == 2) main_ratio = 0.52f;
-    else if (sub_count >= 3) main_ratio = 0.42f;
+    // 副图权重数组与数量对齐（新增/移除副图时按需扩展或截断，尽量保留已有比例；
+    // 权重恒归一化为和=1，这样高度 = sub_total * weight，便于分隔条拖拽只重分配相邻两格）
+    if ((int)state.sub_weights.size() != sub_count) {
+        std::vector<float> old = std::move(state.sub_weights);
+        state.sub_weights.assign((size_t)sub_count, 1.f);
+        const int old_n = (int)old.size();
+        for (int i = 0; i < sub_count && i < old_n; ++i) state.sub_weights[i] = old[i];
+    }
+    {   // 归一化，保证权重和=1
+        float W = 0.f;
+        for (float x : state.sub_weights) W += x;
+        if (W <= 0.f) { for (float& x : state.sub_weights) x = 1.f; W = (float)sub_count; }
+        for (float& x : state.sub_weights) x /= W;
+    }
+
+    // 副图手动量程数组与数量对齐（保留已缩放项，新增项默认未缩放）
+    {
+        std::vector<float> zmin = std::move(state.sub_zoom_min);
+        std::vector<float> zmax = std::move(state.sub_zoom_max);
+        std::vector<char>  zed  = std::move(state.sub_zoomed);
+        state.sub_zoom_min.assign((size_t)sub_count, 0.f);
+        state.sub_zoom_max.assign((size_t)sub_count, 1.f);
+        state.sub_zoomed.assign((size_t)sub_count, 0);
+        const int old_n = (int)zmin.size();
+        for (int i = 0; i < sub_count && i < old_n; ++i) {
+            state.sub_zoom_min[i] = zmin[i];
+            state.sub_zoom_max[i] = zmax[i];
+            state.sub_zoomed[i]  = zed[i];
+        }
+    }
+
+    float main_frac;
+    if (state.main_split_set)      main_frac = state.main_split;
+    else if (sub_count == 1)       main_frac = 0.62f;
+    else if (sub_count == 2)       main_frac = 0.52f;
+    else if (sub_count >= 3)       main_frac = 0.42f;
+    else                           main_frac = 1.f;
 
     state.main_pane.top    = AppState::kTopBand;   // 让出顶部工具栏条带
-    state.main_pane.bottom = usable * main_ratio;
+    state.main_pane.bottom = usable * main_frac;
 
     state.sub_rects.assign((size_t)sub_count, PaneRect{});
     if (sub_count > 0) {
         const float sub_total = usable - state.main_pane.bottom - gap * (float)sub_count;
-        const float each = sub_total / (float)sub_count;
         float top = state.main_pane.bottom;
         for (int i = 0; i < sub_count; ++i) {
+            const float hh = sub_total * state.sub_weights[(size_t)i];   // 权重和=1 → 直接乘
             state.sub_rects[(size_t)i].top    = top + gap;
-            state.sub_rects[(size_t)i].bottom = state.sub_rects[(size_t)i].top + each;
+            state.sub_rects[(size_t)i].bottom = state.sub_rects[(size_t)i].top + hh;
             top = state.sub_rects[(size_t)i].bottom;
         }
     }

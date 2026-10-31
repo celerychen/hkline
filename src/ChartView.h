@@ -43,6 +43,15 @@ public:
     // 按可见区自动计算价格范围（含上下留白）
     void RecalcPriceRange();
 
+    // 主图价格轴手动量程（上下拖动缩放）：开启后 RecalcPriceRange 不再自动重算，
+    // 直到 ResetPriceRange。水平平移/缩放/换股都不会把它冲掉（与通达信一致：
+    // 手动缩放价格轴后，左右拖动 K 线时价格尺度保持不变）。
+    void  SetPriceRange(float lo, float hi);   // 直接设定手动量程（zoomed=true）
+    void  ResetPriceRange();                    // 退回自动量程
+    bool  PriceZoomed() const { return price_zoomed_; }
+    // 以 yAnchor 处价格为锚点，沿价格轴缩放 factor 倍（>1 放大→量程变窄；<1 缩小）
+    void  VZoomAtPixel(float yAnchor, float factor);
+
     float PriceMin() const { return priceMin_; }
     float PriceMax() const { return priceMax_; }
     float BarWidth() const { return barWidth_; }
@@ -77,6 +86,10 @@ private:
     float priceMin_ = 0.f, priceMax_ = 1.f;
     float crossX_ = 0.f, crossY_ = 0.f;
     bool  hasCross_ = false;
+
+    // 主图价格轴手动量程（垂直缩放）：zoomed 时 priceMin_/priceMax_ 由下面这对缓存驱动
+    bool  price_zoomed_  = false;
+    float price_zoom_min_ = 0.f, price_zoom_max_ = 1.f;
 
     static constexpr float kAbsMinBarWidth = 0.02f;   // 绝对下限（数据极少时兜底）
     static constexpr float kMaxBarWidth = 60.f;

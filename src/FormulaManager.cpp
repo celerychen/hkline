@@ -514,17 +514,29 @@ void ApplyFormula(AppState* state, const FormulaDef& def) {   // 公开接口（
         MessageBoxW(nullptr, L"应用失败：公式内容为空", L"公式管理器", MB_ICONWARNING);
         return;
     }
-    if (!formula_host::ParseFormula(state->formula, def.source)) {
-        MessageBoxW(nullptr, U2W("应用失败：" + state->formula.parse_error).c_str(),
+    formula_host::FormulaState f;
+    if (!formula_host::ParseFormula(f, def.source)) {
+        MessageBoxW(nullptr, U2W("应用失败：" + f.parse_error).c_str(),
                     L"公式管理器", MB_ICONWARNING);
         return;
     }
-    state->formula.enabled      = state->formula.parsed_ok;
-    state->formula.placement_main = def.main;
-    state->formula.def_name     = def.name;      // 右键「修改参数」据此回读定义
-    state->formula.user_params.clear();
-    for (const auto& p : def.params) state->formula.user_params[p.name] = p.def;
-    // 应用后立刻用当前行情求值，否则 state.formula.result 为空 -> 图上不画线
+    f.enabled         = f.parsed_ok;
+    f.placement_main  = def.main;
+    f.def_name        = def.name;      // 右键「修改参数」据此回读定义
+    f.user_params.clear();
+    for (const auto& p : def.params) f.user_params[p.name] = p.def;
+    // 同名公式已应用则原地更新（避免重复开副图），否则追加一条 → 各自独立副图（任务 #80）
+    for (auto& existing : state->formulas) {
+        if (existing.def_name == def.name) {
+            existing = std::move(f);
+            indicator_manager::RebuildFormula(*state);
+            indicator_manager::LayoutPanes(*state, state->client_w, state->client_h);
+            if (state->hwnd) InvalidateRect(state->hwnd, nullptr, FALSE);
+            return;
+        }
+    }
+    state->formulas.push_back(std::move(f));
+    // 应用后立刻用当前行情求值，否则 result 为空 -> 图上不画线
     indicator_manager::RebuildFormula(*state);
     // 重新分配子图矩形：公式作为新子图需要独立的一格（否则 BuildFrame 读
     // state.sub_rects 越界，会把线画到成交量等已有子图上）。在 BuildFrame 顶部
@@ -554,8 +566,10 @@ bool FindFormulaDef(const std::string& name, FormulaDef& out) {
 
 void EditCurrentFormula(HWND owner, AppState* state) {
     if (!state) return;
+    const int idx = state->context_formula_index;
+    if (idx < 0 || idx >= (int)state->formulas.size()) return;
     FormulaDef d;
-    if (!FindFormulaDef(state->formula.def_name, d)) {
+    if (!FindFormulaDef(state->formulas[(size_t)idx].def_name, d)) {
         // 图上挂的公式在库里找不到了（被删），退回管理器让用户重新挑一个
         RunFormulaManager(owner, state);
         return;
@@ -568,7 +582,11 @@ void EditCurrentFormula(HWND owner, AppState* state) {
 
 void RemoveCurrentFormula(AppState* state) {
     if (!state) return;
-    state->formula.enabled = false;        // 公式文件保留，可在管理器里重新应用
+    const int idx = state->context_formula_index;
+    if (idx < 0 || idx >= (int)state->formulas.size()) return;
+    state->formulas.erase(state->formulas.begin() + idx);   // 公式文件保留，可在管理器里重新应用
+    if (state->context_formula_index >= (int)state->formulas.size())
+        state->context_formula_index = -1;
     indicator_manager::LayoutPanes(*state, state->client_w, state->client_h);
     if (state->hwnd) InvalidateRect(state->hwnd, nullptr, FALSE);
 }

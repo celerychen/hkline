@@ -23,6 +23,12 @@ namespace formula_host {
 
 // 公式宿主状态：解析一次，求值多次（随行情 / 换股 / 缩放重建）
 struct FormulaState {
+    FormulaState() = default;
+    FormulaState(FormulaState&&) noexcept = default;
+    FormulaState& operator=(FormulaState&&) noexcept = default;
+    FormulaState(const FormulaState&) = delete;
+    FormulaState& operator=(const FormulaState&) = delete;
+
     bool   enabled        = false;   // 是否绘制（键盘精灵 MYF 开关）
     bool   placement_main = false;   // false=子图（默认，MACD 友好），true=主图叠加
     bool   parsed_ok      = false;

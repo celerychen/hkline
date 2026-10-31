@@ -149,10 +149,34 @@ public:
 
     int                client_w = 1280, client_h = 720;
     PaneRect           main_pane;
-    std::vector<PaneRect> sub_rects;          // 与 sub_panes 一一对应
+    std::vector<PaneRect> sub_rects;          // 与 sub_panes + 非主图公式副图一一对应
+
+    // 副图高度可拖拽缩放（任务 #82）
+    std::vector<float> sub_weights;           // 副图相对权重，与 sub_rects 同序，权重和恒为 1
+    float              main_split = 0.f;      // 主图占可用高度比例；0=用默认 main_ratio（未手动调过）
+    bool               main_split_set = false;
+    bool               resizing = false;      // 正在拖动某条分隔条
+    int                resize_index = -1;     // 分隔条序号：0=主图/副图0 之间；k=副图[k-1]/副图[k] 之间
+    float              resize_start_y = 0.f;  // 拖拽起点 Y（像素）
 
     bool               dragging = false;
     int                drag_last_x = 0;
+
+    // 主图价格轴垂直拖动缩放（任务 #79）：左键在右侧价格轴条带上下拖动触发
+    bool               vzoom_dragging = false;       // 正在垂直缩放主图价格轴
+    float              vzoom_start_y = 0.f;          // 拖拽起点 Y（像素）
+    float              vzoom_price_min0 = 0.f;       // 拖拽起点处的量程（基准，避免累积漂移）
+    float              vzoom_price_max0 = 0.f;
+
+    // 副图（指标副图 + 公式副图）垂直拖动缩放（任务 #83）：左键在副图右侧价格轴条带上下拖动触发
+    bool               sub_vzoom_dragging = false;   // 正在垂直缩放某副图 Y 轴
+    int                sub_vzoom_index = -1;         // 被缩放的副图下标（与 sub_rects 同序）
+    float              sub_vzoom_start_y = 0.f;      // 拖拽起点 Y（像素）
+    float              sub_vzoom_vmin0 = 0.f;        // 拖拽起点处的量程（基准，避免累积漂移）
+    float              sub_vzoom_vmax0 = 0.f;
+    std::vector<float> sub_zoom_min;                 // 与 sub_rects 同序；zoomed 时作为手动量程下界
+    std::vector<float> sub_zoom_max;                 // 上界
+    std::vector<char>  sub_zoomed;                   // 是否处于手动量程
 
     int                period = kPeriodDay;
 
@@ -165,6 +189,7 @@ public:
     std::vector<indicator_catalog::ParamSet> indicator_params;
     int                param_panel_catalog = -1;        // 参数面板聚焦的指标（<0 不显示）
     int                context_catalog = -1;            // 右键菜单当前针对的指标（<0 无）
+    int                context_formula_index = -1;       // 右键菜单当前针对的"用户公式"下标（<0 无）
 
     // 参数输入框的编辑态（用户可直接键入数值）
     int                param_edit_row = -1;             // 正在编辑的参数行（-1 无）
@@ -240,8 +265,10 @@ public:
 
     CostState               cost;                      // 筹码分布状态
 
-    // 用户公式（DSL）：键盘精灵 MYF 开关；解析一次、随行情/换股重建
-    formula_host::FormulaState formula;
+    // 用户公式（DSL）：键盘精灵 MYF 开关；解析一次、随行情/换股重建。
+    // 改为 vector：每条"自编公式"各自占用一个独立副图（或主图叠加位），
+    // 互不覆盖（任务 #80）。同名公式重应用会原地更新，不重复开副图。
+    std::vector<formula_host::FormulaState> formulas;
 
     // 右键框选缩放
     bool               sel_dragging = false;

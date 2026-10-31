@@ -19,6 +19,16 @@ namespace formula_host {
 using indicator_catalog::LineStyle;
 
 namespace {
+// UTF-8 字符串 -> 宽字符（用于把公式名等 ASCII/中文标签喂给 D2D 文本接口）。
+static std::wstring Utf8ToWide(const std::string& text) {
+    if (text.empty()) return std::wstring{};
+    const int need = MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, nullptr, 0);
+    if (need <= 1) return std::wstring{};
+    std::wstring out(need - 1, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, &out[0], need);
+    return out;
+}
+
 // 用户公式解析缓存（按名编译 + 依赖图 + 环检测），被引用公式时按需查。
 // 公式被保存 / 删除后由 FormulaManager 的变更回调清掉，避免引用旧版本。
 static FormulaDepCache g_dep_cache;
@@ -223,7 +233,9 @@ void BuildResult(FormulaState& state, const dsl::EvalResult& out) {
         ++color_idx;
     }
 
-    res.title          = L"公式";
+    // 副图标题显示公式名（而非硬编码"公式"）；名为空时回退到默认标签。
+    res.title          = state.def_name.empty() ? std::wstring(L"公式")
+                                                : Utf8ToWide(state.def_name);
     res.show_zero_line = any_bar;     // MACD 这类有柱子 -> 画 0 轴线
     res.baseline       = 0.f;
     res.axis_format    = indicator_catalog::AxisFormat::Default;

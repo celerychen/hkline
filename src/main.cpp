@@ -8,6 +8,7 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <cstdio>
+#include <cstdlib>
 #include <cwctype>
 #include <string>
 #include <vector>
@@ -87,6 +88,20 @@ static bool ParseIntArg(const wchar_t* name, int& out_value) {
     return true;
 }
 
+// 浮点参数（取后续第一个 token）：--xxx 3.14
+static bool ParseFloatArg(const wchar_t* name, float& out_value) {
+    const wchar_t* cmd = GetCommandLineW();
+    const wchar_t* pos = (cmd != nullptr) ? wcsstr(cmd, name) : nullptr;
+    if (pos == nullptr) return false;
+    pos += wcslen(name);
+    while (*pos == L' ' || *pos == L'\t') ++pos;
+    wchar_t* endp = nullptr;
+    const float value = (float)wcstof(pos, &endp);
+    if (endp == pos) return false;
+    out_value = value;
+    return true;
+}
+
 static bool ParseIndicatorList(std::wstring& out_list) {
     const wchar_t* cmd = GetCommandLineW();
     const wchar_t* pos = (cmd != nullptr) ? wcsstr(cmd, L"--indicators") : nullptr;
@@ -156,12 +171,68 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     const bool has_cursor    = ParseIntArg(L"--cursor", cursor_override);
     int zoom_steps = 0;
     const bool has_zoom      = ParseIntArg(L"--zoom", zoom_steps);
+    // headless 回归：--vset <min> <max> 直接设定主图价格轴量程（验证垂直缩放渲染路径）
+    float vset_min = 0.f, vset_max = 0.f;
+    bool  has_vset = false;
+    {
+        const wchar_t* cmd = GetCommandLineW();
+        const wchar_t* pos = (cmd != nullptr) ? wcsstr(cmd, L"--vset") : nullptr;
+        if (pos) {
+            pos += 6;
+            while (*pos == L' ' || *pos == L'\t') ++pos;
+            wchar_t* e1 = nullptr;
+            const float a = (float)wcstof(pos, &e1);
+            if (e1 && e1 != pos) {
+                pos = e1;
+                while (*pos == L' ' || *pos == L'\t') ++pos;
+                wchar_t* e2 = nullptr;
+                const float b = (float)wcstof(pos, &e2);
+                if (e2 && e2 != pos) { vset_min = a; vset_max = b; has_vset = true; }
+            }
+        }
+    }
+    // headless 回归：--vzoom <factor> 在价格轴中点模拟一次垂直缩放（验证 VZoomAtPixel）
+    float vzoom_factor = 1.f;
+    const bool has_vzoom = ParseFloatArg(L"--vzoom", vzoom_factor);
     // headless 回归：--formula <NAME> 按名应用一条用户公式（验证跨公式引用）
     std::string formula_name;
     const bool has_formula   = ParseAsciiArg(L"--formula", formula_name);
     // headless 回归：--testformula <NAME> 模拟编辑器「测试公式」路径（自行构造 Evaluator）
     std::string testformula_name;
     const bool has_testformula = ParseAsciiArg(L"--testformula", testformula_name);
+    // headless 回归：--formulas A,B,C 同时应用多条用户公式（多副图并存验证）
+    std::string formulas_list;
+    const bool has_formulas    = ParseAsciiArg(L"--formulas", formulas_list);
+    // headless 回归：--svset <i> <min> <max> 直接设定第 i 个副图 Y 轴手动量程（验证副图垂直缩放，任务 #83）
+    int   svset_index = -1;
+    float svset_min = 0.f, svset_max = 0.f;
+    bool  has_svset = false;
+    {
+        const wchar_t* cmd = GetCommandLineW();
+        const wchar_t* pos = (cmd != nullptr) ? wcsstr(cmd, L"--svset") : nullptr;
+        if (pos) {
+            pos += 7;
+            while (*pos == L' ' || *pos == L'\t') ++pos;
+            wchar_t* e1 = nullptr;
+            const long a = (long)wcstol(pos, &e1, 10);
+            if (e1 && e1 != pos) {
+                pos = e1;
+                while (*pos == L' ' || *pos == L'\t') ++pos;
+                wchar_t* e2 = nullptr;
+                const float b = (float)wcstof(pos, &e2);
+                if (e2 && e2 != pos) {
+                    pos = e2;
+                    while (*pos == L' ' || *pos == L'\t') ++pos;
+                    wchar_t* e3 = nullptr;
+                    const float c = (float)wcstof(pos, &e3);
+                    if (e3 && e3 != pos) { svset_index = (int)a; svset_min = b; svset_max = c; has_svset = true; }
+                }
+            }
+        }
+    }
+    // headless 回归：--sweights a,b,c 设定各副图相对权重（验证副图高度布局，任务 #82）
+    std::string sweights_list;
+    const bool has_sweights = ParseAsciiArg(L"--sweights", sweights_list);
 
     // 加载本地数据；失败则生成假数据降级
     // ── 数据源优先级（11_ 方案 §5.3）──
@@ -285,11 +356,17 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
         if (formula_manager::FindFormulaDef(formula_name, fdef)) {
             formula_manager::ApplyFormula(&state, fdef);
             if (dump_mode) {
-                printf("[formula] applied: %s  enabled=%d\n",
-                       formula_name.c_str(), (int)state.formula.enabled);
+                // 找到刚应用的这条（按公式名匹配）
+                const formula_host::FormulaState* applied = nullptr;
+                for (const auto& f : state.formulas)
+                    if (f.def_name == formula_name) { applied = &f; break; }
+                const int enabled = applied ? (int)applied->enabled : 0;
+                printf("[formula] applied: %s  enabled=%d  total_formulas=%zu\n",
+                       formula_name.c_str(), enabled, state.formulas.size());
+                if (applied) {
                 // 数值校验：把每条输出线的有限值之和/最小/最大打印出来，
                 // 便于 headless 比对「引用版」与「等价内联版」是否逐值一致。
-                const auto& res = state.formula.result;
+                const auto& res = applied->result;
                 for (size_t li = 0; li < res.lines.size(); ++li) {
                     const auto& v = res.lines[li];
                     double sum = 0.0; long nfinite = 0;
@@ -317,6 +394,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
                         printf("[formula]      sample%s\n", sample);
                     }
                 }
+                }
             }
         } else if (dump_mode) {
             printf("[formula] not found: '%s' (len=%zu)\n", formula_name.c_str(), formula_name.size());
@@ -329,6 +407,32 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
                            d.name.c_str(), (t == 0) ? "TECH" : "SELECT", d.params.size());
             }
         }
+    }
+
+    // headless 回归：--formulas A,B,C 同时应用多条用户公式（验证多副图并存，任务 #80）
+    if (has_formulas && !formulas_list.empty()) {
+        formula_manager::RefreshUserFormulas();
+        std::string cur;
+        for (char ch : formulas_list) {
+            if (ch == ',') {
+                if (!cur.empty()) {
+                    formula_manager::FormulaDef fd;
+                    if (formula_manager::FindFormulaDef(cur, fd))
+                        formula_manager::ApplyFormula(&state, fd);
+                    else if (dump_mode)
+                        printf("[formulas] not found: '%s'\n", cur.c_str());
+                }
+                cur.clear();
+            } else cur += ch;
+        }
+        if (!cur.empty()) {
+            formula_manager::FormulaDef fd;
+            if (formula_manager::FindFormulaDef(cur, fd))
+                formula_manager::ApplyFormula(&state, fd);
+            else if (dump_mode)
+                printf("[formulas] not found: '%s'\n", cur.c_str());
+        }
+        if (dump_mode) printf("[formulas] applied %zu formula(s)\n", state.formulas.size());
     }
 
     // headless 回归：--testformula <NAME> 复现编辑器「测试公式」路径
@@ -403,10 +507,68 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
                               state.view().FirstVisibleIndex(), state.view().LastVisibleIndex());
     }
 
+    if (has_vset) {                       // 自动化验证：直接设定主图价格轴量程
+        state.view().SetPriceRange(vset_min, vset_max);
+        indicator_manager::RebuildCost(state);
+        if (dump_mode) printf("[vset] price range [%.4f, %.4f] zoomed=%d\n",
+                              vset_min, vset_max, (int)state.view().PriceZoomed());
+    }
+
+    if (has_vzoom) {                      // 自动化验证：在价格轴中点模拟一次垂直缩放
+        const float cy = state.main_pane.top +
+                        (state.main_pane.bottom - state.main_pane.top) * 0.5f;
+        const float lo0 = state.view().PriceMin();
+        const float hi0 = state.view().PriceMax();
+        state.view().VZoomAtPixel(cy, vzoom_factor);
+        indicator_manager::RebuildCost(state);
+        if (dump_mode) printf("[vzoom] factor=%.4f  range [%.4f,%.4f] -> [%.4f,%.4f] zoomed=%d\n",
+                              vzoom_factor, lo0, hi0,
+                              state.view().PriceMin(), state.view().PriceMax(),
+                              (int)state.view().PriceZoomed());
+    }
+
+    // headless 回归：--sweights a,b,c 设定各副图相对权重并重排（任务 #82）
+    if (has_sweights && !sweights_list.empty()) {
+        std::vector<float> ws;
+        std::string cur;
+        for (char ch : sweights_list) {
+            if (ch == ',') { if (!cur.empty()) { ws.push_back((float)std::atof(cur.c_str())); cur.clear(); } }
+            else cur += ch;
+        }
+        if (!cur.empty()) ws.push_back((float)std::atof(cur.c_str()));
+        if (!ws.empty()) {
+            state.sub_weights = ws;   // LayoutPanes 会按 sub_count 截断/补默认并归一化
+            indicator_manager::LayoutPanes(state, state.client_w, state.client_h);
+            if (dump_mode) {
+                printf("[sweights] set %zu weights ->", ws.size());
+                for (float w : state.sub_weights) printf(" %.3f", w);
+                printf("\n");
+                for (size_t i = 0; i < state.sub_rects.size(); ++i)
+                    printf("[sweights]   sub[%zu] top=%.1f bottom=%.1f h=%.1f\n",
+                           i, state.sub_rects[i].top, state.sub_rects[i].bottom,
+                           state.sub_rects[i].bottom - state.sub_rects[i].top);
+            }
+        }
+    }
+
+    // headless 回归：--svset <i> <min> <max> 设定第 i 个副图 Y 轴手动量程（任务 #83）
+    if (has_svset) {
+        if (svset_index >= 0 && (size_t)svset_index < state.sub_zoom_min.size()) {
+            state.sub_zoom_min[(size_t)svset_index] = svset_min;
+            state.sub_zoom_max[(size_t)svset_index] = svset_max;
+            state.sub_zoomed[(size_t)svset_index]  = 1;
+            if (dump_mode) printf("[svset] pane %d -> [%.4f, %.4f] (n=%zu)\n",
+                                  svset_index, svset_min, svset_max, state.sub_zoom_min.size());
+        } else if (dump_mode) {
+            printf("[svset] index %d out of range (n=%zu)\n", svset_index, state.sub_zoom_min.size());
+        }
+    }
+
     if (dump_mode) return painter::DumpFrame(state, dump_path);
 
     const wchar_t* cls = L"KLineChartWnd";
     WNDCLASS wc{};
+    wc.style         = CS_DBLCLKS;   // 需要双击消息（价格轴双击复位）
     wc.lpfnWndProc   = WndProc;
     wc.hInstance     = hInst;
     wc.hCursor       = LoadCursor(nullptr, IDC_ARROW);

@@ -9,6 +9,7 @@
 #include "CapitalStore.h"
 #include <windowsx.h>
 #include <cmath>
+#include <algorithm>
 #include <cstdio>
 #include <cwchar>
 #include <cwctype>
@@ -24,6 +25,22 @@ static std::wstring Utf8ToWide(const std::string& text) {
     std::wstring out((size_t)need - 1, L'\0');
     MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, &out[0], need);
     return out;
+}
+
+// 通用垂直缩放：给定 pane 的 top/bottom 与当前量程 (vmin,vmax)，
+// 以 yAnchor 为锚点缩放 factor（>1 放大=量程变窄），返回新量程。
+// 与 ChartView::VZoomAtPixel 同源，但作用于任意副图 Y 轴（任务 #83）。
+static void VZoomRange(float top, float bottom, float vmin, float vmax,
+                       float yAnchor, float factor, float& out_min, float& out_max) {
+    float range = vmax - vmin;
+    if (range <= 0.f) range = 1.f;
+    float h = (bottom - top) > 1e-6f ? (bottom - top) : 1e-6f;
+    float f = (yAnchor - top) / h;
+    f = std::clamp(f, 0.f, 1.f);
+    float anchor = vmax - f * range;        // YToValue(yAnchor) 反推
+    float newRange = range / factor;
+    out_min = anchor - (1.f - f) * newRange;
+    out_max = anchor + f * newRange;
 }
 
 // ---- 参数输入框（用户直接填写数值）----
@@ -308,6 +325,75 @@ LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
 
+        // 主图价格轴（右侧条带）左键上下拖动 → 垂直缩放（任务 #79）
+        //   条带 = 右侧 kAxisRight(64px) 价格轴标签区，竖直范围 = 主图 pane。
+        //   该区域在筹码面板(CYQ)的右界之外，无论 CYQ 是否开启都不冲突。
+        //   命中即进入垂直缩放手势，不再平移（与绘图区内部的左键平移区分开）。
+        {
+            const float axis_x0 = (float)state.client_w - AppState::kAxisRight;
+            const float axis_x1 = (float)state.client_w;
+            if (y >= (int)state.main_pane.top && y <= (int)state.main_pane.bottom &&
+                x >= (int)axis_x0 && x <= (int)axis_x1) {
+                state.vzoom_dragging   = true;
+                state.vzoom_start_y    = (float)y;
+                state.vzoom_price_min0 = state.view().PriceMin();   // 基准量程（拖拽全程不变）
+                state.vzoom_price_max0 = state.view().PriceMax();
+                SetCapture(hwnd);
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+        }
+
+        // 副图高度拖拽（任务 #82）：在绘图区内、贴近某条 pane 边界的窄带按下 → 进入缩放手势。
+        // 分隔条只画在绘图区（x < kMainPlotRight），因此与右侧价格轴（垂直缩放）互不冲突。
+        {
+            const float plot_right = (float)state.client_w - AppState::kMainPlotRight;
+            if (x < (int)plot_right && !state.sub_rects.empty()) {
+                const float sep_hit = 4.f;   // 命中半宽（像素）
+                auto try_sep = [&](float sep_y, int idx) {
+                    if (state.resizing) return;
+                    if (std::fabs((float)y - sep_y) <= sep_hit) {
+                        state.resizing     = true;
+                        state.resize_index = idx;
+                        state.resize_start_y = (float)y;
+                        SetCapture(hwnd);
+                        InvalidateRect(hwnd, nullptr, FALSE);
+                    }
+                };
+                try_sep(state.sub_rects[0].top, 0);   // 主图 <-> 副图0
+                for (size_t k = 1; k < state.sub_rects.size() && !state.resizing; ++k)
+                    try_sep(state.sub_rects[k].top, (int)k);   // 副图[k-1] <-> 副图[k]
+                if (state.resizing) return 0;
+            }
+        }
+
+        // 副图（指标副图 + 公式副图）价格轴垂直缩放（任务 #83）：
+        // 命中副图右侧 kAxisRight 条带 → 上下拖动缩放该副图 Y 轴（排除主图，主图已在上面处理）。
+        {
+            const float axis_x0 = (float)state.client_w - AppState::kAxisRight;
+            const float axis_x1 = (float)state.client_w;
+            if (x >= (int)axis_x0 && x <= (int)axis_x1 && !state.sub_rects.empty()) {
+                for (size_t i = 0; i < state.sub_rects.size(); ++i) {
+                    const PaneRect& r = state.sub_rects[i];
+                    if (y >= (int)r.top && y <= (int)r.bottom) {
+                        state.sub_vzoom_dragging = true;
+                        state.sub_vzoom_index    = (int)i;
+                        state.sub_vzoom_start_y  = (float)y;
+                        // 基准量程：优先取已存储的手动量程，否则取当前 pane_maps 显示量程
+                        const float vmin0 = ((size_t)i < state.sub_zoom_min.size() && state.sub_zoomed[i])
+                                                ? state.sub_zoom_min[i] : state.pane_maps[i + 1].vmin;
+                        const float vmax0 = ((size_t)i < state.sub_zoom_max.size() && state.sub_zoomed[i])
+                                                ? state.sub_zoom_max[i] : state.pane_maps[i + 1].vmax;
+                        state.sub_vzoom_vmin0 = vmin0;
+                        state.sub_vzoom_vmax0 = vmax0;
+                        SetCapture(hwnd);
+                        InvalidateRect(hwnd, nullptr, FALSE);
+                        return 0;
+                    }
+                }
+            }
+        }
+
         // 命中参数面板（关闭 / +/-）：优先于图表拖拽
         if (state.param_panel_catalog >= 0) {
             const ParamPanelLayout L = painter::ComputeParamPanel(state);
@@ -408,9 +494,54 @@ LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
+        if (state.vzoom_dragging) {                // 结束主图价格轴垂直缩放
+            state.vzoom_dragging = false;
+            ReleaseCapture();
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
+        if (state.resizing) {                      // 结束副图高度拖拽
+            state.resizing = false;
+            ReleaseCapture();
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
+        if (state.sub_vzoom_dragging) {            // 结束副图 Y 轴垂直缩放
+            state.sub_vzoom_dragging = false;
+            ReleaseCapture();
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
         state.dragging = false;
         ReleaseCapture();
         return 0;
+
+    case WM_LBUTTONDBLCLK: {
+        // 双击主图价格轴条带 → 复位为自动量程（取消手动垂直缩放）
+        const int x = GET_X_LPARAM(lp);
+        const int y = GET_Y_LPARAM(lp);
+        const float axis_x0 = (float)state.client_w - AppState::kAxisRight;
+        const float axis_x1 = (float)state.client_w;
+        if (y >= (int)state.main_pane.top && y <= (int)state.main_pane.bottom &&
+            x >= (int)axis_x0 && x <= (int)axis_x1) {
+            state.view().ResetPriceRange();
+            indicator_manager::RebuildCost(state);
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
+        // 双击副图价格轴条带 → 复位该副图为自动量程（任务 #83）
+        if (x >= (int)axis_x0 && x <= (int)axis_x1 && !state.sub_rects.empty()) {
+            for (size_t i = 0; i < state.sub_rects.size(); ++i) {
+                const PaneRect& r = state.sub_rects[i];
+                if (y >= (int)r.top && y <= (int)r.bottom) {
+                    if (i < state.sub_zoomed.size()) state.sub_zoomed[i] = 0;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+            }
+        }
+        break;
+    }
 
     case WM_RBUTTONDOWN:
         state.sel_dragging = true;
@@ -455,6 +586,81 @@ LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // 拖动参数面板：跟随鼠标，随后由 ComputeParamPanel 夹在窗体内
             state.param_panel_x = (float)x - state.param_panel_off_x;
             state.param_panel_y = (float)y - state.param_panel_off_y;
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
+        if (state.resizing) {
+            // 副图高度拖拽（任务 #82）：把光标的 Y 当作分隔条新位置，重算布局。
+            const float gap    = 4.f;
+            const float usable = (float)state.client_h - AppState::kAxisBottom;
+            if (state.resize_index == 0) {
+                // 主图 <-> 副图0：调整主图占比（其余副图等比缩放）
+                const float min_main = 80.f;
+                const float min_sub_total = 60.f;
+                float new_main_bottom = (float)y - gap;   // sub_rects[0].top = main_bottom + gap
+                new_main_bottom = std::clamp(new_main_bottom,
+                                            AppState::kTopBand + min_main,
+                                            usable - min_sub_total);
+                state.main_split = (new_main_bottom - AppState::kTopBand) / usable;
+                state.main_split_set = true;
+            } else {
+                // 副图[k-1] <-> 副图[k]：只在两格之间重分配高度，其余副图不动。
+                // 权重和=1 不变：把两格权重和保持为它们原来的占比，仅改分配比例。
+                const int k = state.resize_index;
+                const PaneRect& above = state.sub_rects[(size_t)k - 1];
+                const PaneRect& below = state.sub_rects[(size_t)k];
+                const float min_h = 24.f;
+                const float yy = std::clamp((float)y, above.top + min_h, below.bottom - min_h);
+                const float sub_total = usable - state.main_pane.bottom - gap * (float)state.sub_rects.size();
+                const float unit = sub_total > 1e-6f ? sub_total : 1.f;   // 权重=像素高度/unit
+                const float old_sum_px = (above.bottom - above.top) + (below.bottom - below.top);
+                const float sum_w = old_sum_px / unit;                    // 两格权重和（不变）
+                const float new_w_above = (yy - above.top) / unit;
+                state.sub_weights[(size_t)k - 1] = new_w_above;
+                state.sub_weights[(size_t)k]     = sum_w - new_w_above;
+            }
+            indicator_manager::LayoutPanes(state, state.client_w, state.client_h);
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
+        if (state.sub_vzoom_dragging) {
+            // 副图 Y 轴垂直缩放（任务 #83）：上拖放大、下拖缩小，锚定拖拽起点处数值。
+            const int i = state.sub_vzoom_index;
+            const PaneRect& r = state.sub_rects[(size_t)i];
+            const float dy     = (float)y - state.sub_vzoom_start_y;
+            const float factor = expf(-dy * 0.012f);    // 每像素 ~1.2% 缩放
+            float new_min = 0.f, new_max = 0.f;
+            VZoomRange(r.top, r.bottom, state.sub_vzoom_vmin0, state.sub_vzoom_vmax0,
+                       state.sub_vzoom_start_y, factor, new_min, new_max);
+            if ((size_t)i >= state.sub_zoom_min.size()) {
+                state.sub_zoom_min.resize(state.sub_rects.size(), 0.f);
+                state.sub_zoom_max.resize(state.sub_rects.size(), 1.f);
+                state.sub_zoomed.resize(state.sub_rects.size(), 0);
+            }
+            state.sub_zoom_min[(size_t)i] = new_min;
+            state.sub_zoom_max[(size_t)i] = new_max;
+            state.sub_zoomed[(size_t)i]  = 1;
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
+        if (state.vzoom_dragging) {
+            // 垂直缩放主图价格轴：上拖(dy<0)放大（量程变窄），下拖缩小。
+            // 以拖拽起点处的价格为锚点（绝对从基准量程计算，无累积漂移）：
+            // 锚点价格在新量程里始终落在起点 Y，符合"抓哪点哪不动"的直觉。
+            const float dy     = (float)y - state.vzoom_start_y;
+            const float factor = expf(-dy * 0.012f);   // 每像素 ~1.2% 缩放
+            ChartView& view = state.view();
+            const float h      = view.PlotHeight() > 1e-6f ? view.PlotHeight() : 1e-6f;
+            float f = (state.vzoom_start_y - view.PlotTop()) / h;
+            f = std::clamp(f, 0.f, 1.f);
+            const float lo0    = state.vzoom_price_min0;
+            const float hi0    = state.vzoom_price_max0;
+            const float range0 = hi0 - lo0;
+            const float anchor = hi0 - f * range0;     // = YToPrice(start_y) 反推
+            const float newRange = range0 / factor;
+            view.SetPriceRange(anchor - (1.f - f) * newRange,
+                               anchor + f * newRange);
+            indicator_manager::RebuildCost(state);   // 价格轴变了 → 重采样筹码
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }

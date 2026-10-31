@@ -1,5 +1,6 @@
 #include "AppMenu.h"
 #include "IndicatorManager.h"
+#include "formula_host/FormulaHost.h"   // formula_host::FormulaState（用户公式右键菜单标题）
 #include <string>
 
 namespace app_menu {
@@ -69,13 +70,17 @@ bool ShowIndicatorContextMenu(AppState& state, HWND hwnd, int catalog, int x, in
     std::wstring title;
     if (catalog == AppState::kHitFormula) {
         // 用户公式：显示公式名 + 参数（p1=20 之类），与指标口径一致
-        const std::string& nm = state.formula.def_name;
+        const formula_host::FormulaState* f = nullptr;
+        if (state.context_formula_index >= 0 &&
+            state.context_formula_index < (int)state.formulas.size())
+            f = &state.formulas[(size_t)state.context_formula_index];
+        const std::string nm = f ? f->def_name : std::string();
         title = std::wstring(nm.begin(), nm.end());
         if (title.empty()) title = L"用户公式";
         else title += L"（用户公式）";
-        if (!state.formula.user_params.empty()) {
+        if (f && !f->user_params.empty()) {
             title += L"  ";
-            for (const auto& kv : state.formula.user_params)
+            for (const auto& kv : f->user_params)
                 title += std::wstring(kv.first.begin(), kv.first.end()) + L"=" +
                          std::to_wstring((int)kv.second) + L" ";
         }

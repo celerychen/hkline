@@ -656,21 +656,32 @@ int HitTestIndicator(AppState& state, float x, float y) {
         if (best_catalog < 0) best_catalog = item.catalog;
     }
 
-    // ---- 用户公式（DSL）：副图占最后一个子图位；主图叠加则要求点中线条 ----
-    if (state.formula.enabled) {
-        if (!state.formula.placement_main &&
-            state.sub_rects.size() > state.sub_panes.size()) {
-            // 与指标副图同一套语义：整块窗口都算命中该公式
-            const PaneRect& r = state.sub_rects[state.sub_panes.size()];
-            if (y >= r.top && y <= r.bottom) return AppState::kHitFormula;
-        } else if (state.formula.placement_main &&
-                   y >= state.main_pane.top && y <= state.main_pane.bottom) {
-            for (const std::vector<float>& line : state.formula.result.lines) {
-                if (index >= (int)line.size()) continue;
-                const float v = line[(size_t)index];
-                if (!IsValid(v)) continue;
-                const float d = std::fabs(view.PriceToY(v) - y);
-                if (d <= kHitPx && d < best_dist) { best_dist = d; best_catalog = AppState::kHitFormula; }
+    // ---- 用户公式（DSL）：每条公式各自独立命中（主图叠加要求点中线；子图整块命中）----
+    {
+        int slot = (int)state.sub_panes.size();   // 非主图公式的子图槽从 regular_sub 起
+        for (size_t fi = 0; fi < state.formulas.size(); ++fi) {
+            const formula_host::FormulaState& fstate = state.formulas[fi];
+            if (!fstate.enabled) continue;
+            if (!fstate.placement_main) {
+                if ((size_t)slot < state.sub_rects.size()) {
+                    const PaneRect& r = state.sub_rects[(size_t)slot];
+                    if (y >= r.top && y <= r.bottom) {
+                        state.context_formula_index = (int)fi;
+                        return AppState::kHitFormula;
+                    }
+                }
+                ++slot;   // 推进槽计数（与 BuildFrame 的分配次序一致）
+            } else if (y >= state.main_pane.top && y <= state.main_pane.bottom) {
+                for (const std::vector<float>& line : fstate.result.lines) {
+                    if (index >= (int)line.size()) continue;
+                    const float v = line[(size_t)index];
+                    if (!IsValid(v)) continue;
+                    const float d = std::fabs(view.PriceToY(v) - y);
+                    if (d <= kHitPx && d < best_dist) {
+                        best_dist = d; best_catalog = AppState::kHitFormula;
+                        state.context_formula_index = (int)fi;
+                    }
+                }
             }
         }
     }
@@ -851,8 +862,10 @@ static void BuildFrame(AppState& state, const MarketData& md,
     const float bar_w  = view.BarWidth();
     const float draw_w = (bar_w - 1.f > 1.f) ? bar_w - 1.f : 1.f;
     const int   regular_sub = (int)state.sub_panes.size();
-    // 用户公式作为子图时，额外占一个子图位（与指标子图共用布局/裁剪/图例）
-    const int   formula_sub = (state.formula.enabled && !state.formula.placement_main) ? 1 : 0;
+    // 用户公式：每条「非主图叠加」公式各占一个独立子图位（任务 #80）
+    int   formula_sub = 0;
+    for (const auto& f : state.formulas)
+        if (f.enabled && !f.placement_main) ++formula_sub;
     const int   sub_count = regular_sub + formula_sub;
     constexpr float kGridDash = 4.f;        // 网格虚线节距（像素）
 
@@ -881,38 +894,53 @@ static void BuildFrame(AppState& state, const MarketData& md,
         mapping.vmax        = vmax;
     }
 
-    // 用户公式（子图位）：占用 sub_rects 最后一个槽，量程按可见区计算
-    if (formula_sub) {
-        float vmin = 0.f, vmax = 1.f;
-        ComputeRange(state.formula.result, first, last, vmin, vmax);
+    // 用户公式（子图位）：每条非主图公式各占一个独立子图位，与指标子图同构。
+    // 顺序：按 state.formulas 中「非主图且启用」的出现次序，紧接 regular_sub 之后连续分配。
+    {
+        int slot = regular_sub;
+        for (auto& fstate : state.formulas) {
+            if (!(fstate.enabled && !fstate.placement_main)) continue;
+            float vmin = 0.f, vmax = 1.f;
+            ComputeRange(fstate.result, first, last, vmin, vmax);
 
-        // 价格类公式（如 MA/EMA of CLOSE）共享主图价格轴：否则平滑的 MA 被
-        // 子图自身量程拉伸放大，肉眼会误判成更敏感的短周期均线（如 MA5）。
-        // 判定：公式全量值域落在主图价格轴 [0.5×, 1.5×] 区间内且为正。
-        const float price_lo = state.pane_maps[0].vmin;
-        const float price_hi = state.pane_maps[0].vmax;
-        const float price_mid = 0.5f * (price_lo + price_hi);
-        float fmin = 1e30f, fmax = -1e30f;
-        for (const std::vector<float>& line : state.formula.result.lines) {
-            for (float v : line) {
-                if (!IsValid(v)) continue;
-                if (v < fmin) fmin = v;
-                if (v > fmax) fmax = v;
+            // 价格类公式（如 MA/EMA of CLOSE）共享主图价格轴：否则平滑的 MA 被
+            // 子图自身量程拉伸放大，肉眼会误判成更敏感的短周期均线（如 MA5）。
+            // 判定：公式全量值域落在主图价格轴 [0.5×, 1.5×] 区间内且为正。
+            const float price_lo = state.pane_maps[0].vmin;
+            const float price_hi = state.pane_maps[0].vmax;
+            const float price_mid = 0.5f * (price_lo + price_hi);
+            float fmin = 1e30f, fmax = -1e30f;
+            for (const std::vector<float>& line : fstate.result.lines) {
+                for (float v : line) {
+                    if (!IsValid(v)) continue;
+                    if (v < fmin) fmin = v;
+                    if (v > fmax) fmax = v;
+                }
             }
-        }
-        const bool price_like = (price_mid > 0.f) && IsValid(fmin) && IsValid(fmax) &&
-                                (fmin >= price_lo * 0.5f) && (fmax <= price_hi * 1.5f);
-        if (price_like) { vmin = price_lo; vmax = price_hi; }
+            const bool price_like = (price_mid > 0.f) && IsValid(fmin) && IsValid(fmax) &&
+                                    (fmin >= price_lo * 0.5f) && (fmax <= price_hi * 1.5f);
+            if (price_like) { vmin = price_lo; vmax = price_hi; }
 
-        drawcmd::PaneMapping& mapping = state.pane_maps[(size_t)sub_count];
-        mapping.x_origin    = view.IndexToX(0.f);
-        mapping.bar_spacing = bar_w;
-        mapping.top         = state.sub_rects[(size_t)regular_sub].top;
-        mapping.bottom      = state.sub_rects[(size_t)regular_sub].bottom;
-        mapping.vmin        = vmin;
-        mapping.vmax        = vmax;
-        // 子图不得挂 view：否则 ValueToY 走 view->PriceToY（主图股价映射），
-        // 会把指标值当成股价映射到屏幕外，柱/线全部消失。必须用 vmin/vmax 映射。
+            drawcmd::PaneMapping& mapping = state.pane_maps[(size_t)slot + 1];
+            mapping.x_origin    = view.IndexToX(0.f);
+            mapping.bar_spacing = bar_w;
+            mapping.top         = state.sub_rects[(size_t)slot].top;
+            mapping.bottom      = state.sub_rects[(size_t)slot].bottom;
+            mapping.vmin        = vmin;
+            mapping.vmax        = vmax;
+            // 子图不得挂 view：否则 ValueToY 走 view->PriceToY（主图股价映射），
+            // 会把指标值当成股价映射到屏幕外，柱/线全部消失。必须用 vmin/vmax 映射。
+            ++slot;
+        }
+    }
+
+    // 副图手动垂直量程（任务 #83）：用户拖拽副图价格轴后覆盖自动量程
+    for (int i = 0; i < sub_count; ++i) {
+        if ((size_t)i < state.sub_zoomed.size() && state.sub_zoomed[(size_t)i]) {
+            drawcmd::PaneMapping& m = state.pane_maps[(size_t)i + 1];
+            m.vmin = state.sub_zoom_min[(size_t)i];
+            m.vmax = state.sub_zoom_max[(size_t)i];
+        }
     }
 
     // ---- 主图网格（水平虚线）+ 右侧价格刻度 ----
@@ -963,9 +991,11 @@ static void BuildFrame(AppState& state, const MarketData& md,
     }
     commands.push_back(MakeClipPop());
 
-    // 用户公式主图叠加（MYL 模式）：只画 Line 输出（柱留给子图）
-    if (state.formula.enabled && state.formula.placement_main) {
-        DrawFormulaOverlay(state, state.formula, commands, text_pool);
+    // 用户公式主图叠加（MYL 模式）：每条主图公式各自画 Line 输出（柱留给子图）
+    for (auto& fstate : state.formulas) {
+        if (fstate.enabled && fstate.placement_main) {
+            DrawFormulaOverlay(state, fstate, commands, text_pool);
+        }
     }
 
     // ---- 筹码分布（CYQ）：主图右侧竖直分布 + 底部统计信息 ----
@@ -1077,10 +1107,15 @@ static void BuildFrame(AppState& state, const MarketData& md,
         commands.push_back(MakeClipPop());
     }
 
-    // 用户公式子图（MYS 模式）：占用最后一个子图位，与指标子图同构
-    if (formula_sub) {
-        DrawFormulaSubPane(state, commands, text_pool, sub_count,
-                           state.sub_rects[(size_t)regular_sub], state.formula, draw_w);
+    // 用户公式子图（MYS 模式）：每条非主图公式各占一格（与指标子图同构）
+    {
+        int slot = regular_sub;
+        for (auto& fstate : state.formulas) {
+            if (!(fstate.enabled && !fstate.placement_main)) continue;
+            DrawFormulaSubPane(state, commands, text_pool, slot + 1,
+                               state.sub_rects[(size_t)slot], fstate, draw_w);
+            ++slot;
+        }
     }
 
     // ---- pane 分隔线 ----

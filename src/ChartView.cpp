@@ -127,10 +127,51 @@ float ChartView::YToPrice(float y) const {
     return priceMax_ - (y - PlotTop()) / h * range;
 }
 
+void ChartView::SetPriceRange(float lo, float hi) {
+    if (hi <= lo) hi = lo + 1.f;
+    price_zoom_min_ = lo;
+    price_zoom_max_ = hi;
+    price_zoomed_   = true;
+    priceMin_ = lo;
+    priceMax_ = hi;
+}
+
+void ChartView::ResetPriceRange() {
+    price_zoomed_ = false;
+    RecalcPriceRange();   // 回到自动量程（内部会同步 price_zoom_min_/max_）
+}
+
+void ChartView::VZoomAtPixel(float yAnchor, float factor) {
+    float lo = price_zoomed_ ? price_zoom_min_ : priceMin_;
+    float hi = price_zoomed_ ? price_zoom_max_ : priceMax_;
+    float range = hi - lo;
+    if (range <= 0.f) range = 1.f;
+    float h = PlotHeight() > 1e-6f ? PlotHeight() : 1e-6f;
+    float f = (yAnchor - PlotTop()) / h;
+    f = std::clamp(f, 0.f, 1.f);
+    // 锚点价格：YToPrice(yAnchor) 反推（与 PriceToY 同源）
+    float anchor = hi - f * range;
+    float newRange = range / factor;
+    // 让锚点价格在新量程里仍落在 yAnchor（缩放环绕锚点，锚点不动）
+    price_zoom_min_ = anchor - (1.f - f) * newRange;
+    price_zoom_max_ = anchor + f * newRange;
+    price_zoomed_   = true;
+    priceMin_ = price_zoom_min_;
+    priceMax_ = price_zoom_max_;
+}
+
 void ChartView::RecalcPriceRange() {
+    if (price_zoomed_) {
+        // 手动量程优先：水平平移/缩放只改 offsetX_/barWidth_，不动价格轴
+        priceMin_ = price_zoom_min_;
+        priceMax_ = price_zoom_max_;
+        return;
+    }
     if (!bars_ || bars_->empty()) {
         priceMin_ = 0.f;
         priceMax_ = 1.f;
+        price_zoom_min_ = priceMin_;
+        price_zoom_max_ = priceMax_;
         return;
     }
     int a = FirstVisibleIndex();
@@ -138,6 +179,8 @@ void ChartView::RecalcPriceRange() {
     if (b < a) {
         priceMin_ = 0.f;
         priceMax_ = 1.f;
+        price_zoom_min_ = priceMin_;
+        price_zoom_max_ = priceMax_;
         return;
     }
     float lo = 1e30f;
@@ -151,4 +194,7 @@ void ChartView::RecalcPriceRange() {
     float pad = (hi - lo) * kPricePadRatio;
     priceMin_ = lo - pad;
     priceMax_ = hi + pad;
+    // 同步缓存：手动缩放的基准从"当前自动量程"出发
+    price_zoom_min_ = priceMin_;
+    price_zoom_max_ = priceMax_;
 }
