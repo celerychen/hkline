@@ -239,6 +239,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     // headless 回归：--sweights a,b,c 设定各副图相对权重（验证副图高度布局，任务 #82）
     std::string sweights_list;
     const bool has_sweights = ParseAsciiArg(L"--sweights", sweights_list);
+    // headless 回归：--cyq 开启筹码分布（CYQ）面板，用于复现/验证 K 线与筹码区重叠问题
+    const bool has_cyq = ParseFlag(L"--cyq");
 
     // 加载本地数据；失败则生成假数据降级
     // ── 数据源优先级（11_ 方案 §5.3）──
@@ -511,6 +513,12 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
         if (dump_mode) printf("[zoom] %d 步 (%s), cursor_index=%d, visible=%d..%d\n",
                               steps, zoom_steps < 0 ? "缩小" : "放大", state.cursor_index,
                               state.view().FirstVisibleIndex(), state.view().LastVisibleIndex());
+    }
+
+    if (has_cyq) {                        // 自动化验证：开启筹码分布面板
+        state.cost.enabled = true;
+        indicator_manager::RebuildCost(state);
+        if (dump_mode) printf("[cyq] enabled\n");
     }
 
     if (has_vset) {                       // 自动化验证：直接设定主图价格轴量程

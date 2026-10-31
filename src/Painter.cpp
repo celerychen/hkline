@@ -967,7 +967,9 @@ static void BuildFrame(AppState& state, const MarketData& md,
                                    AppState::kGrid, drawcmd::Z_GRID));
 
     // ---- 主图：K 线 + 叠加指标 ----
-    commands.push_back(MakeClip(0, state.main_pane.top, w, state.main_pane.bottom));
+    // 右侧裁剪到 w - kMainPlotRight：主图绘图区右界即筹码面板/价格轴的左缘，
+    // 蜡烛与叠加指标绝不画进筹码分布区（否则放大时蜡烛右半部会盖住筹码峰，任务修复）。
+    commands.push_back(MakeClip(0, state.main_pane.top, w - AppState::kMainPlotRight, state.main_pane.bottom));
     {
         drawcmd::DrawCommand candle;
         candle.prim = drawcmd::Prim::KLine;
@@ -1035,7 +1037,7 @@ static void BuildFrame(AppState& state, const MarketData& md,
                                         AppState::kText, drawcmd::Z_OVERLAY));
         }
 
-        commands.push_back(MakeClip(0, mapping.top, w, mapping.bottom));
+        commands.push_back(MakeClip(0, mapping.top, w - AppState::kMainPlotRight, mapping.bottom));
 
         if (item.result.show_zero_line) {
             const float y_zero = mapping.ValueToY(item.result.baseline);
@@ -1441,7 +1443,7 @@ static void DrawFormulaSubPane(AppState& state,
                                     text_pool.back().c_str(), AppState::kText, drawcmd::Z_OVERLAY));
     }
 
-    commands.push_back(MakeClip(0, rect.top, (float)state.client_w, rect.bottom));
+    commands.push_back(MakeClip(0, rect.top, (float)state.client_w - AppState::kMainPlotRight, rect.bottom));
     if (result.show_zero_line) {
         const float y_zero = mapping.ValueToY(result.baseline);
         commands.push_back(MakeLineSeg(0, y_zero, (float)state.client_w, y_zero, AppState::kGrid, drawcmd::Z_GRID));
