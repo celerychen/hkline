@@ -1,5 +1,6 @@
 #include "Painter.h"
 #include "CostDistribution.h"
+#include "SymbolIndex.h"                // symbol_index::NameOf（顶部显示标的名称）
 #include "formula_host/FormulaHost.h"   // formula_host::FormulaState（用户公式 DSL 渲染）
 #include "FormulaManager.h"             // 键盘精灵候选里的用户公式显示
 #include "IndicatorManager.h"           // indicator_manager::LayoutPanes（每帧保证子图矩形与面板组成一致）
@@ -1145,6 +1146,24 @@ static void BuildFrame(AppState& state, const MarketData& md,
         }
     }
 
+    // ---- 当前标的名称 + 代码：顶部工具栏右上（持久显示；十字光标 OHLC 在其左侧让位）----
+    // 股票 / 指数共用同一张表（sh000001=上证指数 等），取不到名时降级为只显示代码。
+    float symbol_label_w = 0.f;
+    {
+        const std::wstring sname = symbol_index::NameOf(state.data_symbol);
+        std::wstring label;
+        if (!sname.empty())
+            label = sname + L"  " + std::wstring(state.data_symbol.begin(), state.data_symbol.end());
+        else if (!state.data_symbol.empty())
+            label = std::wstring(state.data_symbol.begin(), state.data_symbol.end());
+        if (!label.empty()) {
+            text_pool.push_back(label);
+            symbol_label_w = EstimateTextWidth(label);
+            commands.push_back(MakeText((float)w - 8.f - symbol_label_w, AppState::kTopBand * 0.5f - 6.f,
+                                       text_pool.back().c_str(), AppState::kText, drawcmd::Z_CURSOR));
+        }
+    }
+
     // ---- 十字光标 ----
     if (view.HasCrosshair()) {
         const float cross_x = view.CrossX();
@@ -1160,9 +1179,9 @@ static void BuildFrame(AppState& state, const MarketData& md,
             swprintf_s(buffer, L"Date %lld   O %.2f   H %.2f   L %.2f   C %.2f   V %.0f",
                        (long long)bar.time, bar.open, bar.high, bar.low, bar.close, bar.volume);
             text_pool.emplace_back(buffer);
-            // 移到工具栏右侧空白处（与按钮同高），右对齐，避免遮挡 K 线
+            // 移到工具栏右侧空白处（与按钮同高），右对齐到名称左侧，避免遮挡 K 线
             const float date_text_w = (float)wcslen(buffer) * 7.0f;
-            float date_x = w - 8.f - date_text_w;
+            float date_x = w - 8.f - date_text_w - symbol_label_w - 12.f;  // 让出右侧名称
             if (date_x < 568.f) date_x = 568.f;   // 不压到周期按钮
             commands.push_back(MakeText(date_x, AppState::kTopBand * 0.5f - 6.f,
                                        text_pool.back().c_str(), AppState::kText, drawcmd::Z_CURSOR));

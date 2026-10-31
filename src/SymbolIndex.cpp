@@ -4,6 +4,7 @@
 #include <cstring>
 #include <fstream>
 #include <set>
+#include <unordered_map>
 
 #include <windows.h>
 
@@ -21,6 +22,8 @@ constexpr size_t   kAbbrevFieldBytes = 12;
 
 std::vector<SymbolEntry> g_entries;
 bool g_loaded = false;
+// 代码 -> 中文名 的快速查表（每帧取名字用，O(1) 不扫全表）
+std::unordered_map<std::string, std::wstring> g_name_map;
 
 std::wstring GbkToWide(const char* text, size_t length) {
     if (length == 0) return std::wstring();
@@ -123,6 +126,12 @@ int Load(size_t max_entries) {
               [](const SymbolEntry& a, const SymbolEntry& b) { return a.code < b.code; });
     if (max_entries > 0 && g_entries.size() > max_entries) g_entries.resize(max_entries);
     g_loaded = true;
+
+    // 构建代码 -> 中文名 快速查表（含股票与指数）
+    g_name_map.clear();
+    g_name_map.reserve(g_entries.size());
+    for (const SymbolEntry& entry : g_entries) g_name_map[entry.code] = entry.name;
+
     return (int)g_entries.size();
 }
 
@@ -138,6 +147,10 @@ void RestrictTo(const std::vector<std::string>& available_codes) {
         if (allowed.count(entry.code) != 0) kept.push_back(entry);
     }
     g_entries.swap(kept);
+    // 同步重建代码 -> 中文名 查表（RestrictTo 之后表已变）
+    g_name_map.clear();
+    g_name_map.reserve(g_entries.size());
+    for (const SymbolEntry& entry : g_entries) g_name_map[entry.code] = entry.name;
 }
 
 std::vector<int> Search(const std::wstring& query, int limit) {
@@ -181,6 +194,13 @@ std::vector<int> Search(const std::wstring& query, int limit) {
         if (limit > 0 && (int)hits.size() >= limit) break;
     }
     return hits;
+}
+
+std::wstring NameOf(const std::string& code) {
+    if (!g_loaded) return std::wstring();
+    auto it = g_name_map.find(code);
+    if (it != g_name_map.end()) return it->second;
+    return std::wstring();
 }
 
 } // namespace symbol_index

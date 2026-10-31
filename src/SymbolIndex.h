@@ -35,4 +35,8 @@ void RestrictTo(const std::vector<std::string>& available_codes);
 // 返回 Entries() 里的下标，最多 limit 条；按"缩写前缀 > 代码前缀 > 名称"的优先级排序。
 std::vector<int> Search(const std::wstring& query, int limit = 40);
 
+// 按代码精确取中文名（股票 / 指数都用同一张表，如 sh000001=上证指数）。
+// 找不到（表未加载或代码不在表中）返回空串，调用方据此降级为只显示代码。
+std::wstring NameOf(const std::string& code);
+
 } // namespace symbol_index
