@@ -7,6 +7,15 @@
 
 # 离屏截图（可由 --dump 重新生成）
 dump_*.png
+v_*.png
+t[0-9]*.png
+build_err.log
+
+# 本地公式库（用户自己的公式，不入库）
+formulas/
+
+# 从通达信二进制里提取的内置公式语料（来源受限，不入库）
+corpus_tdx/
 
 # Ghidra analysis project (~160MB, regenerable)
 _ghidra_proj/
