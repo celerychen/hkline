@@ -384,9 +384,10 @@ LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
 
         // 副图高度拖拽（任务 #82）：在绘图区内、贴近某条 pane 边界的窄带按下 → 进入缩放手势。
-        // 分隔条只画在绘图区（x < kMainPlotRight），因此与右侧价格轴（垂直缩放）互不冲突。
+        // 分隔条只画在绘图区（x < plot_right），因此与右侧价格轴（垂直缩放）互不冲突。
+        // plot_right 随窗口宽度与筹码开关自适应（关筹码时=价格轴左缘，开筹码时减掉筹码面板宽）。
         {
-            const float plot_right = (float)state.client_w - AppState::kMainPlotRight;
+            const float plot_right = state.view().PlotRight();
             if (x < (int)plot_right && !state.sub_rects.empty()) {
                 const float sep_hit = 4.f;   // 命中半宽（像素）
                 auto try_sep = [&](float sep_y, int idx) {

@@ -705,7 +705,7 @@ static void DrawCostDistribution(AppState& state, const MarketData& md,
     const float main_top = state.main_pane.top;
     const float main_bottom = state.main_pane.bottom;
 
-    const float chip_x0 = w - AppState::kMainPlotRight;   // 面板左界（= 主图绘图区右界）
+    const float chip_x0 = state.view().PlotRight();       // 面板左界（= 主图绘图区右界，随筹码开关自适应）
     const float chip_x1 = w - AppState::kAxisRight;       // 面板右界（= 价轴左缘）
     const float panel_w = chip_x1 - chip_x0;
 
@@ -836,6 +836,9 @@ static void BuildFrame(AppState& state, const MarketData& md,
     // 一致。否则运行时应用公式后旧矩形未重算，公式线会画到成交量等已有子图上。
     indicator_manager::LayoutPanes(state, (int)w, (int)h);
 
+    // 绘图区右界：开筹码时=含筹码面板左缘，关筹码时=价格轴左缘（随窗口宽与开关自适应）
+    const float plot_right = view.PlotRight();
+
     commands.push_back(MakeFillRect(0, 0, w, h, AppState::kBg, drawcmd::Z_BACKGROUND));
 
     // ---- 顶部工具栏（周期切换）----
@@ -953,7 +956,7 @@ static void BuildFrame(AppState& state, const MarketData& md,
     for (int i = 0; i < kMainGridLines; ++i) {
         const float y = state.main_pane.top
                       + main_h * (float)(i + 1) / (float)(kMainGridLines + 1);
-        commands.push_back(MakeDashedLine(0, y, w - AppState::kMainPlotRight, y, AppState::kGrid,
+        commands.push_back(MakeDashedLine(0, y, plot_right, y, AppState::kGrid,
                                           kGridDash, 1.f, drawcmd::Z_GRID));
 
         wchar_t buffer[32];
@@ -967,9 +970,9 @@ static void BuildFrame(AppState& state, const MarketData& md,
                                    AppState::kGrid, drawcmd::Z_GRID));
 
     // ---- 主图：K 线 + 叠加指标 ----
-    // 右侧裁剪到 w - kMainPlotRight：主图绘图区右界即筹码面板/价格轴的左缘，
+    // 右侧裁剪到 plot_right：主图绘图区右界（关筹码时=价格轴左缘；开筹码时=筹码面板左缘），
     // 蜡烛与叠加指标绝不画进筹码分布区（否则放大时蜡烛右半部会盖住筹码峰，任务修复）。
-    commands.push_back(MakeClip(0, state.main_pane.top, w - AppState::kMainPlotRight, state.main_pane.bottom));
+    commands.push_back(MakeClip(0, state.main_pane.top, plot_right, state.main_pane.bottom));
     {
         drawcmd::DrawCommand candle;
         candle.prim = drawcmd::Prim::KLine;
@@ -1011,7 +1014,7 @@ static void BuildFrame(AppState& state, const MarketData& md,
             const float chart_bottom = (float)state.client_h - AppState::kAxisBottom;
             const float panel_bottom = (chart_bottom > state.main_pane.bottom)
                                            ? chart_bottom : state.main_pane.bottom;
-            commands.push_back(MakeFillRect(w - AppState::kMainPlotRight, state.main_pane.top,
+            commands.push_back(MakeFillRect(plot_right, state.main_pane.top,
                                            w - AppState::kAxisRight, panel_bottom,
                                            AppState::kPanel, drawcmd::Z_OVERLAY));
         }
@@ -1028,7 +1031,7 @@ static void BuildFrame(AppState& state, const MarketData& md,
         const int   kSubGridLines = std::clamp((int)std::lround(sub_h / 72.f), 2, 6);
         for (int i = 1; i <= kSubGridLines; ++i) {
             const float y = mapping.top + sub_h * (float)i / (float)(kSubGridLines + 1);
-            commands.push_back(MakeDashedLine(0, y, w - AppState::kMainPlotRight, y, AppState::kGrid,
+            commands.push_back(MakeDashedLine(0, y, plot_right, y, AppState::kGrid,
                                               kGridDash, 1.f, drawcmd::Z_GRID));
             wchar_t buffer[32];
             FormatAxisValue(item.result.axis_format, mapping.YToValue(y), buffer, 32);
@@ -1037,7 +1040,7 @@ static void BuildFrame(AppState& state, const MarketData& md,
                                         AppState::kText, drawcmd::Z_OVERLAY));
         }
 
-        commands.push_back(MakeClip(0, mapping.top, w - AppState::kMainPlotRight, mapping.bottom));
+        commands.push_back(MakeClip(0, mapping.top, plot_right, mapping.bottom));
 
         if (item.result.show_zero_line) {
             const float y_zero = mapping.ValueToY(item.result.baseline);
@@ -1073,7 +1076,7 @@ static void BuildFrame(AppState& state, const MarketData& md,
         {
             const int probe = view.HasCrosshair() ? view.CrossIndex() : last;
             float legend_x = 4.f;
-            const float legend_right = w - AppState::kMainPlotRight - 6.f;   // 不压到右侧坐标轴/筹码面板
+            const float legend_right = plot_right - 6.f;   // 不压到右侧坐标轴/筹码面板
 
             if (!item.result.title.empty()) {
                 commands.push_back(MakeText(legend_x, mapping.top + 1.f, item.result.title.c_str(),
@@ -1124,12 +1127,12 @@ static void BuildFrame(AppState& state, const MarketData& md,
     // ---- pane 分隔线 ----
     for (int s = 0; s < sub_count; ++s) {
         const float y = state.sub_rects[(size_t)s].top - 2.f;
-        commands.push_back(MakeLineSeg(0, y, w - AppState::kMainPlotRight, y, AppState::kGrid, drawcmd::Z_GRID));
+        commands.push_back(MakeLineSeg(0, y, plot_right, y, AppState::kGrid, drawcmd::Z_GRID));
     }
 
     // ---- 底部时间轴 ----
     {
-        const float plot_w = w - AppState::kMainPlotRight;
+        const float plot_w = plot_right;
         // 间隔按真实柱宽算：缩到全历史时柱宽可小于 1px，用 1px 兜底会让日期挤成一团
         int step = std::max(1, (int)std::ceil(96.f / std::max(bar_w, 0.01f)));
         int index = (first / step) * step;
@@ -1379,7 +1382,7 @@ static void DrawFormulaOverlay(AppState& state, const formula_host::FormulaState
     const int probe = view.HasCrosshair() ? view.CrossIndex() : last;
 
     float legend_x = 4.f;
-    const float legend_right = (float)state.client_w - AppState::kMainPlotRight - 6.f;
+    const float legend_right = (float)state.view().PlotRight() - 6.f;
     if (!result.title.empty()) {
         commands.push_back(MakeText(legend_x, state.main_pane.top + 1.f, result.title.c_str(),
                                     AppState::kText, drawcmd::Z_OVERLAY));
@@ -1434,7 +1437,7 @@ static void DrawFormulaSubPane(AppState& state,
     const int   kSubGridLines = std::clamp((int)std::lround(sub_h / 72.f), 2, 6);
     for (int i = 1; i <= kSubGridLines; ++i) {
         const float y = rect.top + sub_h * (float)i / (float)(kSubGridLines + 1);
-        commands.push_back(MakeDashedLine(0, y, (float)state.client_w - AppState::kMainPlotRight, y,
+        commands.push_back(MakeDashedLine(0, y, (float)state.view().PlotRight(), y,
                                           AppState::kGrid, 4.f, 1.f, drawcmd::Z_GRID));
         wchar_t buffer[32];
         FormatAxisValue(result.axis_format, mapping.YToValue(y), buffer, 32);
@@ -1443,7 +1446,7 @@ static void DrawFormulaSubPane(AppState& state,
                                     text_pool.back().c_str(), AppState::kText, drawcmd::Z_OVERLAY));
     }
 
-    commands.push_back(MakeClip(0, rect.top, (float)state.client_w - AppState::kMainPlotRight, rect.bottom));
+    commands.push_back(MakeClip(0, rect.top, (float)state.view().PlotRight(), rect.bottom));
     if (result.show_zero_line) {
         const float y_zero = mapping.ValueToY(result.baseline);
         commands.push_back(MakeLineSeg(0, y_zero, (float)state.client_w, y_zero, AppState::kGrid, drawcmd::Z_GRID));
@@ -1506,7 +1509,7 @@ static void DrawFormulaSubPane(AppState& state,
     {
         const int probe = view.HasCrosshair() ? view.CrossIndex() : last;
         float legend_x = 4.f;
-        const float legend_right = (float)state.client_w - AppState::kMainPlotRight - 6.f;
+        const float legend_right = (float)state.view().PlotRight() - 6.f;
         if (!result.title.empty()) {
             commands.push_back(MakeText(legend_x, rect.top + 1.f, result.title.c_str(),
                                         AppState::kText, drawcmd::Z_OVERLAY));

@@ -277,8 +277,18 @@ void LayoutPanes(AppState& state, int w, int h) {
         }
     }
 
-    state.view().SetPlotRect(0.f, state.main_pane.top, (float)w - AppState::kMainPlotRight,
-                             state.main_pane.bottom);
+    // 绘图区右界随窗口宽度与筹码开关自适应（修复：不能把筹码区当成"永远预留"的绝对像素）：
+    //  - 价格轴始终占最右 kAxisRight(64px)；
+    //  - 仅当用户开启筹码分布(CYQ)时，才在价格轴左侧预留筹码面板——宽度按窗口 12% 比例、
+    //    夹在 [90, 220] px，整条 K 线/指标绘图窗口左压；关闭筹码时绘图区顶到价格轴，不预留。
+    const float axis = AppState::kAxisRight;
+    float chip_w  = std::clamp((float)w * 0.12f, 90.f, 220.f);
+    float plot_right = (float)w - axis;
+    if (state.cost.enabled) {
+        plot_right -= chip_w;
+        plot_right = std::max(plot_right, axis + 80.f);   // 极端窄窗下保证主图最小绘图区
+    }
+    state.view().SetPlotRect(0.f, state.main_pane.top, plot_right, state.main_pane.bottom);
 }
 
 void PrepareView(AppState& state) {
