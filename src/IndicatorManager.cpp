@@ -291,6 +291,22 @@ void LayoutPanes(AppState& state, int w, int h) {
     state.view().SetPlotRect(0.f, state.main_pane.top, plot_right, state.main_pane.bottom);
 }
 
+// 筹码开关改变绘图区右界后：保持可见根数 + 最新一根贴右边缘，重排 K 线。
+// 必须在 state.cost.enabled 已更新为「新值」后调用——本函数内部先抓旧绘图区几何
+// （此时 view 仍是旧 plot_right），再 LayoutPanes 算出新右界并 Reflow 重排。
+// 否则 K 线仍按旧（宽）绘图区排布，切到 CYQ 后最右若干根溢出到筹码面板区被盖住。
+void ReflowKeepRightAnchor(AppState& state) {
+    const float old_plot_w   = state.view().PlotWidth();
+    const float old_bar_w    = state.view().BarWidth();
+    const float right_anchor = state.view().XToIndex(state.view().PlotRight());
+    const int   visible = (old_bar_w > 1e-6f && old_plot_w > 1e-6f)
+                              ? std::max(1, (int)std::round(old_plot_w / old_bar_w))
+                              : 0;
+    LayoutPanes(state, state.client_w, state.client_h);   // 重算 plot_right（含筹码预留）
+    if (visible > 0) state.view().Reflow(visible, right_anchor);
+    state.view().RecalcPriceRange();
+}
+
 void PrepareView(AppState& state) {
     auto md = state.LockMarketData();
     state.view().SetData(md ? &md->bars : nullptr);

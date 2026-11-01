@@ -33,6 +33,11 @@ void LayoutPanes(AppState& state, int w, int h);
 // 数据就绪后的初始视图：绑定数据、布局、显示最后 N 根、光标落在最新根
 void PrepareView(AppState& state);
 
+// 绘图区右界变化（开关筹码面板）后：保持当前可见根数与"最新一根贴右边缘"，
+// 重排 K 线使其在新绘图区内向左压缩，杜绝最右根溢出覆盖筹码面板。
+// 调用前须已更新 state.cost.enabled（LayoutPanes 据此算出新 plot_right）。
+void ReflowKeepRightAnchor(AppState& state);
+
 // 筹码分布（CYQ）：开启且缓存失效时重算（symbol 切换 / 键盘精灵开启时调用）
 void RebuildCost(AppState& state);
 

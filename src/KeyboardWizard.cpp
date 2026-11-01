@@ -103,8 +103,9 @@ void PaletteConfirm(AppState& state) {
     if (state.palette_text == L"CYQ") {
         state.cost.enabled = !state.cost.enabled;
         indicator_manager::RebuildCost(state);
-        // 筹码开关改变绘图区右界：重排使 K 线/指标窗口随开关左压或顶满价格轴
-        indicator_manager::LayoutPanes(state, state.client_w, state.client_h);
+        // 筹码开关改变绘图区右界：保持可见根数 + 最新一根贴右边缘，重排 K 线向左压缩；
+        // 否则 K 线仍按旧（宽）绘图区排布，最右若干根溢出到筹码面板区被盖住。
+        indicator_manager::ReflowKeepRightAnchor(state);
         state.palette_active = false;
         if (state.hwnd) InvalidateRect(state.hwnd, nullptr, FALSE);
         return;

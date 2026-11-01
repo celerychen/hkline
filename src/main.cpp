@@ -518,6 +518,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     if (has_cyq) {                        // 自动化验证：开启筹码分布面板
         state.cost.enabled = true;
         indicator_manager::RebuildCost(state);
+        indicator_manager::ReflowKeepRightAnchor(state);   // 重排 K 线以适配收窄的绘图区
         if (dump_mode) printf("[cyq] enabled\n");
     }
 
