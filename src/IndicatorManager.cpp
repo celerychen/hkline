@@ -1,5 +1,6 @@
 #include "IndicatorManager.h"
 #include "TdxDayLoader.h"
+#include "AdjustFactorStore.h"
 #include "SymbolIndex.h"
 #include "CostDistribution.h"
 #include "CapitalStore.h"
@@ -326,6 +327,9 @@ bool SwitchSymbol(AppState& state, const std::string& code) {
     KLineSeries bars;
     if (!tdx_day::LoadByCode(state.vipdoc_root, code, bars)) return false;
     if (bars.empty()) return false;
+    // 复权：指数无复权概念强制 mode=0；非指数按当前 adjust_mode 应用（仅调 OHLC 四价）
+    const int eff_mode = tdx_day::IsIndexCode(code) ? 0 : state.adjust_mode;
+    adjust_factor_store::ApplyAdjustment(bars, eff_mode, code);
     if (!state.PublishMarketData(std::move(bars))) return false;
 
     state.data_symbol     = code;
@@ -717,7 +721,14 @@ void UpdateWindowTitle(AppState& state) {
                 break;
             }
         }
-        title += state.data_source_tdx ? L" · 通达信不复权" : L" · baostock";
+        if (state.data_source_tdx) {
+            // 指数强制不复权；其余按实际 adjust_mode 显示
+            const int shown = tdx_day::IsIndexCode(state.data_symbol) ? 0 : state.adjust_mode;
+            const wchar_t* adj = (shown == 1) ? L"前复权" : (shown == 2) ? L"后复权" : L"不复权";
+            title += L" · 通达信" + std::wstring(adj);
+        } else {
+            title += L" · baostock";
+        }
     }
 
     title += L" | 主图: ";

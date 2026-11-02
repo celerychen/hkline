@@ -12,6 +12,7 @@
 #include <cwctype>
 #include <string>
 #include <vector>
+#include <fstream>
 
 #include "AppState.h"
 #include "IndicatorManager.h"
@@ -22,6 +23,7 @@
 #include "IndicatorCatalog.h"
 #include "LocalDataLoader.h"
 #include "TdxDayLoader.h"
+#include "AdjustFactorStore.h"
 #include "SymbolIndex.h"
 #include "CapitalStore.h"
 #include "formula_host/FormulaHost.h"
@@ -252,11 +254,30 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     std::string symbol;
     if (!ParseCode(symbol)) symbol = "sh600000";       // 默认：浦发银行（文档 §10 建议）
 
+    // 复权因子表（baostock 口径 adjust_factors.json）：
+    //   优先 exe 旁 adjust_factors.json，其次开发期参考代码目录；缺失则退化为不复权。
+    {
+        std::string adj_path;
+        if (!ParseAsciiArg(L"--adjust", adj_path)) {
+            const std::string exe = AppState::GetExeDir();
+            const std::string cand1 = exe + "\\adjust_factors.json";
+            const std::string cand2 = exe + "\\..\\..\\src\\reference_code\\backend\\core\\tdx_cache\\adjust_factors.json";
+            std::ifstream probe(cand1);
+            adj_path = probe.good() ? cand1 : cand2;
+        }
+        adjust_factor_store::Init(adj_path);
+        if (dump_mode)
+            printf("[adjust] %s ready=%d\n", adj_path.c_str(), (int)adjust_factor_store::Ready());
+    }
+
     KLineSeries loaded;
     bool frame_ok = true;
     bool from_tdx = false;
     if (!vipdoc_root.empty() && tdx_day::LoadByCode(vipdoc_root, symbol, loaded)) {
         from_tdx = true;
+        // 复权：指数无复权概念强制 mode=0；非指数按当前 adjust_mode（仅调 OHLC 四价）
+        const int eff = tdx_day::IsIndexCode(symbol) ? 0 : state.adjust_mode;
+        adjust_factor_store::ApplyAdjustment(loaded, eff, symbol);
         frame_ok = state.PublishMarketData(std::move(loaded));
         if (dump_mode) printf("[data] tdx .day: %s @ %s\n", symbol.c_str(), vipdoc_root.c_str());
     } else {

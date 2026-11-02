@@ -43,7 +43,13 @@ struct ActiveIndicator {
 };
 
 // 工具栏按钮（绘制与命中共用，避免状态不同步）
-struct ToolbarButton { float x0 = 0.f, x1 = 0.f; int id = 0; const wchar_t* label = nullptr; };
+struct ToolbarButton {
+    float x0 = 0.f, x1 = 0.f;
+    int   id = 0;
+    int   kind = 0;        // 0=周期 1=复权
+    bool  disabled = false; // 置灰（如指数时无复权概念）
+    const wchar_t* label = nullptr;
+};
 
 // 参数面板命中区域（绘制与命中共用）
 // 参数面板命中区域（绘制与命中共用）
@@ -114,6 +120,13 @@ public:
     static constexpr int kPeriodCount = 9;
     static constexpr int kPeriodDay   = 4;   // 日线默认
 
+    // 复权工具栏：不复权 / 前复权 / 后复权（与周期按钮同高，置于其右侧）
+    static constexpr int kAdjustCount   = 3;
+    inline static const wchar_t* kAdjustLabels[kAdjustCount] = {
+        L"不复权", L"前复权", L"后复权"
+    };
+    static constexpr int kAdjustIdBase  = 100;   // 复权按钮 id 偏移（避开周期 0..8）
+
     // 菜单命令 ID
     static constexpr int kIdIndicatorBase = 1000;
     static constexpr int kIdReloadData    = 2000;
@@ -179,6 +192,9 @@ public:
     std::vector<char>  sub_zoomed;                   // 是否处于手动量程
 
     int                period = kPeriodDay;
+
+    // 复权模式：0=不复权 1=前复权 2=后复权（指数为 0 强制，由 IsIndexCode 在加载时判定）
+    int                adjust_mode = 0;
 
     // 当前数据的来源：true = 通达信 vipdoc .day（恒为不复权原始价）；false = baostock CSV / 兜底假数据
     bool               data_source_tdx = false;

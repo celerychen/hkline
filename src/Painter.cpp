@@ -1,5 +1,6 @@
 #include "Painter.h"
 #include "CostDistribution.h"
+#include "TdxDayLoader.h"               // tdx_day::IsIndexCode（指数时复权按钮置灰）
 #include "SymbolIndex.h"                // symbol_index::NameOf（顶部显示标的名称）
 #include "formula_host/FormulaHost.h"   // formula_host::FormulaState（用户公式 DSL 渲染）
 #include "FormulaManager.h"             // 键盘精灵候选里的用户公式显示
@@ -225,7 +226,16 @@ std::vector<ToolbarButton> ComputeToolbar(AppState& state, float /*w*/) {
     const float bw = 60.f, gap = 2.f, pad = 4.f;
     float x = pad;
     for (int i = 0; i < AppState::kPeriodCount; ++i) {
-        ToolbarButton b; b.x0 = x; b.x1 = x + bw; b.id = i; b.label = AppState::kPeriodLabels[i];
+        ToolbarButton b; b.x0 = x; b.x1 = x + bw; b.id = i; b.kind = 0;
+        b.label = AppState::kPeriodLabels[i];
+        out.push_back(b); x += bw + gap;
+    }
+    // 复权按钮组：不复权 / 前复权 / 后复权（与周期按钮同高，置于其右侧）
+    x += 8.f;   // 与周期按钮组的间隔
+    const bool index_gray = tdx_day::IsIndexCode(state.data_symbol);   // 指数无复权概念 -> 置灰
+    for (int i = 0; i < AppState::kAdjustCount; ++i) {
+        ToolbarButton b; b.x0 = x; b.x1 = x + bw; b.id = AppState::kAdjustIdBase + i;
+        b.kind = 1; b.label = AppState::kAdjustLabels[i]; b.disabled = index_gray;
         out.push_back(b); x += bw + gap;
     }
     return out;
@@ -841,14 +851,25 @@ static void BuildFrame(AppState& state, const MarketData& md,
 
     commands.push_back(MakeFillRect(0, 0, w, h, AppState::kBg, drawcmd::Z_BACKGROUND));
 
-    // ---- 顶部工具栏（周期切换）----
+    // ---- 顶部工具栏（周期切换 + 复权切换）----
     commands.push_back(MakeFillRect(0, 0, w, AppState::kTopBand, AppState::kToolbar, drawcmd::Z_BACKGROUND));
+    float toolbar_right = AppState::kTopBand;   // 工具栏按钮组右界（避免遮挡下方日期文本）
     {
         const auto tbtns = ComputeToolbar(state, w);
         for (const auto& b : tbtns) {
-            const bool  selected = (b.id == state.period);
-            const D2D1_COLOR_F bg = selected ? AppState::kPanelSel : AppState::kPanel;
-            const D2D1_COLOR_F tx = selected ? AppState::kGold    : AppState::kText;
+            toolbar_right = std::max(toolbar_right, b.x1);
+            bool selected;
+            D2D1_COLOR_F bg, tx;
+            if (b.kind == 1) {                 // 复权按钮
+                selected = ((b.id - AppState::kAdjustIdBase) == state.adjust_mode) && !b.disabled;
+                bg = selected ? AppState::kPanelSel : AppState::kPanel;
+                tx = selected ? AppState::kGold    : AppState::kText;
+            } else {                            // 周期按钮
+                selected = (b.id == state.period);
+                bg = selected ? AppState::kPanelSel : AppState::kPanel;
+                tx = selected ? AppState::kGold    : AppState::kText;
+            }
+            if (b.disabled) { bg = AppState::kToolbar; tx = AppState::kGrid; }   // 置灰（指数）
             commands.push_back(MakeFillRect(b.x0, 4.f, b.x1, AppState::kTopBand - 4.f, bg, drawcmd::Z_CURSOR));
             const float label_w = (float)wcslen(b.label) * 12.f;
             text_pool.push_back(b.label);
@@ -1187,7 +1208,8 @@ static void BuildFrame(AppState& state, const MarketData& md,
             // 移到工具栏右侧空白处（与按钮同高），右对齐到名称左侧，避免遮挡 K 线
             const float date_text_w = (float)wcslen(buffer) * 7.0f;
             float date_x = w - 8.f - date_text_w - symbol_label_w - 12.f;  // 让出右侧名称
-            if (date_x < 568.f) date_x = 568.f;   // 不压到周期按钮
+            const float min_x = toolbar_right + 8.f;     // 不压到工具栏按钮组（周期+复权）
+            if (date_x < min_x) date_x = min_x;
             commands.push_back(MakeText(date_x, AppState::kTopBand * 0.5f - 6.f,
                                        text_pool.back().c_str(), AppState::kText, drawcmd::Z_CURSOR));
         }

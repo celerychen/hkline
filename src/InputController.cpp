@@ -356,7 +356,13 @@ LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             const auto tbtns = painter::ComputeToolbar(state, (float)state.client_w);
             for (const auto& b : tbtns) {
                 if (x >= (int)b.x0 && x <= (int)b.x1) {
-                    state.period = b.id;                         // 仅切换选中高亮，其余暂不响应
+                    if (b.kind == 1) {                          // 复权按钮
+                        if (b.disabled) break;                   // 指数：复权无概念，不响应
+                        state.adjust_mode = b.id - AppState::kAdjustIdBase;
+                        indicator_manager::SwitchSymbol(state, state.data_symbol);   // 重载当前标的应用新复权
+                    } else {                                     // 周期按钮（仅高亮）
+                        state.period = b.id;
+                    }
                     InvalidateRect(hwnd, nullptr, FALSE);
                     break;
                 }
@@ -778,15 +784,22 @@ LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             InvalidateRect(hwnd, nullptr, FALSE);
         } else if (id == AppState::kIdReloadData) {
-            std::string csvPath = AppState::GetExeDir() + "\\data\\sh000001_daily.csv";
-            KLineSeries bars;
-            if (LoadBaostockCsv(csvPath, bars)) {
-                state.PublishMarketData(std::move(bars));
-                indicator_manager::UpdateIndicators(state);
-                indicator_manager::PrepareView(state);
-                InvalidateRect(hwnd, nullptr, FALSE);
+            if (!state.vipdoc_root.empty() && !state.data_symbol.empty()) {
+                indicator_manager::SwitchSymbol(state, state.data_symbol);   // 含复权 + 重算 + 重排
             } else {
-                MessageBoxA(hwnd, "重新加载数据失败", "Data", MB_ICONWARNING);
+                // 非 vipdoc 数据源（CSV 兜底 / 假数据）：保留原重新加载语义
+                std::string csvPath = AppState::GetExeDir() + "\\data\\sh000001_daily.csv";
+                KLineSeries bars;
+                if (LoadBaostockCsv(csvPath, bars)) {
+                    state.PublishMarketData(std::move(bars));
+                    indicator_manager::UpdateIndicators(state);
+                    indicator_manager::PrepareView(state);
+                    indicator_manager::RebuildCost(state);
+                    indicator_manager::UpdateWindowTitle(state);
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                } else {
+                    MessageBoxA(hwnd, "重新加载数据失败", "Data", MB_ICONWARNING);
+                }
             }
         } else if (id == AppState::kIdModifyParam) {
             // 右键菜单：修改指标参数（聚焦该指标的参数面板）
