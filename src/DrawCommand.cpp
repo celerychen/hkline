@@ -137,8 +137,14 @@ void DrawDotSeries(Renderer& renderer, const DrawCommand& command,
     for (int i = from; i <= to; ++i) {
         if (command.mask != nullptr && command.mask[i] == 0) continue;
         if (!IsValid(values[i])) continue;
+        // 逐根选色：color_index[i]==0 → 次色(color2)，否则主色(color)
+        // （对齐 BarV：0 取 color2，非 0 取 color）。SAR 用以区分红/绿小圆圈。
+        const D2D1_COLOR_F color =
+            (command.color_index != nullptr && command.color_index[i] == 0)
+                ? command.style.color2
+                : command.style.color;
         renderer.FillCircle(mapping.IndexToX((float)i), mapping.ValueToY(values[i]),
-                            command.style.radius, command.style.color);
+                            command.style.radius, color);
     }
 }
 

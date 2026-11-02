@@ -14,6 +14,7 @@
 #include <memory>
 #include <string>
 
+#include "AppState.h"
 #include "CapitalStore.h"
 #include "indicators/fiv_ts/fiv_ts_indicator.h"
 #include "indicators/fiv_ts/fiv_ts_zigzag.h"
@@ -88,6 +89,10 @@ const Entry kEntries[] = {
     // 换手率：不走 fivts::Registry（那里只吃 OHLCV，不含股本），
     // 由 Build() 里特判调 capital_store 查逐日流通股本后自己算。设计见文档 19_。
     { L"HSL",        L"换手率HSL",            Placement::SubPane, StyleKind::Vol },
+
+    // SAR 抛物转向：反汇编还原（文档 24_）。不走 fivts::Registry，由 BuildSar 直接吃
+    // frame 的 HIGH/LOW 实现 float 精度 + 容差反转，主图叠加红/绿小圆圈。
+    { L"SAR",        L"SAR抛物转向",           Placement::MainOverlay, StyleKind::Sar },
 };
 const int kEntryCount = (int)(sizeof(kEntries) / sizeof(kEntries[0]));
 
@@ -109,12 +114,13 @@ const Group kGroups[] = {
     { L"RSRS",          L"RSRS因子",           { 17 } },
     { L"ZIGZAG",        L"ZigZag 之字转向",    { 18 } },
     { L"HSL",           L"换手率HSL",          { 20 } },
+    { L"SAR",           L"SAR抛物转向",        { 21 } },
 };
 const int kGroupCount = (int)(sizeof(kGroups) / sizeof(kGroups[0]));
 
 // ── 分类表（4 类，对齐 frontend/main.js:1369）──
 const Category kCategories[] = {
-    { L"trend",    L"均线与趋势类", { 0, 1, 2 } },
+    { L"trend",    L"均线与趋势类", { 0, 1, 2, 16 } },
     { L"momentum", L"动量与摆动类", { 3, 4, 5, 6 } },
     { L"channel",  L"通道与波动类", { 7, 8, 9, 15, 10, 11 } },   // 15=HSL 紧跟 VOL
     { L"pattern",  L"形态与统计类", { 12, 13, 14 } },
@@ -229,6 +235,12 @@ std::vector<ParamSpec> MakeSchema(int index) {
         schema.push_back(MakeFloat(L"倍数", "multiplier", 3.f, 0.1f, 10.f, 0.1f));
     } else if (code == L"ATR") {
         schema.push_back(MakeInt(L"周期", "period", 14.f, 1.f, 500.f));
+    } else if (code == L"SAR") {
+        // N=初始化窗口（前 N 根求极值 EP、定初始趋势，SAR 从第 N 根起有值）；
+        // S/M 以百分点传入（文档 24_），内部 /100 → 步长 0.02、极限 0.20。
+        schema.push_back(MakeInt(L"周期", "n", 4.f, 1.f, 500.f));
+        schema.push_back(MakeFloat(L"步长", "s", 2.f, 1.f, 100.f, 1.f));
+        schema.push_back(MakeFloat(L"最大步长", "m", 20.f, 1.f, 100.f, 1.f));
     }
     return schema;
 }
@@ -633,8 +645,131 @@ bool BuildHsl(const Frame& frame, const BuildEnv& env, const ParamSet& set, Resu
     return true;
 }
 
+// SAR 抛物转向：反汇编还原（文档 24_）。
+//   严格按 TCalc64.dll @0x180034020 的语义实现：
+//   - 全程 float；S/M 以百分点传入，内部 /100 → 步长 0.02、极限 0.20
+//   - 初始化窗口 N：前 N 根求极值 EP、据首末收盘定初始趋势，SAR 从第 N 根起有值（前 N-1 根空）
+//   - 反转判定用 prev_sar（递推前旧 SAR）配合容差 tol(P)=|P|*1e-7+1e-5，避免临界反复反转
+//   - 同向仅创新高/低才加速（af += step，封顶 max_af）；new_sar = prev_sar + af*(EP-prev_sar)
+//   - 钳制：上升段 sar<=min(LOW[i-1],LOW[i])（始终在价下）；下降段 sar<=max(HIGH[i-1],HIGH[i])（始终在价上）
+//   - 反转 SAR 取反转棒极值（up→down: max(HIGH[i-1],HIGH[i])；down→up: min(LOW[i-1],LOW[i])）
+//   输出：SAR 单行（NaN 前缀）+ dir_series（1 升 / -1 降）+ dot_color_index（1 红 / 0 绿）。
+bool BuildSar(const Frame& frame, const ParamSet& set, Result& out) {
+    if (set.slots.size() < 3) return false;
+    const int   n       = std::max(1, (int)std::lround(set.slots[0].num));
+    const float s       = set.slots[1].num;
+    const float m       = set.slots[2].num;
+    const float step    = s / 100.f;     // 加速因子初始步长
+    const float max_af  = m / 100.f;     // 极限步长
+    if (!(step > 0.f) || max_af < step) return false;
+
+    const size_t count = frame.close.size();
+    if (count == 0) return false;
+
+    const std::vector<float>& high = frame.high;
+    const std::vector<float>& low  = frame.low;
+    const std::vector<float>& close = frame.close;
+
+    std::vector<float>  sar(count, (float)NAN);
+    std::vector<int>    dir(count, 0);      // +1 上升 / -1 下降
+    std::vector<uint8_t> color_index(count, 0);
+
+    // 容差：抵消浮点误差，避免临界处反复反转（文档 3.4 注 2）
+    auto tol = [](float p) -> float { return std::fabs(p) * 1e-7f + 1e-5f; };
+
+    if ((size_t)n >= count) {
+        // 数据不足一个初始化窗口：整列空（仍给出一致结构，避免绘制层空指针）
+        out.lines.push_back(std::move(sar));
+        out.colors.push_back(AppState::Col(248, 81, 73, 1.f));
+        out.styles.push_back(LineStyle::Line);
+        out.column_names.push_back("SAR");
+        out.dir_series = std::move(dir);
+        out.dot_color_index = std::move(color_index);
+        out.style_kind = StyleKind::Sar;
+        return true;
+    }
+
+    // ---- 初始化：前 N 根求极值 EP 与初始趋势（esi: 0=上升 / 1=下降）----
+    const int init_n = n;
+    const bool up_init = (close[(size_t)(init_n - 1)] >= close[0]);   // 据首末价格相对位置
+    float ep = up_init ? high[0] : low[0];
+    for (int i = 1; i < init_n; ++i) {
+        if (up_init) { if (high[(size_t)i] > ep) ep = high[(size_t)i]; }
+        else         { if (low[(size_t)i]  < ep) ep = low[(size_t)i]; }
+    }
+    int   trend    = up_init ? 0 : 1;   // 0=上升, 1=下降
+    float af       = step;
+    float prev_sar = ep;                // 初始 SAR = 初始极值，落在第 N-1 位
+    sar[(size_t)(init_n - 1)] = prev_sar;
+    dir[(size_t)(init_n - 1)] = up_init ? 1 : -1;
+
+    for (int i = init_n; i < (int)count; ++i) {
+        const float hi      = high[(size_t)i];
+        const float lo      = low[(size_t)i];
+        const float hi_prev = high[(size_t)(i - 1)];
+        const float lo_prev = low[(size_t)(i - 1)];
+
+        if (trend == 0) {   // 上升趋势（SAR 在价下，EP=最高 HIGH）
+            // 反转判定：prev_sar >= LOW[i] + tol(LOW[i]) → 价格跌破 SAR → 转下降
+            if (prev_sar >= lo + tol(lo)) {
+                trend = 1;
+                af = step;
+                prev_sar = std::max(hi_prev, hi);   // 反转 SAR = 反转处最高价（=新下降段起步 EP）
+                sar[(size_t)i] = prev_sar;
+                dir[(size_t)i] = -1;
+                ep = lo;                            // 新下降段 EP 从本棒 LOW 起算
+            } else {
+                // 同向：仅创新高才加速
+                if (hi >= ep - tol(ep)) {
+                    ep = hi;
+                    af = std::min(af + step, max_af);
+                }
+                float new_sar = prev_sar + af * (ep - prev_sar);
+                new_sar = std::min(new_sar, std::min(lo_prev, lo));  // 钳制：始终在价下
+                prev_sar = new_sar;
+                sar[(size_t)i] = prev_sar;
+                dir[(size_t)i] = 1;
+            }
+        } else {            // 下降趋势（SAR 在价上，EP=最低 LOW）
+            // 反转判定：prev_sar <= HIGH[i] - tol(HIGH[i])（等价 HIGH[i] >= prev_sar + tol(HIGH[i])）
+            //           → 价格涨破 SAR → 转上升
+            if (prev_sar <= hi - tol(hi)) {
+                trend = 0;
+                af = step;
+                prev_sar = std::min(lo_prev, lo);   // 反转 SAR = 反转处最低价（=新上升段起步 EP）
+                sar[(size_t)i] = prev_sar;
+                dir[(size_t)i] = 1;
+                ep = hi;                            // 新上升段 EP 从本棒 HIGH 起算
+            } else {
+                if (lo <= ep + tol(ep)) {
+                    ep = lo;
+                    af = std::min(af + step, max_af);
+                }
+                float new_sar = prev_sar + af * (ep - prev_sar);
+                new_sar = std::min(new_sar, std::max(hi_prev, hi));  // 钳制：始终在价上
+                prev_sar = new_sar;
+                sar[(size_t)i] = prev_sar;
+                dir[(size_t)i] = -1;
+            }
+        }
+    }
+
+    for (size_t i = 0; i < count; ++i) {
+        color_index[i] = (dir[i] == 1) ? 1 : 0;    // 1=红(涨/价下) 0=绿(跌/价上)
+    }
+
+    out.lines.push_back(std::move(sar));
+    out.colors.push_back(AppState::Col(248, 81, 73, 1.f));
+    out.styles.push_back(LineStyle::Line);
+    out.column_names.push_back("SAR");
+    out.dir_series = std::move(dir);
+    out.dot_color_index = std::move(color_index);
+    out.style_kind = StyleKind::Sar;
+    return true;
+}
+
 // 某列是否需要跳过（不绘制）
-bool SkipColumn(const std::string& name) {    // "close" 是参考适配器的 close 回显列（只为让 CSV 基准输出带 close），
+bool SkipColumn(const std::string& name) {
     // 绘图时不需要：它是 K 线本身，且量纲是价格，会把副图量程拉爆
     // （例如均线斜率的 ±90° 会被 close 的几千点价格压成一条平线）。
     if (name == "close") return true;
@@ -698,6 +833,10 @@ void ApplyStyle(StyleKind style, size_t idx, D2D1_COLOR_F& color, LineStyle& lin
             else if (idx == 3) { color = kRed;    line_style = LineStyle::Line; }
             else               { color = kOrange; line_style = LineStyle::Line; }
             break;
+        case StyleKind::Sar:
+            color = kRed;   // 主色（涨/红圆点）；实际逐根红绿由 DrawSar 经 dot_color_index 决定
+            line_style = LineStyle::Line;
+            break;
     }
 }
 
@@ -721,6 +860,13 @@ bool Build(int index, const Frame& frame, const ParamSet& set,
     // HSL 特判：需要逐日流通股本，fivts 的 Frame 里没有
     if (code == L"HSL") {
         if (!BuildHsl(frame, env, set, out)) return false;
+        return true;
+    }
+
+    // SAR 特判：反汇编还原（文档 24_），直接吃 frame 的 HIGH/LOW 做 float 精度 + 容差反转，
+    // 不走 fivts::Registry（那里无 SAR）。主图叠加红/绿小圆圈。
+    if (code == L"SAR") {
+        if (!BuildSar(frame, set, out)) return false;
         return true;
     }
 
@@ -864,6 +1010,9 @@ std::string SelfCheck() {
         { "ZIGZAG",        "backstep",      "3" },
         { "SUPERTREND",    "atr_period",    "10" },
         { "SUPERTREND",    "multiplier",    "3" },
+        { "SAR",           "n",             "4" },
+        { "SAR",           "s",             "2" },
+        { "SAR",           "m",             "20" },
     };
     const int ref_count = (int)(sizeof(kRefDefaults) / sizeof(kRefDefaults[0]));
 

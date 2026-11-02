@@ -99,6 +99,26 @@ static drawcmd::DrawCommand MakeLineSeries(int pane, const std::vector<float>& v
     return command;
 }
 
+// 数据坐标圆点序列（SAR 红/绿小圆圈用）：color_index 逐根选色（0→color2 绿 / 非0→color 红）
+static drawcmd::DrawCommand MakeDot(int pane, const std::vector<float>& values,
+                                   const std::vector<uint8_t>* color_index,
+                                   const D2D1_COLOR_F& up_color,
+                                   const D2D1_COLOR_F& down_color,
+                                   float radius, int z) {
+    drawcmd::DrawCommand command;
+    command.prim = drawcmd::Prim::Dot;
+    command.pane = pane;
+    command.z = z;
+    command.values.y1 = values.empty() ? nullptr : values.data();
+    command.values.count = (int)values.size();
+    command.style.color  = up_color;    // color_index 非 0 → 主色（涨/红）
+    command.style.color2 = down_color;  // color_index == 0 → 次色（跌/绿）
+    command.style.radius = radius;
+    command.color_index = (color_index != nullptr && !color_index->empty())
+                              ? color_index->data() : nullptr;
+    return command;
+}
+
 static drawcmd::DrawCommand MakeBarSeries(int pane, const float* values, int count,
                                           const uint8_t* color_index, float bar_width,
                                           D2D1_COLOR_F up, D2D1_COLOR_F down,
@@ -320,6 +340,26 @@ static void DrawSupertrend(AppState& state, const ActiveIndicator& item, const M
             }
         }
     }
+}
+
+// ============================================================
+// SAR 抛物转向：主图叠加红/绿小圆圈（对齐通达信）
+//   - SAR 在价下（上升段）→ 红色小圆圈；在价上（下降段）→ 绿色小圆圈
+//   - 由 result.dir_series 派生逐根 color_index：1=红(涨) / 0=绿(跌)
+//   - 仅画圆点（通达信 SAR 即红绿小圆圈），不顺带连线
+// ============================================================
+static void DrawSar(AppState& state, const ActiveIndicator& item, const MarketData& md,
+                    std::vector<drawcmd::DrawCommand>& commands) {
+    const indicator_catalog::Result& result = item.result;
+    if (result.lines.empty() || result.dot_color_index.empty()) return;
+    const std::vector<float>& sar_line = result.lines[0];
+    if (sar_line.size() != result.dot_color_index.size()) return;
+
+    const D2D1_COLOR_F up_color   = AppState::Col(248,  81,  73, 1.f);  // 红：多头（SAR 在价下）
+    const D2D1_COLOR_F down_color = AppState::Col( 63, 185,  80, 1.f);  // 绿：空头（SAR 在价上）
+    constexpr float kDotRadius = 2.8f;
+    commands.push_back(MakeDot(0, sar_line, &result.dot_color_index,
+                               up_color, down_color, kDotRadius, drawcmd::Z_OVERLAY));
 }
 
 // ============================================================
@@ -1010,6 +1050,10 @@ static void BuildFrame(AppState& state, const MarketData& md,
     for (const ActiveIndicator& ov : state.overlays) {     // 主图可叠加多组指标
         if (ov.result.style_kind == indicator_catalog::StyleKind::Supertrend) {
             DrawSupertrend(state, ov, md, commands);       // 阶梯虚线 + 半透明填充带
+            continue;
+        }
+        if (ov.result.style_kind == indicator_catalog::StyleKind::Sar) {
+            DrawSar(state, ov, md, commands);              // 红/绿小圆圈叠加
             continue;
         }
         for (size_t line = 0; line < ov.result.lines.size(); ++line) {

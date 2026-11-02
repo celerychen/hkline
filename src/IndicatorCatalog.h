@@ -38,7 +38,7 @@ enum class LineStyle {
 // ── 配色方案（决定各列的颜色/线型）──
 enum class StyleKind {
     Ma, MaSlope, Ema, Single, Boll, Donchian, Macd, Kdj, Vol,
-    Atr, MaInverse, Rsrs, Zigzag, Supertrend,
+    Atr, MaInverse, Rsrs, Zigzag, Supertrend, Sar,
 };
 
 // ── 参数类型 ──
@@ -152,6 +152,7 @@ struct Result {
     AxisFormat axis_format = AxisFormat::Default;      // 副图 Y 轴刻度格式
 
     std::vector<int> dir_series;      // 趋势方向（SUPERTREND：1=多头 / -1=空头）
+    std::vector<uint8_t> dot_color_index;   // 逐根圆点选色（SAR：1=涨红 / 0=跌绿），供 DrawDotSeries
     StyleKind  style_kind = StyleKind::Ma;   // 配色方案（绘制时特判用）
 };
 
