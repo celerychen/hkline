@@ -255,15 +255,32 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     if (!ParseCode(symbol)) symbol = "sh600000";       // 默认：浦发银行（文档 §10 建议）
 
     // 复权因子表（baostock 口径 adjust_factors.json）：
-    //   优先 exe 旁 adjust_factors.json，其次开发期参考代码目录；缺失则退化为不复权。
+    //   统一放在项目 database/ 目录下（与 CapitalStore 的 capital.bin 同目录）。
+    //   优先 --adjust 显式指定；否则从 exe 目录及向上各级祖先的 database/ 下查找
+    //   （覆盖 MSVC 仓库根构建：database 即 exe 旁；gcc build/bin 构建：需向上两级
+    //   才能找到仓库 database/）。缺失则 Init 失败、退化为不复权（不崩溃）。
     {
         std::string adj_path;
         if (!ParseAsciiArg(L"--adjust", adj_path)) {
             const std::string exe = AppState::GetExeDir();
-            const std::string cand1 = exe + "\\adjust_factors.json";
-            const std::string cand2 = exe + "\\..\\..\\src\\reference_code\\backend\\core\\tdx_cache\\adjust_factors.json";
-            std::ifstream probe(cand1);
-            adj_path = probe.good() ? cand1 : cand2;
+            auto exists = [](const std::string& p) {
+                std::ifstream f(p); return (bool)f;
+            };
+            std::string d = exe;
+            for (int level = 0; level < 6 && adj_path.empty(); ++level) {
+                // 主路径：database/adjust_factors.json（与 CapitalStore 同目录约定）
+                const std::string cand_db = d + "\\database\\adjust_factors.json";
+                if (exists(cand_db)) { adj_path = cand_db; break; }
+                // 兜底：exe 旁直接放 adjust_factors.json
+                const std::string cand_local = d + "\\adjust_factors.json";
+                if (exists(cand_local)) { adj_path = cand_local; break; }
+                // 向上一级
+                const size_t pos = d.find_last_of("\\/");
+                if (pos == std::string::npos) break;
+                const std::string up = d.substr(0, pos);
+                if (up == d) break;
+                d = up;
+            }
         }
         adjust_factor_store::Init(adj_path);
         if (dump_mode)
