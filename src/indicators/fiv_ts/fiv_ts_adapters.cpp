@@ -254,6 +254,25 @@ public:
 };
 FIVTS_REGISTER("VOL", VolIndicator);
 
+// 成交额 AMO：与 VOL 完全同构，只是把成交量(volume, 股)换成成交额(amount, 元)。
+//   · 首列 AMOUNT 借用 f.amount（double，零拷贝），样式走 StyleKind::Vol：涨红跌绿柱；
+//   · 成交额均线 AMOUNT_MA* 同样用 double（成交额量级与成交量同属亿级，float 会丢精度）。
+class AmoIndicator : public fivts::Indicator {
+public:
+    const char* name() const override { return "AMO"; }
+    fivts::Table compute(const Frame& f, const fivts::Params& p) const override {
+        fivts::Table t; t.add_amount(f);   // 成交额列用 double
+        const std::vector<int> periods = p.get_periods("periods", default_periods_multi());
+        for (int q : periods) {
+            std::vector<double> ma = compute_vol_ma(f.amount, q);   // 直接吃成交额列，不复制
+            for (double& v : ma) if (v == v) v = std::nearbyint(v);
+            t.add_vol("AMOUNT_MA" + std::to_string(q), std::move(ma));
+        }
+        return t;
+    }
+};
+FIVTS_REGISTER("AMO", AmoIndicator);
+
 class YzVolatilityIndicator : public fivts::Indicator {
 public:
     const char* name() const override { return "YZ_VOLATILITY"; }

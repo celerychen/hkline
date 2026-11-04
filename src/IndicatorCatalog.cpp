@@ -93,6 +93,10 @@ const Entry kEntries[] = {
     // SAR 抛物转向：反汇编还原（文档 24_）。不走 fivts::Registry，由 BuildSar 直接吃
     // frame 的 HIGH/LOW 实现 float 精度 + 容差反转，主图叠加红/绿小圆圈。
     { L"SAR",        L"SAR抛物转向",           Placement::MainOverlay, StyleKind::Sar },
+
+    // 成交额 AMO：与 VOL 同构（StyleKind::Vol），首列涨红跌绿柱 + 涨柱空心，
+    // 仅数据源从成交量(volume)换成成交额(amount)。键盘精灵敲 "AMO" 即可加载（与通达信一致）。
+    { L"AMO",        L"成交额AMO",             Placement::SubPane, StyleKind::Vol },
 };
 const int kEntryCount = (int)(sizeof(kEntries) / sizeof(kEntries[0]));
 
@@ -115,6 +119,7 @@ const Group kGroups[] = {
     { L"ZIGZAG",        L"ZigZag 之字转向",    { 18 } },
     { L"HSL",           L"换手率HSL",          { 20 } },
     { L"SAR",           L"SAR抛物转向",        { 21 } },
+    { L"AMO",           L"成交额AMO",          { 22 } },
 };
 const int kGroupCount = (int)(sizeof(kGroups) / sizeof(kGroups[0]));
 
@@ -123,7 +128,7 @@ const Category kCategories[] = {
     { L"trend",    L"均线与趋势类", { 0, 1, 2, 16 } },
     { L"momentum", L"动量与摆动类", { 3, 4, 5, 6 } },
     { L"channel",  L"通道与波动类", { 7, 8, 9, 15, 10, 11 } },   // 15=HSL 紧跟 VOL
-    { L"pattern",  L"形态与统计类", { 12, 13, 14 } },
+    { L"pattern",  L"形态与统计类", { 12, 13, 14, 22 } },
 };
 const int kCategoryCount = (int)(sizeof(kCategories) / sizeof(kCategories[0]));
 
@@ -135,7 +140,7 @@ std::vector<ParamSpec> MakeSchema(int index) {
     std::vector<ParamSpec> schema;
 
     if (code == L"MA" || code == L"EMA" || code == L"RSI" || code == L"VOL" ||
-        code == L"HSL") {
+        code == L"HSL" || code == L"AMO") {
         schema.push_back(MakePeriodList(L"周期", "periods", {5, 10, 20, 30, 60}, 10));
     } else if (code == L"IIR") {
         schema.push_back(MakePeriodList(L"周期", "periods", {5, 10, 20, 30, 60}, 10));
@@ -937,7 +942,7 @@ bool Build(int index, const Frame& frame, const ParamSet& set,
         out.fixed_range = true;          // 前端 min:0 max:1（分位值）
         out.range_min = 0.f;
         out.range_max = 1.f;
-    } else if (code == L"VOL") {
+    } else if (code == L"VOL" || code == L"AMO") {
         out.from_zero = true;
     } else if (code == L"MACD") {
         out.show_zero_line = true;
@@ -949,8 +954,8 @@ bool Build(int index, const Frame& frame, const ParamSet& set,
         out.axis_format = AxisFormat::Degree;      // 前端 v.toFixed(1)+'°'
     } else if (code == L"YZ_VOLATILITY") {
         out.axis_format = AxisFormat::Percent;     // 前端 (v*100).toFixed(2)+'%'
-    } else if (code == L"VOL") {
-        out.axis_format = AxisFormat::Volume;       // 前端 亿/万
+    } else if (code == L"VOL" || code == L"AMO") {
+        out.axis_format = AxisFormat::Volume;       // 前端 亿/万（成交额=元，量纲同样适合 亿/万 显示）
     }
     return true;
 }
@@ -990,6 +995,7 @@ std::string SelfCheck() {
         { "MA_SLOPE",      "phase",         "0" },
         { "VOL",           "periods",       "5,10,20,30,60" },
         { "HSL",           "periods",       "5,10,20,30,60" },
+        { "AMO",           "periods",       "5,10,20,30,60" },
         { "YZ_VOLATILITY", "window",        "20" },
         { "YZ_VOLATILITY", "annualize",     "false" },
         { "CHOP",          "window",        "14" },

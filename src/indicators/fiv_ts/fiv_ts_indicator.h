@@ -98,6 +98,7 @@ struct Table {
     // 常用回显列（借用，零拷贝）
     void add_close(const Frame& f) { num.push_back(Column::borrow("close", f.close)); }
     void add_volume(const Frame& f) { borrow_vol("volume", f.volume); }
+    void add_amount(const Frame& f) { borrow_vol("AMOUNT", f.amount); }
 };
 
 // ── 策略基类（对应 BaseIndicator）──
