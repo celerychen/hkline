@@ -83,7 +83,8 @@ struct Style {
     float baseline   = 0.f;    // BarV 的基准值（数据坐标；values.y2 非空时优先用 y2）
     float min_height = 0.f;    // BarV 最小像素高度（MACD 柱用 1，避免 0 值不可见）
     float radius     = 3.f;    // Dot 半径（像素）
-    bool  hollow     = true;   // 阳线空心 / 柱空心
+    bool  hollow     = true;   // 阳线空心 / 柱空心（整列统一，STICKLINE 的 EMPTY=1 用）
+    bool  hollow_up  = false;  // 仅"涨柱"空心（color_index≠0 的那根描边、其余实心）；成交量柱对齐 K 线阳线空心
     bool  stroke_only = false; // StrokeRect 用
     // 空心柱的内部填充色（alpha>0 时：先用它填掉内部，再描边）。
     // 通达信里 STICKLINE 的 EMPTY=1 柱是独立空心矩形；我们若把空心柱叠在实心柱上，

@@ -447,6 +447,69 @@ static float EstimateTextWidth(const std::wstring& text) {
     return width;
 }
 
+// ============================================================
+// 主图叠加指标顶部图例：跟随十字光标显示当前 K 线各叠加指标的实时数值
+//   - 对齐通达信：主图左上角随光标更新显示 MA / SAR / SUPERTREND 等当前值
+//   - SAR 文本按逐根方向着色（红=价下多头 / 绿=价上空头），其余按各自线色
+//   - 无十字光标时显示最右一根（最后可见）的数值，保持信息常驻
+// ============================================================
+static void DrawMainOverlayLegend(AppState& state,
+                                 std::vector<drawcmd::DrawCommand>& commands,
+                                 std::deque<std::wstring>& text_pool) {
+    const ChartView& view = state.view();
+    const int last  = view.LastVisibleIndex();
+    const int probe = view.HasCrosshair() ? view.CrossIndex() : last;
+    if (probe < 0) return;
+
+    float legend_x = 4.f;
+    const float legend_right = (float)state.view().PlotRight() - 6.f;
+    const float top_y = state.main_pane.top + 1.f;
+
+    for (const ActiveIndicator& ov : state.overlays) {
+        const indicator_catalog::Result& result = ov.result;
+
+        if (result.style_kind == indicator_catalog::StyleKind::Sar) {
+            // SAR：单行，文本按逐根方向着色（红=涨/价下，绿=跌/价上）
+            if (result.lines.empty() || result.lines[0].empty()) continue;
+            const std::vector<float>& sar_line = result.lines[0];
+            int idx = probe; if (idx >= (int)sar_line.size()) idx = (int)sar_line.size() - 1;
+            if (idx < 0) idx = 0;
+            const float v = sar_line[(size_t)idx];
+            std::wstring entry = L"SAR:";
+            entry += FormatLegendValue(result.axis_format, v);
+            D2D1_COLOR_F col = AppState::kText;
+            if ((size_t)idx < result.dot_color_index.size())
+                col = result.dot_color_index[(size_t)idx] ? AppState::Col(248, 81, 73, 1.f)
+                                                          : AppState::Col(63, 185, 80, 1.f);
+            const float entry_w = EstimateTextWidth(entry);
+            if (legend_x + entry_w > legend_right) break;
+            text_pool.push_back(entry);
+            commands.push_back(MakeText(legend_x, top_y, text_pool.back().c_str(), col, drawcmd::Z_OVERLAY));
+            legend_x += entry_w + 10.f;
+            continue;
+        }
+
+        // 其余主图叠加（MA / Supertrend / 通用 Line）：逐行显示数值
+        for (size_t line = 0; line < result.lines.size(); ++line) {
+            const std::vector<float>& values = result.lines[line];
+            if (values.empty()) continue;
+            int idx = probe; if (idx >= (int)values.size()) idx = (int)values.size() - 1;
+            if (idx < 0) idx = 0;
+            std::wstring name = (line < result.column_names.size())
+                                   ? Utf8ToWide(result.column_names[line]) : result.title;
+            if (name.empty()) name = L"L" + std::to_wstring(line + 1);
+            std::wstring entry = name + L":";
+            entry += FormatLegendValue(result.axis_format, values[(size_t)idx]);
+            const float entry_w = EstimateTextWidth(entry);
+            if (legend_x + entry_w > legend_right) break;
+            text_pool.push_back(entry);
+            const D2D1_COLOR_F col = (line < result.colors.size()) ? result.colors[line] : AppState::kText;
+            commands.push_back(MakeText(legend_x, top_y, text_pool.back().c_str(), col, drawcmd::Z_OVERLAY));
+            legend_x += entry_w + 10.f;
+        }
+    }
+}
+
 // ---- 键盘精灵（命令面板）矩形：绘制与"参数面板避让"共用 ----
 struct PaletteRect { float x0 = 0.f, y0 = 0.f, x1 = 0.f, y1 = 0.f; };
 
@@ -1062,6 +1125,9 @@ static void BuildFrame(AppState& state, const MarketData& md,
     }
     commands.push_back(MakeClipPop());
 
+    // 主图叠加指标顶部图例（跟随光标显示 SAR / MA 等实时数值）
+    DrawMainOverlayLegend(state, commands, text_pool);
+
     // 用户公式主图叠加（MYL 模式）：每条主图公式各自画 Line 输出（柱留给子图）
     for (auto& fstate : state.formulas) {
         if (fstate.enabled && fstate.placement_main) {
@@ -1128,10 +1194,14 @@ static void BuildFrame(AppState& state, const MarketData& md,
                 if (is_line) {
                     commands.push_back(MakeLineSeries(pane, values, item.result.colors[line]));
                 } else {
-                    commands.push_back(MakeBarSeries(pane, values.empty() ? nullptr : values.data(),
-                                                    (int)values.size(), color_index, draw_w,
-                                                    AppState::kUp, AppState::kDown,
-                                                    item.result.baseline, 1.f));
+                    drawcmd::DrawCommand bar = MakeBarSeries(pane, values.empty() ? nullptr : values.data(),
+                                                            (int)values.size(), color_index, draw_w,
+                                                            AppState::kUp, AppState::kDown,
+                                                            item.result.baseline, 1.f);
+                    // 成交量风格（VOL / HSL）的柱：涨柱（红）空心，与 K 线阳线一致；跌柱（绿）实心
+                    if (item.result.style_kind == indicator_catalog::StyleKind::Vol)
+                        bar.style.hollow_up = true;
+                    commands.push_back(std::move(bar));
                 }
             }
         }

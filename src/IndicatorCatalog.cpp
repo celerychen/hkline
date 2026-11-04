@@ -236,11 +236,14 @@ std::vector<ParamSpec> MakeSchema(int index) {
     } else if (code == L"ATR") {
         schema.push_back(MakeInt(L"周期", "period", 14.f, 1.f, 500.f));
     } else if (code == L"SAR") {
-        // N=初始化窗口（前 N 根求极值 EP、定初始趋势，SAR 从第 N 根起有值）；
-        // S/M 以百分点传入（文档 24_），内部 /100 → 步长 0.02、极限 0.20。
-        schema.push_back(MakeInt(L"周期", "n", 4.f, 1.f, 500.f));
-        schema.push_back(MakeFloat(L"步长", "s", 2.f, 1.f, 100.f, 1.f));
-        schema.push_back(MakeFloat(L"最大步长", "m", 20.f, 1.f, 100.f, 1.f));
+        // 4 参数，对齐通达信 SAR 界面（文档 24_）：
+        //   起始统计周期(N, fd3c) / 加速因子参数(反转后AF起点, fd40)
+        // / 加速因子增量(每创新高/低 AF+=它, fd44) / 反向临界参数(AF封顶上限, fd48)
+        // 四个槽均以百分点传入，内部 /100。
+        schema.push_back(MakeInt(L"起始统计周期", "n", 4.f, 1.f, 500.f));
+        schema.push_back(MakeFloat(L"加速因子参数", "af_init", 2.f, 1.f, 100.f, 1.f));
+        schema.push_back(MakeFloat(L"加速因子增量", "af_step", 2.f, 1.f, 100.f, 1.f));
+        schema.push_back(MakeFloat(L"反向临界参数", "af_max", 20.f, 1.f, 100.f, 1.f));
     }
     return schema;
 }
@@ -647,21 +650,23 @@ bool BuildHsl(const Frame& frame, const BuildEnv& env, const ParamSet& set, Resu
 
 // SAR 抛物转向：反汇编还原（文档 24_）。
 //   严格按 TCalc64.dll @0x180034020 的语义实现：
-//   - 全程 float；S/M 以百分点传入，内部 /100 → 步长 0.02、极限 0.20
+//   - 全程 float；4 参数（起始统计周期 N / 加速因子参数 / 加速因子增量 / 反向临界参数）均以百分点传入，内部 /100
 //   - 初始化窗口 N：前 N 根求极值 EP、据首末收盘定初始趋势，SAR 从第 N 根起有值（前 N-1 根空）
 //   - 反转判定用 prev_sar（递推前旧 SAR）配合容差 tol(P)=|P|*1e-7+1e-5，避免临界反复反转
-//   - 同向仅创新高/低才加速（af += step，封顶 max_af）；new_sar = prev_sar + af*(EP-prev_sar)
+//   - 同向仅创新高/低才加速（af += 加速因子增量，封顶于 反向临界参数）；new_sar = prev_sar + af*(EP-prev_sar)
 //   - 钳制：上升段 sar<=min(LOW[i-1],LOW[i])（始终在价下）；下降段 sar<=max(HIGH[i-1],HIGH[i])（始终在价上）
 //   - 反转 SAR 取反转棒极值（up→down: max(HIGH[i-1],HIGH[i])；down→up: min(LOW[i-1],LOW[i])）
 //   输出：SAR 单行（NaN 前缀）+ dir_series（1 升 / -1 降）+ dot_color_index（1 红 / 0 绿）。
 bool BuildSar(const Frame& frame, const ParamSet& set, Result& out) {
-    if (set.slots.size() < 3) return false;
-    const int   n       = std::max(1, (int)std::lround(set.slots[0].num));
-    const float s       = set.slots[1].num;
-    const float m       = set.slots[2].num;
-    const float step    = s / 100.f;     // 加速因子初始步长
-    const float max_af  = m / 100.f;     // 极限步长
-    if (!(step > 0.f) || max_af < step) return false;
+    if (set.slots.size() < 4) return false;
+    const int   n        = std::max(1, (int)std::lround(set.slots[0].num));
+    const float af_init  = set.slots[1].num;   // 加速因子参数（反转后 AF 起点, fd40）
+    const float af_step  = set.slots[2].num;   // 加速因子增量（每创新高/低 AF += 它, fd44）
+    const float af_max   = set.slots[3].num;   // 反向临界参数（AF 封顶上限, fd48）
+    const float af_init_v = af_init / 100.f;   // 百分点 -> 小数
+    const float af_step_v = af_step / 100.f;
+    const float af_max_v  = af_max  / 100.f;
+    if (!(af_init > 0.f) || !(af_step > 0.f) || af_max < af_init) return false;
 
     const size_t count = frame.close.size();
     if (count == 0) return false;
@@ -698,7 +703,7 @@ bool BuildSar(const Frame& frame, const ParamSet& set, Result& out) {
         else         { if (low[(size_t)i]  < ep) ep = low[(size_t)i]; }
     }
     int   trend    = up_init ? 0 : 1;   // 0=上升, 1=下降
-    float af       = step;
+    float af       = af_init_v;
     float prev_sar = ep;                // 初始 SAR = 初始极值，落在第 N-1 位
     sar[(size_t)(init_n - 1)] = prev_sar;
     dir[(size_t)(init_n - 1)] = up_init ? 1 : -1;
@@ -713,7 +718,7 @@ bool BuildSar(const Frame& frame, const ParamSet& set, Result& out) {
             // 反转判定：prev_sar >= LOW[i] + tol(LOW[i]) → 价格跌破 SAR → 转下降
             if (prev_sar >= lo + tol(lo)) {
                 trend = 1;
-                af = step;
+                af = af_init_v;
                 prev_sar = std::max(hi_prev, hi);   // 反转 SAR = 反转处最高价（=新下降段起步 EP）
                 sar[(size_t)i] = prev_sar;
                 dir[(size_t)i] = -1;
@@ -722,7 +727,7 @@ bool BuildSar(const Frame& frame, const ParamSet& set, Result& out) {
                 // 同向：仅创新高才加速
                 if (hi >= ep - tol(ep)) {
                     ep = hi;
-                    af = std::min(af + step, max_af);
+                    af = std::min(af + af_step_v, af_max_v);
                 }
                 float new_sar = prev_sar + af * (ep - prev_sar);
                 new_sar = std::min(new_sar, std::min(lo_prev, lo));  // 钳制：始终在价下
@@ -735,7 +740,7 @@ bool BuildSar(const Frame& frame, const ParamSet& set, Result& out) {
             //           → 价格涨破 SAR → 转上升
             if (prev_sar <= hi - tol(hi)) {
                 trend = 0;
-                af = step;
+                af = af_init_v;
                 prev_sar = std::min(lo_prev, lo);   // 反转 SAR = 反转处最低价（=新上升段起步 EP）
                 sar[(size_t)i] = prev_sar;
                 dir[(size_t)i] = 1;
@@ -743,7 +748,7 @@ bool BuildSar(const Frame& frame, const ParamSet& set, Result& out) {
             } else {
                 if (lo <= ep + tol(ep)) {
                     ep = lo;
-                    af = std::min(af + step, max_af);
+                    af = std::min(af + af_step_v, af_max_v);
                 }
                 float new_sar = prev_sar + af * (ep - prev_sar);
                 new_sar = std::min(new_sar, std::max(hi_prev, hi));  // 钳制：始终在价上
@@ -1011,8 +1016,9 @@ std::string SelfCheck() {
         { "SUPERTREND",    "atr_period",    "10" },
         { "SUPERTREND",    "multiplier",    "3" },
         { "SAR",           "n",             "4" },
-        { "SAR",           "s",             "2" },
-        { "SAR",           "m",             "20" },
+        { "SAR",           "af_init",       "2" },
+        { "SAR",           "af_step",       "2" },
+        { "SAR",           "af_max",        "20" },
     };
     const int ref_count = (int)(sizeof(kRefDefaults) / sizeof(kRefDefaults[0]));
 

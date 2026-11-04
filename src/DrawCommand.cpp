@@ -106,13 +106,15 @@ void DrawBarSeries(Renderer& renderer, const DrawCommand& command,
         if (bottom - top < command.style.min_height) bottom = top + command.style.min_height;
 
         // 取色语义：color_index = 1（涨 / 正值）→ 主色 style.color；0 → 次色 style.color2
+        const bool is_up =
+            !(command.color_index != nullptr && command.color_index[i] == 0);
         const D2D1_COLOR_F color =
-            (command.color_index != nullptr && command.color_index[i] == 0)
-                ? command.style.color2
-                : command.style.color;
+            is_up ? command.style.color : command.style.color2;
 
         const float cx = mapping.IndexToX((float)i);
-        if (command.style.hollow) {
+        // 空心条件：hollow_up 仅让"涨柱"空心（对齐 K 线阳线空心）；hollow 为整列空心（STICKLINE EMPTY）。
+        const bool draw_hollow = command.style.hollow || (command.style.hollow_up && is_up);
+        if (draw_hollow) {
             // 空心柱：先把内部擦成背景色，再描边。
             // 否则空心柱叠在同位置的实心柱上时，内部仍保留底层实心色 → 看着跟实心一样。
             if (command.style.hollow_bg.a > 0.f)

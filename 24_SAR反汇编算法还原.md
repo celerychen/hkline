@@ -100,31 +100,35 @@
 
 通达信 SAR 是**单精度浮点（float）**实现，与教科书版本一致，但有 3 处工程化细节：
 
-### 3.1 参数
-- `N`（周期）：`cvttss2si` 从 `[rcx+0xfd3c]` 取，决定从哪一根 K 线开始输出/初始化统计窗口。
-- `S`（步长，默认 2）、`M`（极限/最大步长，默认 20）：分别存于 `[rdi+0xfd40]` 及其后字段，**运行时除以 100.0**（常量 `xmm8=100.0`）→ 实际步长 `0.02`、极限 `0.20`。即通达信以"百分点"形式传参。
-- 加速因子 `AF`：`xmm6`，初始 = `S/100`，每次同向创新高/低后 `AF += S/100`，并封顶于 `M/100`。
+### 3.1 参数（4 个槽，对齐通达信 SAR 界面）
+> ⚠️ 修订（2026-11-04）：此前把 `fd44`（加速因子增量）与 `fd48`（反向临界）合并成单个 "M" 是**错误的**。原始反汇编（`_tools/tcalc_text.asm` @ `0x180034020`）明确读取 **4 个独立参数槽**：`[rcx+0xfd3c]`(N)、`[rdi+0xfd40]`(初始AF)、`[rdi+0xfd44]`(增量)、`[rdi+0xfd48]`(上限)。通达信 SAR 界面也暴露这 4 个参数（起始统计周期 / 加速因子参数 / 加速因子增量 / 反向临界参数）。
+- `N`（起始统计周期）：`cvttss2si` 从 `[rcx+0xfd3c]` 取，决定从哪一根 K 线开始输出/初始化统计窗口。
+- 槽2 `加速因子参数`（默认 2）：存于 `[rdi+0xfd40]`，运行时 `/100` → AF 初始值（反转/起点处 AF 重置回此值）。
+- 槽3 `加速因子增量`（默认 2）：存于 `[rdi+0xfd44]`，运行时 `/100` → 每次同向创新高/低后 `AF += 此值`。
+- 槽4 `反向临界参数`（默认 20）：存于 `[rdi+0xfd48]`，运行时 `/100` → AF 封顶上限（`AF = min(AF + 增量, 上限)`）。
+- 四个槽均以“百分点”形式传参（内部 `/100`）。标准公式 `SAR(N,S,M)` 把槽2、槽3 都填 `S`、槽4 填 `M`，故默认行为 = 经典 SAR(N,S,M)；底层引擎暴露 4 个独立槽，界面可分别调整（如让初始 AF 与增量不同）。
 
 ### 3.2 初始化
 - 由初始化 helper `0x180015ff0` 在前 `N` 根上求极值 `EP`，并据首末价格相对位置定初始趋势 `esi`（**0=上升 / 1=下降**），把**初始 SAR（= 初始 EP）**写到输出数组的第 `N-1` 位——即 SAR 序列从第 N 根起有值，前 N-1 根为空。
-- 初始 `AF = S/100`；EP 在上升段取最高 HIGH、下降段取最低 LOW。
+- 初始 `AF = 加速因子参数/100`；EP 在上升段取最高 HIGH、下降段取最低 LOW。
 
 ### 3.3 逐根递推（与反汇编一一对应；`esi`：0=上升 / 1=下降）
 
 ```
-af    = S/100                         # 加速因子初始步长
-maxAF = M/100                         # 极限步长
+af    = AF_INIT/100                   # 加速因子参数（反转后 AF 起点, fd40）
+afStep = AF_STEP/100                  # 加速因子增量（每创新高/低 AF += 它, fd44）
+maxAF = AF_MAX/100                    # 反向临界参数（AF 封顶上限, fd48）
 sar   = EP0                           # 初始SAR = 初始极值(由helper求出, 落在输出[N-1])
 for i in N .. len-1:
     if trend == UP:                   # esi == 0 (SAR 在价格下方, EP=最高HIGH)
         new_extreme = (HIGH[i] >= EP - |EP|*1e-7 - 1e-5)  # 创出更高高?
         if new_extreme:
-            EP = HIGH[i]; af = min(af + S/100, maxAF)     # 仅创新高才加速
+            EP = HIGH[i]; af = min(af + afStep, maxAF)     # 仅创新高才加速
         new_sar = sar + af*(EP - sar)                     # 递推
         new_sar = min(new_sar, min(LOW[i-1], LOW[i]))     # 钳制: 始终在价格下方
         # 反转判定: 若 价格跌破SAR(LOW 触及/越过SAR) → 转下降
         if sar >= LOW[i] + |LOW[i]|*1e-7 + 1e-5:
-            trend = DOWN; af = S/100
+            trend = DOWN; af = AF_INIT/100
             sar = max(HIGH[i-1], HIGH[i])   # 反转SAR=反转处最高价(=新下降段起点EP)
             EP  = LOW[i]
         else:
@@ -132,12 +136,12 @@ for i in N .. len-1:
     else:                             # trend == DOWN (esi == 1, SAR 在价格上方, EP=最低LOW)
         new_extreme = (LOW[i] <= EP + |EP|*1e-7 + 1e-5)    # 创出更高低?
         if new_extreme:
-            EP = LOW[i]; af = min(af + S/100, maxAF)
+            EP = LOW[i]; af = min(af + afStep, maxAF)
         new_sar = sar + af*(EP - sar)
         new_sar = min(new_sar, max(HIGH[i-1], HIGH[i]))    # 钳制: 始终在价格上方
         # 反转判定: 若 价格涨破SAR(HIGH 触及/越过SAR) → 转上升
         if sar <= HIGH[i] - |HIGH[i]|*1e-7 - 1e-5:         # 等价 HIGH[i] >= sar + |HIGH|*1e-7 + 1e-5
-            trend = UP; af = S/100
+            trend = UP; af = AF_INIT/100
             sar = min(LOW[i-1], LOW[i])    # 反转SAR=反转处最低价(=新上升段起点EP)
             EP  = HIGH[i]
         else:
@@ -164,8 +168,8 @@ for i in N .. len-1:
 
 按本文算法实现，已并入图表引擎（2026-11-02）：
 
-- **计算**：`IndicatorCatalog.cpp::BuildSar`（不走 fivts，直接吃 `Frame` 的 `high/low/close`，float 精度、S/M 百分点 `/100`、`tol=|P|*1e-7+1e-5`、`prev_sar` 判定反转、EP 同向加速、`min/max` 钳制，与 §3.3 逐行对应）。输出 SAR 单行（前 N-1 根 NaN）+ `dir_series`（1 升 / -1 降）+ `dot_color_index`（1 红 / 0 绿）。
-- **目录**：`IndicatorCatalog` 新增 `SAR` 条目（`MainOverlay` + `StyleKind::Sar`），归入"均线与趋势类 ▸ SAR抛物转向"组；参数 `N(周期,默认4) / S(步长,默认2) / M(最大步长,默认20)`，均走现有类型化参数面板。
+- **计算**：`IndicatorCatalog.cpp::BuildSar`（不走 fivts，直接吃 `Frame` 的 `high/low/close`，float 精度、4 参数均以百分点 `/100`、`tol=|P|*1e-7+1e-5`、`prev_sar` 判定反转、EP 同向加速（`af += 加速因子增量`，封顶于 `反向临界参数`）、`min/max` 钳制，与 §3.3 逐行对应）。输出 SAR 单行（前 N-1 根 NaN）+ `dir_series`（1 升 / -1 降）+ `dot_color_index`（1 红 / 0 绿）。
+- **目录**：`IndicatorCatalog` 新增 `SAR` 条目（`MainOverlay` + `StyleKind::Sar`），归入“均线与趋势类 ▸ SAR抛物转向”组；参数 `起始统计周期 N(默认4) / 加速因子参数(默认2) / 加速因子增量(默认2) / 反向临界参数(默认20)`，均走现有类型化参数面板。
 - **菜单**：菜单由目录动态生成，无需改菜单代码即自动出现在"指标"菜单下。
 - **主图叠加**：`Painter.cpp::DrawSar` 复用 `DrawCommand::Prim::Dot`（已扩展支持逐根 `color_index`）画红/绿小圆圈——上升段 SAR 在价下画**红色小圆圈**，下降段在价上画**绿色小圆圈**，对齐通达信。
 - **验证**：真实 `sh600000.day`（6418 根）上，C++ 与独立 Python 复算（同算法）锚点逐项一致（首根 29.80、末根 9.6122、反转 1140 次、趋势-价格自洽）；gcc + MSVC 双编译通过。
