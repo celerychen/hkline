@@ -1106,7 +1106,7 @@ static void BuildFrame(AppState& state, const MarketData& md,
         candle.values.count = (int)md.bars.size();
         candle.style.bar_width = draw_w;
         candle.style.color  = AppState::kUp;
-        candle.style.color2 = AppState::kDown;
+        candle.style.color2 = AppState::kDownCyan;
         candle.style.hollow = true;
         commands.push_back(candle);
     }
@@ -1194,9 +1194,12 @@ static void BuildFrame(AppState& state, const MarketData& md,
                 if (is_line) {
                     commands.push_back(MakeLineSeries(pane, values, item.result.colors[line]));
                 } else {
+                    // VOL / AMO / HSL（StyleKind::Vol）跌柱用青，与其余子图指标（MACD 等）的绿区分
+                    const D2D1_COLOR_F c_down = (item.result.style_kind == indicator_catalog::StyleKind::Vol)
+                                                    ? AppState::kDownCyan : AppState::kDown;
                     drawcmd::DrawCommand bar = MakeBarSeries(pane, values.empty() ? nullptr : values.data(),
                                                             (int)values.size(), color_index, draw_w,
-                                                            AppState::kUp, AppState::kDown,
+                                                            AppState::kUp, c_down,
                                                             item.result.baseline, 1.f);
                     // 成交量风格（VOL / HSL）的柱：涨柱（红）空心，与 K 线阳线一致；跌柱（绿）实心
                     if (item.result.style_kind == indicator_catalog::StyleKind::Vol)
@@ -1613,7 +1616,10 @@ static void DrawFormulaSubPane(AppState& state,
                         ? fstate.bar_colors[line].data() : nullptr;
                 // 无取色掩码（STICKLINE 带自己的 COLORxxx）= 单色柱：
                 // 直接用它自己的颜色画全部柱，而不是红涨绿跌双色。
-                D2D1_COLOR_F c_up = AppState::kUp, c_down = AppState::kDown;
+                // VOL / AMO / HSL（StyleKind::Vol）跌柱用青，其余（MACD 等）跌柱用绿。
+                D2D1_COLOR_F c_up = AppState::kUp;
+                D2D1_COLOR_F c_down = (result.style_kind == indicator_catalog::StyleKind::Vol)
+                                          ? AppState::kDownCyan : AppState::kDown;
                 if (!color_index && line < result.colors.size()) {
                     c_up = c_down = result.colors[line];
                 }
