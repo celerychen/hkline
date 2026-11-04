@@ -16,8 +16,9 @@
 namespace tdx_day {
 
 // 单文件解析：<root>/<mkt>/lday/<code>.day（不存在再回退 <root>/<mkt>/<code>.day）。
-// 记录：date/open/high/low/close/amount/volume/reserved 共 8 个 uint32，
-// 价格以"分"存储（÷100 得元）。日期区间 19900101~20991231，按日期升序排序。
+// 记录：date/open/high/low/close/amount/volume/reserved 共 8 个 4 字节字段，
+// 价格以"分"存储（÷100 得元）；amount 为 float32（单位"元"，通达信 .day 格式），
+// volume 为 uint32（单位"股"）。日期区间 19900101~20991231，按日期升序排序。
 bool LoadDayFile(const std::string& file_path, KLineSeries& out);
 
 // 根目录探测：C:\new_tdx64\vipdoc → <exe目录>/vipdoc（对齐 DEFAULT_ROOTS）。

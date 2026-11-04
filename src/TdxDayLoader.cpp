@@ -24,8 +24,8 @@ struct DayRecord {
     uint32_t high;
     uint32_t low;
     uint32_t close;
-    uint32_t amount;
-    uint32_t volume;
+    float    amount;   // 成交额：float32（小端），单位"元"（通达信 .day 格式；实测 float 解读后 amount/(volume*close)≈1.0）
+    uint32_t volume;   // 成交量：uint32，单位"股"
     uint32_t reserved;
 };
 static_assert(sizeof(DayRecord) == kRecordBytes, "DayRecord 必须与 .day 记录等长");
@@ -103,7 +103,7 @@ bool LoadDayFile(const std::string& file_path, KLineSeries& out) {
         bar.low    = (float)record.low   * kPriceScale;
         bar.close  = (float)record.close * kPriceScale;
         bar.volume = (double)record.volume;              // 股（指数为"手"，展示层负责换算）
-        bar.amount = (double)record.amount;              // 元（按参考实现读成 uint32）
+        bar.amount = (double)record.amount;              // 元（amount 为 float32，memcpy 后直接是正确浮点值）
         bars.push_back(bar);
     }
 
