@@ -116,7 +116,8 @@ int main(int argc, char** argv) {
             << ", \"end_bi\": " << zs->end_bi->idx
             << ", \"low\": " << zs->low << ", \"high\": " << zs->high
             << ", \"peak_low\": " << zs->peak_low << ", \"peak_high\": " << zs->peak_high
-            << ", \"is_sure\": " << (zs->is_sure ? "true" : "false") << "}"
+            << ", \"is_sure\": " << (zs->is_sure ? "true" : "false")
+            << ", \"sub_zs\": " << zs->sub_zs_lst.size() << "}"
             << (i + 1 < zss.size() ? "," : "") << "\n";
     }
     ofs << "  ],\n  \"segzs\": [\n";
@@ -137,7 +138,8 @@ int main(int argc, char** argv) {
         ofs << "    {\"bi_idx\": " << bsp->bi->idx
             << ", \"is_buy\": " << (bsp->is_buy ? "true" : "false")
             << ", \"type\": \"" << bsp->type2str() << "\""
-            << ", \"klu_idx\": " << bsp->klu->idx << "}"
+            << ", \"klu_idx\": " << bsp->klu->idx
+            << ", \"price\": " << bsp->bi->get_end_val() << "}"
             << (i + 1 < bsps.size() ? "," : "") << "\n";
     }
     ofs << "  ],\n  \"segbsp\": [\n";
@@ -147,7 +149,8 @@ int main(int argc, char** argv) {
         ofs << "    {\"bi_idx\": " << bsp->bi->idx
             << ", \"is_buy\": " << (bsp->is_buy ? "true" : "false")
             << ", \"type\": \"" << bsp->type2str() << "\""
-            << ", \"klu_idx\": " << bsp->klu->idx << "}"
+            << ", \"klu_idx\": " << bsp->klu->idx
+            << ", \"price\": " << bsp->bi->get_end_val() << "}"
             << (i + 1 < segbsps.size() ? "," : "") << "\n";
     }
     ofs << "  ]\n}\n";

@@ -5,6 +5,8 @@
 #include "CostDistribution.h"
 #include "CapitalStore.h"
 #include "formula_host/FormulaHost.h"
+#include "chan/chan_manager.h"
+#include "kline_agg.h"
 #include <algorithm>
 #include <cmath>
 #include <cwctype>
@@ -156,6 +158,11 @@ void UpdateIndicators(AppState& state) {
 // 股本按 symbol 缓存，挪光标只重算分布、不重查股本。
 void RebuildCost(AppState& state) {
     if (!state.cost.enabled) return;
+    // 筹码分布只支持日线（基于逐日换手率）；非日线不计算并清空缓存
+    if (state.period != AppState::kPeriodDay) {
+        state.cost.cache = cost_distribution::CostResult{};
+        return;
+    }
 
     const int   want_as_of = state.cursor_index;
     const float vis_lo = state.view().PriceMin();     // 主图可见价格轴：分行分辨率跟随缩放
@@ -285,7 +292,8 @@ void LayoutPanes(AppState& state, int w, int h) {
     const float axis = AppState::kAxisRight;
     float chip_w  = std::clamp((float)w * 0.12f, 90.f, 220.f);
     float plot_right = (float)w - axis;
-    if (state.cost.enabled) {
+    // 筹码面板只在「日线 + 已开启」时占位（非日线不支持筹码，绘图区顶到价格轴）
+    if (state.cost.enabled && state.period == AppState::kPeriodDay) {
         plot_right -= chip_w;
         plot_right = std::max(plot_right, axis + 80.f);   // 极端窄窗下保证主图最小绘图区
     }
@@ -321,6 +329,26 @@ void PrepareView(AppState& state) {
     state.cursor_y     = state.main_pane.top + (state.main_pane.bottom - state.main_pane.top) * 0.5f;
 }
 
+void ReloadPeriod(AppState& state, int period_index) {
+    kline_agg::Period p;
+    if (!kline_agg::PeriodOfIndex(period_index, p)) return;   // 分钟线暂不支持
+    if (state.daily_bars.empty()) return;
+
+    KLineSeries shown = (p == kline_agg::Period::Day)
+                            ? state.daily_bars
+                            : kline_agg::Aggregate(state.daily_bars, p);
+    if (!state.PublishMarketData(std::move(shown))) return;
+
+    state.chan.cached_symbol.clear();   // 周期变了：缠论强制重算
+    UpdateIndicators(state);
+    PrepareView(state);
+    RebuildCost(state);                 // 内部按 period 判断是否计算筹码
+    chan_manager::RebuildChan(state);
+    UpdateWindowTitle(state);
+    RefreshMenuChecks(state);
+    if (state.hwnd) InvalidateRect(state.hwnd, nullptr, FALSE);
+}
+
 bool SwitchSymbol(AppState& state, const std::string& code) {
     if (state.vipdoc_root.empty() || code.empty()) return false;
 
@@ -330,7 +358,14 @@ bool SwitchSymbol(AppState& state, const std::string& code) {
     // 复权：指数无复权概念强制 mode=0；非指数按当前 adjust_mode 应用（仅调 OHLC 四价）
     const int eff_mode = tdx_day::IsIndexCode(code) ? 0 : state.adjust_mode;
     adjust_factor_store::ApplyAdjustment(bars, eff_mode, code);
-    if (!state.PublishMarketData(std::move(bars))) return false;
+
+    state.daily_bars = bars;   // 缓存复权日线（周/月/季/年线由它聚合，切周期不重读）
+
+    // 按当前周期聚合出"显示用 bars"（日线则原样）
+    kline_agg::Period p;
+    KLineSeries shown = kline_agg::PeriodOfIndex(state.period, p)
+                            ? kline_agg::Aggregate(bars, p) : bars;
+    if (!state.PublishMarketData(std::move(shown))) return false;
 
     state.data_symbol     = code;
     state.data_source_tdx = true;
@@ -338,6 +373,7 @@ bool SwitchSymbol(AppState& state, const std::string& code) {
     UpdateIndicators(state);
     PrepareView(state);
     RebuildCost(state);
+    chan_manager::RebuildChan(state);   // 换股 / 复权切换后重算缠论（价格口径随复权变化）
     UpdateWindowTitle(state);
     RefreshMenuChecks(state);
     InvalidateRect(state.hwnd, nullptr, FALSE);

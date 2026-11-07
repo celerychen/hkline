@@ -40,7 +40,9 @@ for key in ("klc", "bi", "seg", "segseg", "zs", "segzs", "bsp", "segbsp"):
             same = (a["begin_bi"] == b["begin_bi"] and a["end_bi"] == b["end_bi"]
                     and close_val(a["low"], b["low"]) and close_val(a["high"], b["high"]))
         else:
-            same = (a["bi_idx"] == b["bi_idx"] and a["is_buy"] == b["is_buy"] and a["type"] == b["type"])
+            same = (a["bi_idx"] == b["bi_idx"] and a["is_buy"] == b["is_buy"]
+                    and a["type"] == b["type"] and a["klu_idx"] == b["klu_idx"]
+                    and close_val(a.get("price", 0), b.get("price", 0)))
         if not same:
             diff = i
             break

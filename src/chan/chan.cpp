@@ -68,6 +68,8 @@ ChanResult Chan::compute(const KLineSeries& bars, const std::vector<float>& macd
         info.dir = (bi->is_up() ? 0 : 1);
         info.begin_klc = bi->begin_klc->idx;
         info.end_klc = bi->end_klc->idx;
+        info.begin_klu = bi->get_begin_klu()->idx;
+        info.end_klu = bi->get_end_klu()->idx;
         info.is_sure = bi->is_sure;
         info.begin_val = bi->get_begin_val();
         info.end_val = bi->get_end_val();
@@ -79,6 +81,8 @@ ChanResult Chan::compute(const KLineSeries& bars, const std::vector<float>& macd
         info.dir = (seg->is_up() ? 0 : 1);
         info.start_bi = seg->start_bi->idx;
         info.end_bi = seg->end_bi->idx;
+        info.begin_klu = seg->get_begin_klu()->idx;
+        info.end_klu = seg->get_end_klu()->idx;
         info.is_sure = seg->is_sure;
         info.begin_val = seg->get_begin_val();
         info.end_val = seg->get_end_val();
@@ -90,6 +94,8 @@ ChanResult Chan::compute(const KLineSeries& bars, const std::vector<float>& macd
         info.dir = (seg->is_up() ? 0 : 1);
         info.start_bi = seg->start_bi->idx;
         info.end_bi = seg->end_bi->idx;
+        info.begin_klu = seg->get_begin_klu()->idx;
+        info.end_klu = seg->get_end_klu()->idx;
         info.is_sure = seg->is_sure;
         res.segseg_list.push_back(info);
     }
@@ -99,11 +105,23 @@ ChanResult Chan::compute(const KLineSeries& bars, const std::vector<float>& macd
         info.idx = (int)i;
         info.begin_bi = zs->begin_bi->idx;
         info.end_bi = zs->end_bi->idx;
+        info.begin_klu = zs->begin_bi->get_begin_klu()->idx;
+        info.end_klu = zs->end_bi->get_end_klu()->idx;
         info.low = zs->low;
         info.high = zs->high;
         info.peak_low = zs->peak_low;
         info.peak_high = zs->peak_high;
         info.is_sure = zs->is_sure;
+        info.is_one_bi = zs->is_one_bi_zs();
+        for (CZS<CBi>* sub : zs->sub_zs_lst) {
+            ChanResult::ZSInfo::SubZS s;
+            s.begin_klu = sub->begin_bi->get_begin_klu()->idx;
+            s.end_klu = sub->end_bi->get_end_klu()->idx;
+            s.low = sub->low;
+            s.high = sub->high;
+            s.is_sure = sub->is_sure;
+            info.sub_zs.push_back(s);
+        }
         res.zs_list.push_back(info);
     }
     for (size_t i = 0; i < kl_list.segzs_list->zs_lst.size(); ++i) {
@@ -112,9 +130,21 @@ ChanResult Chan::compute(const KLineSeries& bars, const std::vector<float>& macd
         info.idx = (int)i;
         info.begin_bi = zs->begin_bi->idx;
         info.end_bi = zs->end_bi->idx;
+        info.begin_klu = zs->begin_bi->get_begin_klu()->idx;
+        info.end_klu = zs->end_bi->get_end_klu()->idx;
         info.low = zs->low;
         info.high = zs->high;
         info.is_sure = zs->is_sure;
+        info.is_one_bi = zs->is_one_bi_zs();
+        for (CZS<CSeg<CBi>>* sub : zs->sub_zs_lst) {
+            ChanResult::ZSInfo::SubZS s;
+            s.begin_klu = sub->begin_bi->get_begin_klu()->idx;
+            s.end_klu = sub->end_bi->get_end_klu()->idx;
+            s.low = sub->low;
+            s.high = sub->high;
+            s.is_sure = sub->is_sure;
+            info.sub_zs.push_back(s);
+        }
         res.segzs_list.push_back(info);
     }
     for (CBS_Point<CBi>* bsp : kl_list.bs_point_lst->get_sorted_bsp_list()) {
@@ -123,6 +153,7 @@ ChanResult Chan::compute(const KLineSeries& bars, const std::vector<float>& macd
         info.is_buy = bsp->is_buy;
         info.type = bsp->type2str();
         info.klu_idx = bsp->klu->idx;
+        info.price = bsp->bi->get_end_val();
         res.bsp_list.push_back(info);
     }
     for (CBS_Point<CSeg<CBi>>* bsp : kl_list.seg_bs_point_lst->get_sorted_bsp_list()) {
@@ -131,6 +162,7 @@ ChanResult Chan::compute(const KLineSeries& bars, const std::vector<float>& macd
         info.is_buy = bsp->is_buy;
         info.type = bsp->type2str();
         info.klu_idx = bsp->klu->idx;
+        info.price = bsp->bi->get_end_val();
         res.segbsp_list.push_back(info);
     }
     return res;

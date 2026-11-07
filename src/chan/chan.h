@@ -20,6 +20,7 @@ struct ChanResult {
         int idx = -1;
         int dir = 0;                 // 0=Up 1=Down
         int begin_klc = -1, end_klc = -1;
+        int begin_klu = -1, end_klu = -1;   // 原始K线索引（主图 x 轴用）
         bool is_sure = false;
         float begin_val = 0, end_val = 0;
     };
@@ -27,20 +28,30 @@ struct ChanResult {
         int idx = -1;
         int dir = 0;
         int start_bi = -1, end_bi = -1;
+        int begin_klu = -1, end_klu = -1;   // 原始K线索引
         bool is_sure = false;
         float begin_val = 0, end_val = 0;
     };
     struct ZSInfo {
+        struct SubZS {          // 子中枢（中枢合并/扩张/嵌套后保留的原始中枢区域）
+            int begin_klu = -1, end_klu = -1;
+            float low = 0, high = 0;
+            bool is_sure = false;
+        };
         int idx = -1;
         int begin_bi = -1, end_bi = -1;
+        int begin_klu = -1, end_klu = -1;   // 原始K线索引（中枢矩形 x 范围）
         float low = 0, high = 0, peak_low = 0, peak_high = 0;
         bool is_sure = false;
+        bool is_one_bi = false;             // 单笔中枢（默认不画）
+        std::vector<SubZS> sub_zs;          // 子中枢（扩张/嵌套）
     };
     struct BspInfo {
         int bi_idx = -1;
         bool is_buy = false;
         std::string type;            // "1"/"1p"/"2"/"2s"/"3a"/"3b"（可逗号拼接）
         int klu_idx = -1;
+        float price = 0;             // 买卖点价格（= 对应笔的端点值）
     };
 
     std::vector<BiInfo> bi_list;

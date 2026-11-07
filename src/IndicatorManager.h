@@ -33,6 +33,10 @@ void LayoutPanes(AppState& state, int w, int h);
 // 数据就绪后的初始视图：绑定数据、布局、显示最后 N 根、光标落在最新根
 void PrepareView(AppState& state);
 
+// 周期切换：由缓存的复权日线（state.daily_bars）聚合出目标周期并重发 + 重算全部。
+// period_index 为 AppState 周期按钮索引（4=日 5=周 6=月 7=季 8=年）；分钟线忽略。
+void ReloadPeriod(AppState& state, int period_index);
+
 // 绘图区右界变化（开关筹码面板）后：保持当前可见根数与"最新一根贴右边缘"，
 // 重排 K 线使其在新绘图区内向左压缩，杜绝最右根溢出覆盖筹码面板。
 // 调用前须已更新 state.cost.enabled（LayoutPanes 据此算出新 plot_right）。

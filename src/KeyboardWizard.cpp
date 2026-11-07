@@ -2,6 +2,7 @@
 #include "IndicatorManager.h"
 #include "SymbolIndex.h"
 #include "FormulaManager.h"
+#include "chan/chan_manager.h"
 #include <cwctype>
 
 namespace keyboard_wizard {
@@ -106,6 +107,13 @@ void PaletteConfirm(AppState& state) {
         // 筹码开关改变绘图区右界：保持可见根数 + 最新一根贴右边缘，重排 K 线向左压缩；
         // 否则 K 线仍按旧（宽）绘图区排布，最右若干根溢出到筹码面板区被盖住。
         indicator_manager::ReflowKeepRightAnchor(state);
+        state.palette_active = false;
+        if (state.hwnd) InvalidateRect(state.hwnd, nullptr, FALSE);
+        return;
+    }
+    // 命令式开关：输入 CHAN 回车 -> 切换缠论主图标注（笔/线段/中枢/买卖点）
+    if (state.palette_text == L"CHAN") {
+        chan_manager::ToggleChan(state);
         state.palette_active = false;
         if (state.hwnd) InvalidateRect(state.hwnd, nullptr, FALSE);
         return;

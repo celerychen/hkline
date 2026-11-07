@@ -1123,6 +1123,13 @@ static void BuildFrame(AppState& state, const MarketData& md,
             commands.push_back(MakeLineSeries(0, ov.result.lines[line], ov.result.colors[line]));
         }
     }
+
+    // ---- 缠论主图标注（笔 / 线段 / 中枢 / 买卖点）----
+    if (state.chan.enabled) {
+        state.chan.line_buf.clear();
+        chan::build_main_overlay_commands(state.chan.cache, view, state.chan.draw_cfg,
+                                          commands, text_pool, state.chan.line_buf);
+    }
     commands.push_back(MakeClipPop());
 
     // 主图叠加指标顶部图例（跟随光标显示 SAR / MA 等实时数值）
@@ -1135,8 +1142,8 @@ static void BuildFrame(AppState& state, const MarketData& md,
         }
     }
 
-    // ---- 筹码分布（CYQ）：主图右侧竖直分布 + 底部统计信息 ----
-    if (state.cost.enabled) {
+    // ---- 筹码分布（CYQ）：主图右侧竖直分布 + 底部统计信息（仅日线支持）----
+    if (state.cost.enabled && state.period == AppState::kPeriodDay) {
         if (state.cost.cache.ok) {
             DrawCostDistribution(state, md, commands, text_pool);
         } else {

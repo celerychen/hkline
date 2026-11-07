@@ -89,6 +89,7 @@ def main():
         out["bi"].append({
             "idx": bi.idx, "dir": bi.dir.name,
             "begin_klc": bi.begin_klc.idx, "end_klc": bi.end_klc.idx,
+            "begin_klu": bi.get_begin_klu().idx, "end_klu": bi.get_end_klu().idx,
             "is_sure": bool(bi.is_sure),
             "begin_val": fnum(bi.get_begin_val()), "end_val": fnum(bi.get_end_val()),
         })
@@ -136,6 +137,7 @@ def main():
             "is_buy": bool(bsp.is_buy),
             "type": bsp.type2str(),
             "klu_idx": bsp.klu.idx,
+            "price": fnum(bsp.bi.get_end_val()),
         })
 
     # 线段买卖点
@@ -145,6 +147,7 @@ def main():
             "is_buy": bool(bsp.is_buy),
             "type": bsp.type2str(),
             "klu_idx": bsp.klu.idx,
+            "price": fnum(bsp.bi.get_end_val()),
         })
 
     with open(OUT_JSON, "w", encoding="utf-8") as f:

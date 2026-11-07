@@ -360,8 +360,9 @@ LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         if (b.disabled) break;                   // 指数：复权无概念，不响应
                         state.adjust_mode = b.id - AppState::kAdjustIdBase;
                         indicator_manager::SwitchSymbol(state, state.data_symbol);   // 重载当前标的应用新复权
-                    } else {                                     // 周期按钮（仅高亮）
+                    } else {                                     // 周期按钮：切换数据周期
                         state.period = b.id;
+                        indicator_manager::ReloadPeriod(state, b.id);
                     }
                     InvalidateRect(hwnd, nullptr, FALSE);
                     break;

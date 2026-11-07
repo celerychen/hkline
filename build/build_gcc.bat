@@ -34,11 +34,14 @@ if not exist build\bin mkdir build\bin 2>nul
 "%GXX%" -std=c++17 -O2 -Wall -municode -mwindows ^
   -DUNICODE -D_UNICODE -D_USE_MATH_DEFINES ^
   -static-libstdc++ -static-libgcc ^
-  -I src -I src/indicators/fiv_ts ^
+  -I src -I src/chan -I src/indicators/fiv_ts ^
   src/main.cpp src/AppState.cpp src/ChartView.cpp src/Renderer.cpp src/LocalDataLoader.cpp ^
   src/DrawCommand.cpp src/IndicatorCatalog.cpp src/IndicatorManager.cpp src/KeyboardWizard.cpp ^
   src/Painter.cpp src/InputController.cpp src/AppMenu.cpp ^
   src/AdjustFactorStore.cpp src/TdxDayLoader.cpp src/SymbolIndex.cpp src/Blowfish.cpp src/CapitalStore.cpp src/CostDistribution.cpp ^
+  src/chan/chan_common.cpp src/chan/chan_config.cpp src/chan/chan_klc.cpp src/chan/chan_bi.cpp ^
+  src/chan/chan_bilist.cpp src/chan/chan_klinelist.cpp src/chan/chan.cpp src/chan/chan_render.cpp src/chan/chan_manager.cpp ^
+  src/kline_agg.cpp ^
   src/indicators/fiv_ts/csv.cpp src/indicators/fiv_ts/fiv_ts_indicator.cpp src/indicators/fiv_ts/fiv_ts_adapters.cpp ^
   src/indicators/fiv_ts/fiv_ts_atr.cpp src/indicators/fiv_ts/fiv_ts_boll.cpp src/indicators/fiv_ts/fiv_ts_chop.cpp ^
   src/indicators/fiv_ts/fiv_ts_dmx.cpp src/indicators/fiv_ts/fiv_ts_donchian.cpp src/indicators/fiv_ts/fiv_ts_ema.cpp ^

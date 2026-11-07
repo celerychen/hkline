@@ -28,6 +28,8 @@
 #include "DrawCommand.h"
 #include "IndicatorCatalog.h"
 #include "CostDistribution.h"
+#include "chan/chan.h"
+#include "chan/chan_render.h"
 #include "formula_host/FormulaHost.h"   // 用户公式（DSL）宿主状态
 
 namespace drawcmd { struct PaneMapping; }
@@ -193,6 +195,7 @@ public:
     std::vector<char>  sub_zoomed;                   // 是否处于手动量程
 
     int                period = kPeriodDay;
+    KLineSeries        daily_bars;      // 复权后的日线缓存（周/月/季/年线由它聚合）
 
     // 复权模式：0=不复权 1=前复权 2=后复权（指数为 0 强制，由 IsIndexCode 在加载时判定）
     int                adjust_mode = 0;
@@ -281,6 +284,19 @@ public:
     int                     palette_sel = 0;
 
     CostState               cost;                      // 筹码分布状态
+
+    // 缠论（CHAN）状态：开关 + 结果缓存 + 绘制配置/缓冲
+    struct ChanState {
+        bool                 enabled = false;          // 开关（键盘精灵 CHAN 命令 / --chan）
+        chan::ChanResult     cache;                    // 当前 symbol 的缠论结果
+        chan::ChanDrawConfig draw_cfg;                 // 绘制配置（配色/显示项）
+        chan::ChanConfig     cfg;                      // 计算配置（zs_algo / combine_mode 等）
+        std::string          cached_symbol;            // 失效判据：symbol 变了就重算
+        int                  cached_bar_count = -1;    // 失效判据：K线数变了就重算
+        int                  cached_adjust_mode = -1;  // 失效判据：复权模式变了就重算
+        std::vector<std::vector<float>> line_buf;      // 折线数据缓冲（生命周期覆盖本帧 Execute）
+    };
+    ChanState               chan;
 
     // 用户公式（DSL）：键盘精灵 MYF 开关；解析一次、随行情/换股重建。
     // 改为 vector：每条"自编公式"各自占用一个独立副图（或主图叠加位），

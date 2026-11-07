@@ -28,6 +28,8 @@
 #include "CapitalStore.h"
 #include "formula_host/FormulaHost.h"
 #include "FormulaManager.h"
+#include "chan/chan_manager.h"
+#include "kline_agg.h"
 
 // 窗口过程：仅做 C 回调转发
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -243,6 +245,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     const bool has_sweights = ParseAsciiArg(L"--sweights", sweights_list);
     // headless 回归：--cyq 开启筹码分布（CYQ）面板，用于复现/验证 K 线与筹码区重叠问题
     const bool has_cyq = ParseFlag(L"--cyq");
+    // headless 回归：--chan 开启缠论主图标注（笔 / 线段 / 中枢 / 买卖点）
+    const bool has_chan = ParseFlag(L"--chan");
+    // headless 回归：--zscombine zs|peak 设置中枢合并模式
+    std::string zscombine;
+    const bool has_zscombine = ParseAsciiArg(L"--zscombine", zscombine);
 
     // 加载本地数据；失败则生成假数据降级
     // ── 数据源优先级（11_ 方案 §5.3）──
@@ -287,6 +294,18 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
             printf("[adjust] %s ready=%d\n", adj_path.c_str(), (int)adjust_factor_store::Ready());
     }
 
+    // headless 回归：--adjmode 0|1|2 设定复权模式（0=不复权 1=前复权 2=后复权）
+    // 注意：不可用 --adjust 前缀名（--adjust 是复权因子表路径，wcsstr 前缀匹配会冲突）
+    {
+        std::string adjmode_str;
+        if (ParseAsciiArg(L"--adjmode", adjmode_str)) state.adjust_mode = std::atoi(adjmode_str.c_str());
+    }
+    // headless 回归：--period 4|5|6|7|8 设定周期（4=日 5=周 6=月 7=季 8=年）
+    {
+        int pv = 0;
+        if (ParseIntArg(L"--period", pv) && pv >= 0 && pv < AppState::kPeriodCount) state.period = pv;
+    }
+
     KLineSeries loaded;
     bool frame_ok = true;
     bool from_tdx = false;
@@ -295,7 +314,13 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
         // 复权：指数无复权概念强制 mode=0；非指数按当前 adjust_mode（仅调 OHLC 四价）
         const int eff = tdx_day::IsIndexCode(symbol) ? 0 : state.adjust_mode;
         adjust_factor_store::ApplyAdjustment(loaded, eff, symbol);
-        frame_ok = state.PublishMarketData(std::move(loaded));
+        state.daily_bars = loaded;   // 缓存复权日线（周期线由它聚合）
+        {
+            kline_agg::Period p;
+            KLineSeries shown = kline_agg::PeriodOfIndex(state.period, p)
+                                    ? kline_agg::Aggregate(loaded, p) : loaded;
+            frame_ok = state.PublishMarketData(std::move(shown));
+        }
         if (dump_mode) printf("[data] tdx .day: %s @ %s\n", symbol.c_str(), vipdoc_root.c_str());
     } else {
         const std::string csv_path = AppState::GetExeDir() + "\\data\\sh000001_daily.csv";
@@ -558,6 +583,25 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
         indicator_manager::RebuildCost(state);
         indicator_manager::ReflowKeepRightAnchor(state);   // 重排 K 线以适配收窄的绘图区
         if (dump_mode) printf("[cyq] enabled\n");
+    }
+
+    if (has_chan) {                       // 自动化验证：开启缠论主图标注
+        state.chan.enabled = true;
+        if (has_zscombine) state.chan.cfg.zs.zs_combine_mode = zscombine;
+        state.chan.cached_symbol.clear();   // 强制重算（确保配置生效）
+        chan_manager::RebuildChan(state);
+        if (dump_mode) printf("[chan] enabled, bi/seg/segseg/zs/segzs/bsp/segbsp = %zu/%zu/%zu/%zu/%zu/%zu/%zu\n",
+                              state.chan.cache.bi_list.size(), state.chan.cache.seg_list.size(),
+                              state.chan.cache.segseg_list.size(), state.chan.cache.zs_list.size(),
+                              state.chan.cache.segzs_list.size(), state.chan.cache.bsp_list.size(),
+                              state.chan.cache.segbsp_list.size());
+        if (dump_mode) {
+            int zs_sub_cnt = 0, zs_sub_total = 0;
+            for (const auto& z : state.chan.cache.zs_list) {
+                if (!z.sub_zs.empty()) { zs_sub_cnt += 1; zs_sub_total += (int)z.sub_zs.size(); }
+            }
+            printf("[chan] zs with sub_zs=%d, total sub_zs=%d\n", zs_sub_cnt, zs_sub_total);
+        }
     }
 
     if (has_vset) {                       // 自动化验证：直接设定主图价格轴量程
