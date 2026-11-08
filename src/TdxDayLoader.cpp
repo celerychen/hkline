@@ -7,6 +7,7 @@
 #include <set>
 
 #include <windows.h>
+#include "platform/fs_util.h"
 
 namespace tdx_day {
 
@@ -65,8 +66,7 @@ bool HasAnyPrefix(const std::string& code, const char* const* prefixes, size_t c
 }
 
 bool DirectoryExists(const std::string& path) {
-    const DWORD attrs = GetFileAttributesA(path.c_str());
-    return (attrs != INVALID_FILE_ATTRIBUTES) && ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0);
+    return plat::DirExists(path);
 }
 
 } // namespace
@@ -193,18 +193,12 @@ std::vector<std::string> ListSymbols(const std::string& root, bool include_bj) {
         if (!DirectoryExists(dir)) dir = root + "\\" + market;
         if (!DirectoryExists(dir)) continue;
 
-        const std::string wildcard = dir + "\\*.day";
-        WIN32_FIND_DATAA found{};
-        HANDLE handle = FindFirstFileA(wildcard.c_str(), &found);
-        if (handle == INVALID_HANDLE_VALUE) continue;
-        do {
-            if ((found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
-            std::string name(found.cFileName);
+        for (const std::string& name_with_ext : plat::ListFiles(dir, ".day")) {
+            std::string name = name_with_ext;
             const size_t dot = name.rfind('.');
             if (dot != std::string::npos) name = name.substr(0, dot);
             if (!name.empty()) symbols.insert(ToLower(name));
-        } while (FindNextFileA(handle, &found));
-        FindClose(handle);
+        }
     }
     return std::vector<std::string>(symbols.begin(), symbols.end());
 }

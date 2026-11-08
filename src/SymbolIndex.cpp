@@ -1,6 +1,7 @@
 #include "SymbolIndex.h"
 
 #include <algorithm>
+#include "platform/fs_util.h"
 #include <cstring>
 #include <fstream>
 #include <set>
@@ -26,12 +27,7 @@ bool g_loaded = false;
 std::unordered_map<std::string, std::wstring> g_name_map;
 
 std::wstring GbkToWide(const char* text, size_t length) {
-    if (length == 0) return std::wstring();
-    const int need = MultiByteToWideChar(936, 0, text, (int)length, nullptr, 0);
-    if (need <= 0) return std::wstring();
-    std::wstring out((size_t)need, L'\0');
-    MultiByteToWideChar(936, 0, text, (int)length, &out[0], need);
-    return out;
+    return plat::GbkToWide(text, (int)length);
 }
 
 std::wstring AsciiToWide(const char* text, size_t length) {
@@ -107,9 +103,7 @@ int Load(size_t max_entries) {
     std::string cache_dir;
     for (const char* root : roots) {
         const std::string candidate = std::string(root) + "\\T0002\\hq_cache";
-        const DWORD attrs = GetFileAttributesA(candidate.c_str());
-        if (attrs != INVALID_FILE_ATTRIBUTES &&
-            (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        if (plat::DirExists(candidate)) {
             cache_dir = candidate;
             break;
         }

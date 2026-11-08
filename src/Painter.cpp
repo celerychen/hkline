@@ -1,5 +1,7 @@
 #include "Painter.h"
 #include "CostDistribution.h"
+#include "platform/fs_util.h"
+#include "platform/Types.h"
 #include "TdxDayLoader.h"               // tdx_day::IsIndexCode（指数时复权按钮置灰）
 #include "SymbolIndex.h"                // symbol_index::NameOf（顶部显示标的名称）
 #include "formula_host/FormulaHost.h"   // formula_host::FormulaState（用户公式 DSL 渲染）
@@ -17,7 +19,7 @@ namespace painter {
 // 绘图指令构造（中间层）
 // ============================================================
 static drawcmd::DrawCommand MakeFillRect(float l, float t, float r, float b,
-                                         D2D1_COLOR_F color, int z) {
+                                         plat::Color color, int z) {
     drawcmd::DrawCommand command;
     command.prim = drawcmd::Prim::FillRect;
     command.z = z;
@@ -27,7 +29,7 @@ static drawcmd::DrawCommand MakeFillRect(float l, float t, float r, float b,
 }
 
 static drawcmd::DrawCommand MakeStrokeRect(float l, float t, float r, float b,
-                                           D2D1_COLOR_F color, float stroke, int z) {
+                                           plat::Color color, float stroke, int z) {
     drawcmd::DrawCommand command;
     command.prim = drawcmd::Prim::StrokeRect;
     command.z = z;
@@ -38,7 +40,7 @@ static drawcmd::DrawCommand MakeStrokeRect(float l, float t, float r, float b,
 }
 
 static drawcmd::DrawCommand MakeLineSeg(float x1, float y1, float x2, float y2,
-                                        D2D1_COLOR_F color, int z) {
+                                        plat::Color color, int z) {
     drawcmd::DrawCommand command;
     command.prim = drawcmd::Prim::LineSeg;
     command.z = z;
@@ -50,7 +52,7 @@ static drawcmd::DrawCommand MakeLineSeg(float x1, float y1, float x2, float y2,
 
 // 虚线段（SuperTrend 的 ST 阶梯虚线用）
 static drawcmd::DrawCommand MakeDashedLine(float x1, float y1, float x2, float y2,
-                                            D2D1_COLOR_F color, float dash, float width, int z) {
+                                            plat::Color color, float dash, float width, int z) {
     drawcmd::DrawCommand command;
     command.prim = drawcmd::Prim::LineSeg;
     command.z = z;
@@ -62,7 +64,7 @@ static drawcmd::DrawCommand MakeDashedLine(float x1, float y1, float x2, float y
 }
 
 static drawcmd::DrawCommand MakeText(float x, float y, const wchar_t* text,
-                                     D2D1_COLOR_F color, int z) {
+                                     plat::Color color, int z) {
     drawcmd::DrawCommand command;
     command.prim = drawcmd::Prim::Text;
     command.z = z;
@@ -87,7 +89,7 @@ static drawcmd::DrawCommand MakeClipPop() {
 }
 
 static drawcmd::DrawCommand MakeLineSeries(int pane, const std::vector<float>& values,
-                                           D2D1_COLOR_F color) {
+                                           plat::Color color) {
     drawcmd::DrawCommand command;
     command.prim = drawcmd::Prim::Line;
     command.pane = pane;
@@ -102,8 +104,8 @@ static drawcmd::DrawCommand MakeLineSeries(int pane, const std::vector<float>& v
 // 数据坐标圆点序列（SAR 红/绿小圆圈用）：color_index 逐根选色（0→color2 绿 / 非0→color 红）
 static drawcmd::DrawCommand MakeDot(int pane, const std::vector<float>& values,
                                    const std::vector<uint8_t>* color_index,
-                                   const D2D1_COLOR_F& up_color,
-                                   const D2D1_COLOR_F& down_color,
+                                   const plat::Color& up_color,
+                                   const plat::Color& down_color,
                                    float radius, int z) {
     drawcmd::DrawCommand command;
     command.prim = drawcmd::Prim::Dot;
@@ -121,10 +123,10 @@ static drawcmd::DrawCommand MakeDot(int pane, const std::vector<float>& values,
 
 static drawcmd::DrawCommand MakeBarSeries(int pane, const float* values, int count,
                                           const uint8_t* color_index, float bar_width,
-                                          D2D1_COLOR_F up, D2D1_COLOR_F down,
+                                          plat::Color up, plat::Color down,
                                           float baseline, float min_height,
                                           bool hollow = false, float bar_ratio = 0.f,
-                                          D2D1_COLOR_F hollow_bg = D2D1_COLOR_F{ 0.f, 0.f, 0.f, 0.f },
+                                          plat::Color hollow_bg = plat::Color{ 0.f, 0.f, 0.f, 0.f },
                                           const float* base_series = nullptr) {
     drawcmd::DrawCommand command;
     command.prim = drawcmd::Prim::BarV;
@@ -286,10 +288,10 @@ static void DrawSupertrend(AppState& state, const ActiveIndicator& item, const M
     const int last  = view.LastVisibleIndex();
     if (last < first) return;
 
-    const D2D1_COLOR_F bull_fill = AppState::Col(248,  81,  73, 0.22f);
-    const D2D1_COLOR_F bear_fill = AppState::Col( 63, 185,  80, 0.22f);
-    const D2D1_COLOR_F bull_line = AppState::Col(248,  81,  73, 1.f);
-    const D2D1_COLOR_F bear_line = AppState::Col( 63, 185,  80, 1.f);
+    const plat::Color bull_fill = AppState::Col(248,  81,  73, 0.22f);
+    const plat::Color bear_fill = AppState::Col( 63, 185,  80, 0.22f);
+    const plat::Color bull_line = AppState::Col(248,  81,  73, 1.f);
+    const plat::Color bear_line = AppState::Col( 63, 185,  80, 1.f);
     constexpr float kDash      = 4.f;    // 虚线段长（像素）
     constexpr float kLineWidth = 2.f;
 
@@ -318,7 +320,7 @@ static void DrawSupertrend(AppState& state, const ActiveIndicator& item, const M
         if (!IsValid(st)) continue;
         const int d = (dir[(size_t)i] != 0) ? dir[(size_t)i] : prev_dir;
         prev_dir = d;
-        const D2D1_COLOR_F line_color = (d < 0) ? bear_line : bull_line;
+        const plat::Color line_color = (d < 0) ? bear_line : bull_line;
 
         const float y_st = view.PriceToY(st);
         const float x0 = view.IndexToX((float)i);
@@ -333,7 +335,7 @@ static void DrawSupertrend(AppState& state, const ActiveIndicator& item, const M
             if (IsValid(st_next)) {
                 const float y_next = view.PriceToY(st_next);
                 if (y_next != y_st) {
-                    const D2D1_COLOR_F next_color = (d_next < 0) ? bear_line : bull_line;
+                    const plat::Color next_color = (d_next < 0) ? bear_line : bull_line;
                     commands.push_back(MakeDashedLine(x1, y_st, x1, y_next, next_color,
                                                       kDash, kLineWidth, drawcmd::Z_OVERLAY));
                 }
@@ -355,8 +357,8 @@ static void DrawSar(AppState& state, const ActiveIndicator& item, const MarketDa
     const std::vector<float>& sar_line = result.lines[0];
     if (sar_line.size() != result.dot_color_index.size()) return;
 
-    const D2D1_COLOR_F up_color   = AppState::Col(248,  81,  73, 1.f);  // 红：多头（SAR 在价下）
-    const D2D1_COLOR_F down_color = AppState::Col( 63, 185,  80, 1.f);  // 绿：空头（SAR 在价上）
+    const plat::Color up_color   = AppState::Col(248,  81,  73, 1.f);  // 红：多头（SAR 在价下）
+    const plat::Color down_color = AppState::Col( 63, 185,  80, 1.f);  // 绿：空头（SAR 在价上）
     constexpr float kDotRadius = 2.8f;
     commands.push_back(MakeDot(0, sar_line, &result.dot_color_index,
                                up_color, down_color, kDotRadius, drawcmd::Z_OVERLAY));
@@ -419,14 +421,7 @@ static std::wstring ParamRowValueText(const indicator_catalog::ParamSpec& spec,
 }
 
 // ---- UTF-8（窄）-> 宽字符，用于显示指标列名 ----
-static std::wstring Utf8ToWide(const std::string& text) {
-    if (text.empty()) return std::wstring();
-    const int need = MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, nullptr, 0);
-    if (need <= 1) return std::wstring();
-    std::wstring out((size_t)need - 1, L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, &out[0], need);
-    return out;
-}
+static std::wstring Utf8ToWide(const std::string& text) { return plat::Utf8ToWide(text); }
 
 // ---- 图例里的数值文本：无效值（NaN）显示 "--"，避免印出 nan ----
 static std::wstring FormatLegendValue(indicator_catalog::AxisFormat format, float value) {
@@ -477,7 +472,7 @@ static void DrawMainOverlayLegend(AppState& state,
             const float v = sar_line[(size_t)idx];
             std::wstring entry = L"SAR:";
             entry += FormatLegendValue(result.axis_format, v);
-            D2D1_COLOR_F col = AppState::kText;
+            plat::Color col = AppState::kText;
             if ((size_t)idx < result.dot_color_index.size())
                 col = result.dot_color_index[(size_t)idx] ? AppState::Col(248, 81, 73, 1.f)
                                                           : AppState::Col(63, 185, 80, 1.f);
@@ -503,7 +498,7 @@ static void DrawMainOverlayLegend(AppState& state,
             const float entry_w = EstimateTextWidth(entry);
             if (legend_x + entry_w > legend_right) break;
             text_pool.push_back(entry);
-            const D2D1_COLOR_F col = (line < result.colors.size()) ? result.colors[line] : AppState::kText;
+            const plat::Color col = (line < result.colors.size()) ? result.colors[line] : AppState::kText;
             commands.push_back(MakeText(legend_x, top_y, text_pool.back().c_str(), col, drawcmd::Z_OVERLAY));
             legend_x += entry_w + 10.f;
         }
@@ -962,7 +957,7 @@ static void BuildFrame(AppState& state, const MarketData& md,
         for (const auto& b : tbtns) {
             toolbar_right = std::max(toolbar_right, b.x1);
             bool selected;
-            D2D1_COLOR_F bg, tx;
+            plat::Color bg, tx;
             if (b.kind == 1) {                 // 复权按钮
                 selected = ((b.id - AppState::kAdjustIdBase) == state.adjust_mode) && !b.disabled;
                 bg = selected ? AppState::kPanelSel : AppState::kPanel;
@@ -1202,7 +1197,7 @@ static void BuildFrame(AppState& state, const MarketData& md,
                     commands.push_back(MakeLineSeries(pane, values, item.result.colors[line]));
                 } else {
                     // VOL / AMO / HSL（StyleKind::Vol）跌柱用青，与其余子图指标（MACD 等）的绿区分
-                    const D2D1_COLOR_F c_down = (item.result.style_kind == indicator_catalog::StyleKind::Vol)
+                    const plat::Color c_down = (item.result.style_kind == indicator_catalog::StyleKind::Vol)
                                                     ? AppState::kDownCyan : AppState::kDown;
                     drawcmd::DrawCommand bar = MakeBarSeries(pane, values.empty() ? nullptr : values.data(),
                                                             (int)values.size(), color_index, draw_w,
@@ -1246,7 +1241,7 @@ static void BuildFrame(AppState& state, const MarketData& md,
                 const float entry_w = EstimateTextWidth(entry);
                 if (legend_x + entry_w > legend_right) break;      // 放不下就不画了
                 text_pool.push_back(entry);
-                const D2D1_COLOR_F color = (line < item.result.colors.size())
+                const plat::Color color = (line < item.result.colors.size())
                                                ? item.result.colors[line]
                                                : AppState::kText;
                 commands.push_back(MakeText(legend_x, mapping.top + 1.f, text_pool.back().c_str(),
@@ -1624,8 +1619,8 @@ static void DrawFormulaSubPane(AppState& state,
                 // 无取色掩码（STICKLINE 带自己的 COLORxxx）= 单色柱：
                 // 直接用它自己的颜色画全部柱，而不是红涨绿跌双色。
                 // VOL / AMO / HSL（StyleKind::Vol）跌柱用青，其余（MACD 等）跌柱用绿。
-                D2D1_COLOR_F c_up = AppState::kUp;
-                D2D1_COLOR_F c_down = (result.style_kind == indicator_catalog::StyleKind::Vol)
+                plat::Color c_up = AppState::kUp;
+                plat::Color c_down = (result.style_kind == indicator_catalog::StyleKind::Vol)
                                           ? AppState::kDownCyan : AppState::kDown;
                 if (!color_index && line < result.colors.size()) {
                     c_up = c_down = result.colors[line];
@@ -1676,7 +1671,7 @@ static void DrawFormulaSubPane(AppState& state,
             const float entry_w = EstimateTextWidth(entry);
             if (legend_x + entry_w > legend_right) break;
             text_pool.push_back(entry);
-            const D2D1_COLOR_F color = (line < result.colors.size()) ? result.colors[line] : AppState::kText;
+            const plat::Color color = (line < result.colors.size()) ? result.colors[line] : AppState::kText;
             commands.push_back(MakeText(legend_x, rect.top + 1.f, text_pool.back().c_str(),
                                         color, drawcmd::Z_OVERLAY));
             legend_x += entry_w + 10.f;

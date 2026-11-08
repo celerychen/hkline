@@ -1,5 +1,6 @@
 #include "DrawCommand.h"
 #include "ChartView.h"
+#include "platform/Types.h"
 #include "Renderer.h"
 #include <algorithm>
 #include <cmath>
@@ -64,11 +65,11 @@ void DrawLineSeries(Renderer& renderer, const DrawCommand& command,
     const int from = (first_index > 0) ? first_index : 0;
     const int to   = (last_index < count - 1) ? last_index : count - 1;
 
-    std::vector<D2D1_POINT_2F> points;
+    std::vector<plat::Point> points;
     points.reserve((size_t)((to - from > 0) ? to - from + 1 : 1));
     for (int i = from; i <= to; ++i) {
         if (!IsValid(values[i])) continue;
-        points.push_back(D2D1::Point2F(mapping.IndexToX((float)i), mapping.ValueToY(values[i])));
+        points.push_back(plat::Point{ mapping.IndexToX((float)i), mapping.ValueToY(values[i]) });
     }
     renderer.DrawPolyline(points, command.style.color, command.style.stroke);
 }
@@ -108,7 +109,7 @@ void DrawBarSeries(Renderer& renderer, const DrawCommand& command,
         // 取色语义：color_index = 1（涨 / 正值）→ 主色 style.color；0 → 次色 style.color2
         const bool is_up =
             !(command.color_index != nullptr && command.color_index[i] == 0);
-        const D2D1_COLOR_F color =
+        const plat::Color color =
             is_up ? command.style.color : command.style.color2;
 
         const float cx = mapping.IndexToX((float)i);
@@ -141,7 +142,7 @@ void DrawDotSeries(Renderer& renderer, const DrawCommand& command,
         if (!IsValid(values[i])) continue;
         // 逐根选色：color_index[i]==0 → 次色(color2)，否则主色(color)
         // （对齐 BarV：0 取 color2，非 0 取 color）。SAR 用以区分红/绿小圆圈。
-        const D2D1_COLOR_F color =
+        const plat::Color color =
             (command.color_index != nullptr && command.color_index[i] == 0)
                 ? command.style.color2
                 : command.style.color;

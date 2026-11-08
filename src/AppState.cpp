@@ -1,3 +1,4 @@
+#include "platform/Types.h"
 #include "AppState.h"
 
 // ============================================================
@@ -9,8 +10,8 @@ AppState& AppState::Get() {
     return instance;
 }
 
-D2D1_COLOR_F AppState::Col(unsigned r, unsigned g, unsigned b, float a) {
-    return D2D1_COLOR_F{ r / 255.f, g / 255.f, b / 255.f, a };
+plat::Color AppState::Col(unsigned r, unsigned g, unsigned b, float a) {
+    return plat::Color{ r / 255.f, g / 255.f, b / 255.f, a };
 }
 
 bool AppState::PublishMarketData(KLineSeries&& bars) {

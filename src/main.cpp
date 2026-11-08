@@ -30,11 +30,10 @@
 #include "FormulaManager.h"
 #include "chan/chan_manager.h"
 #include "kline_agg.h"
+#include "platform/IWindow.h"
 
 // 窗口过程：仅做 C 回调转发
-static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    return input_controller::HandleMessage(hwnd, msg, wp, lp);
-}
+// 窗口消息由 plat::Win32Window → InputController::HandleEvent 处理（见文件末尾主循环）。
 
 // ============================================================
 // 命令行：--dump <png>   --indicators VOL,KDJ,MACD   --keys ...   --palette ...
@@ -700,41 +699,28 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
 
     if (dump_mode) return painter::DumpFrame(state, dump_path);
 
-    const wchar_t* cls = L"KLineChartWnd";
-    WNDCLASS wc{};
-    wc.style         = CS_DBLCLKS;   // 需要双击消息（价格轴双击复位）
-    wc.lpfnWndProc   = WndProc;
-    wc.hInstance     = hInst;
-    wc.hCursor       = LoadCursor(nullptr, IDC_ARROW);
-    wc.hbrBackground = nullptr;
-    wc.lpszClassName = cls;
-    RegisterClass(&wc);
+    // 窗口（平台无关）：由 plat::CreateWindow() 按平台创建（Windows=Win32，macOS=Cocoa）
+    auto window = plat::CreateAppWindow();
+    if (!window->Create(L"KLine Engine (Route B / Direct2D + 键盘精灵)", 1280, 720)) return 1;
 
-    HWND hwnd = CreateWindowEx(0, cls, L"KLine Engine (Route B / Direct2D + 键盘精灵)",
-                               WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
-                               1280, 720, nullptr, nullptr, hInst, nullptr);
-    if (!hwnd) return 1;
-
-    if (!state.renderer().Init(hwnd)) {
-        MessageBox(hwnd, L"Direct2D 初始化失败", L"Error", MB_ICONERROR);
+    if (!state.renderer().Init(window->Handle())) {
+        MessageBoxW(static_cast<HWND>(window->Handle()), L"渲染后端初始化失败", L"Error", MB_ICONERROR);
         return 1;
     }
 
-    state.hwnd = hwnd;
+    state.hwnd = static_cast<HWND>(window->Handle());
     formula_manager::RefreshUserFormulas();   // 启动即加载用户公式缓存，键盘精灵可直接按名调出
     indicator_manager::UpdateWindowTitle(state);
 
     // 菜单栏：数据 / 指标 / AI模型（指标项勾选状态随指标增删自动同步）
-    app_menu::Build(state, hInst, hwnd);
+    app_menu::Build(state, static_cast<HINSTANCE>(window->NativeInstance()), state.hwnd);
 
-    ShowWindow(hwnd, nCmdShow);
-    UpdateWindow(hwnd);
+    window->Show();
 
-    MSG msg;
-    while (GetMessage(&msg, nullptr, 0, 0) > 0) {
-        TranslateMessage(&msg);
-        DispatchMessage(&msg);
-    }
+    // 主循环：平台无关事件入口（迁移期内部复用 Win32 消息逻辑）
+    window->Run([](const plat::Event& e) -> intptr_t {
+        return input_controller::HandleEvent(e);
+    });
 
     state.renderer().Shutdown();
     return 0;

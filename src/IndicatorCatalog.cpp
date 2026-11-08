@@ -6,6 +6,8 @@
 //   * Build 走 fivts::Registry，Table -> Result
 // ============================================================
 #include "IndicatorCatalog.h"
+#include "platform/fs_util.h"
+#include "platform/Types.h"
 
 #include <algorithm>
 #include <cmath>
@@ -23,38 +25,38 @@ namespace indicator_catalog {
 
 namespace {
 
-D2D1_COLOR_F Col(unsigned r, unsigned g, unsigned b, float a = 1.f) {
-    return D2D1::ColorF(r / 255.f, g / 255.f, b / 255.f, a);
+plat::Color Col(unsigned r, unsigned g, unsigned b, float a = 1.f) {
+    return plat::Color{ r / 255.f, g / 255.f, b / 255.f, a };
 }
 
-const D2D1_COLOR_F kYellow = Col(255, 220, 120);
-const D2D1_COLOR_F kCyan   = Col(120, 200, 255);
-const D2D1_COLOR_F kPurple = Col(220, 130, 255);
-const D2D1_COLOR_F kWhite  = Col(225, 230, 240);
-const D2D1_COLOR_F kBlue   = Col( 60, 110, 230);
-const D2D1_COLOR_F kSky    = Col( 90, 170, 255);
-const D2D1_COLOR_F kOrange = Col(255, 160, 60);
-const D2D1_COLOR_F kRed    = Col(230, 60, 60);
-const D2D1_COLOR_F kGreen  = Col(  0, 180, 120);
+const plat::Color kYellow = Col(255, 220, 120);
+const plat::Color kCyan   = Col(120, 200, 255);
+const plat::Color kPurple = Col(220, 130, 255);
+const plat::Color kWhite  = Col(225, 230, 240);
+const plat::Color kBlue   = Col( 60, 110, 230);
+const plat::Color kSky    = Col( 90, 170, 255);
+const plat::Color kOrange = Col(255, 160, 60);
+const plat::Color kRed    = Col(230, 60, 60);
+const plat::Color kGreen  = Col(  0, 180, 120);
 
-const D2D1_COLOR_F kMaPalette[] = {
+const plat::Color kMaPalette[] = {
     Col(120, 200, 255), Col(255, 200,  60), Col(220, 130, 255), Col( 90, 230, 160),
     Col(255, 140, 100), Col(160, 160, 255), Col(240, 220, 120), Col(120, 230, 230),
     Col(230, 160, 200), Col(180, 200, 140),
 };
-const D2D1_COLOR_F kEmaPalette[] = {
+const plat::Color kEmaPalette[] = {
     Col(255, 160,  60), Col(255, 120, 200), Col(120, 230, 180), Col(200, 160, 255),
     Col(255, 220, 120), Col(140, 200, 255), Col(230, 130, 130), Col(170, 230, 160),
     Col(220, 200, 140), Col(150, 180, 240),
 };
-const D2D1_COLOR_F kVolPalette[] = {
+const plat::Color kVolPalette[] = {
     Col(255, 200,  80), Col(120, 200, 255), Col(220, 130, 255), Col(160, 230, 160),
     Col(255, 150, 120), Col(170, 170, 255), Col(230, 210, 130), Col(130, 220, 220),
     Col(230, 160, 200), Col(190, 210, 150),
 };
 
 template <size_t N>
-D2D1_COLOR_F PaletteAt(const D2D1_COLOR_F (&pal)[N], size_t idx) {
+plat::Color PaletteAt(const plat::Color (&pal)[N], size_t idx) {
     return pal[idx % N];
 }
 
@@ -274,14 +276,9 @@ std::string NarrowUtf8(const std::wstring& text) {
     return out;
 }
 
-// ASCII 窄串 -> 宽串（MSVC 不允许 const char* 隐式转 wstring）
+// ASCII 窄串 -> 宽串（转发平台层编码工具）
 std::wstring AsciiToWide(const char* text) {
-    if (text == nullptr) return std::wstring();
-    const int need = MultiByteToWideChar(CP_UTF8, 0, text, -1, nullptr, 0);
-    if (need <= 1) return std::wstring();
-    std::wstring out((size_t)(need - 1), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, text, -1, &out[0], need - 1);
-    return out;
+    return text ? plat::Utf8ToWide(std::string(text)) : std::wstring();
 }
 
 std::wstring Upper(const std::wstring& text) {
@@ -562,7 +559,7 @@ bool BuildZigzag(const Frame& frame, const ParamSet& set, Result& out) {
 }
 
 // 前置声明：BuildHsl 比 ApplyStyle 先出现
-void ApplyStyle(StyleKind style, size_t idx, D2D1_COLOR_F& color, LineStyle& line_style);
+void ApplyStyle(StyleKind style, size_t idx, plat::Color& color, LineStyle& line_style);
 
 // 简单移动平均，跳过 NaN：窗口里只要有一个无效值，该点就留空。
 // 换手率序列在"上市前 / 无股本"的段落是 NaN，不能让它污染整条均线。
@@ -627,7 +624,7 @@ bool BuildHsl(const Frame& frame, const BuildEnv& env, const ParamSet& set, Resu
 
     out.style_kind = StyleKind::Vol;
     for (size_t column = 0; column < columns.size(); ++column) {
-        D2D1_COLOR_F color = kCyan;
+        plat::Color color = kCyan;
         LineStyle line_style = LineStyle::Line;
         ApplyStyle(StyleKind::Vol, column, color, line_style);
         out.lines.push_back(std::move(columns[column]));
@@ -787,7 +784,7 @@ bool SkipColumn(const std::string& name) {
 }
 
 // 按 StyleKind 决定第 idx 列的颜色与线型
-void ApplyStyle(StyleKind style, size_t idx, D2D1_COLOR_F& color, LineStyle& line_style) {
+void ApplyStyle(StyleKind style, size_t idx, plat::Color& color, LineStyle& line_style) {
     switch (style) {
         case StyleKind::Ma:
         case StyleKind::MaSlope:
@@ -908,7 +905,7 @@ bool Build(int index, const Frame& frame, const ParamSet& set,
         // SuperTrend：前端只画 ST 阶梯虚线 + 填充带，UPPER/LOWER/SIGNAL 不画
         if (entry.style == StyleKind::Supertrend && column.name != "SUPERTREND") continue;
         const std::vector<float>& values = (column.ref != nullptr) ? *column.ref : column.values;
-        D2D1_COLOR_F color = kCyan;
+        plat::Color color = kCyan;
         LineStyle line_style = LineStyle::Line;
         ApplyStyle(entry.style, out.lines.size(), color, line_style);
         out.lines.push_back(values);
@@ -924,7 +921,7 @@ bool Build(int index, const Frame& frame, const ParamSet& set,
         out.vol_lines.push_back(values);
         std::vector<float> as_float(values.size());
         for (size_t i = 0; i < values.size(); ++i) as_float[i] = (float)values[i];
-        D2D1_COLOR_F color = kCyan;
+        plat::Color color = kCyan;
         LineStyle line_style = LineStyle::Line;
         ApplyStyle(entry.style, out.lines.size(), color, line_style);
         out.lines.push_back(std::move(as_float));

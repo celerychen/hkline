@@ -14,6 +14,7 @@
 //   整个命令流就是一份可完整重放的绘制记录 —— 这样"迁移前后逐像素一致"可以被严格保证。
 //   z 字段保留为语义标注（Z_*），供后续做显隐/重排使用。
 #include <windows.h>
+#include "platform/Types.h"
 #include <d2d1.h>
 #include <vector>
 #include "KLineData.h"
@@ -74,8 +75,8 @@ struct Values {
 };
 
 struct Style {
-    D2D1_COLOR_F color    = { 1.f, 1.f, 1.f, 1.f };   // 主色：涨 / 正 / 线色
-    D2D1_COLOR_F color2   = { 1.f, 1.f, 1.f, 1.f };   // 次色：跌 / 负
+    plat::Color color    = { 1.f, 1.f, 1.f, 1.f };   // 主色：涨 / 正 / 线色
+    plat::Color color2   = { 1.f, 1.f, 1.f, 1.f };   // 次色：跌 / 负
     float bar_width  = 1.f;    // 柱宽 / 蜡烛体宽（像素）
     float bar_ratio  = 0.f;    // >0 时按 bar_spacing 的比例算宽（数据空间表达，如 STICKLINE 的 WIDTH）
     float stroke     = 1.f;    // 线宽
@@ -89,7 +90,7 @@ struct Style {
     // 空心柱的内部填充色（alpha>0 时：先用它填掉内部，再描边）。
     // 通达信里 STICKLINE 的 EMPTY=1 柱是独立空心矩形；我们若把空心柱叠在实心柱上，
     // 只描边会保留底层实心色 → 看起来仍是实心，故需要先擦成背景色。
-    D2D1_COLOR_F hollow_bg = { 0.f, 0.f, 0.f, 0.f };
+    plat::Color hollow_bg = { 0.f, 0.f, 0.f, 0.f };
 };
 
 struct DrawCommand {

@@ -1,5 +1,6 @@
 // 公式管理器 / 编辑器（通达信式）—— 原生 Win32 控件模态对话框实现
 #include "FormulaManager.h"
+#include "platform/fs_util.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -72,11 +73,7 @@ std::string W2U(const wchar_t* w) {
 }
 
 std::wstring U2W(const std::string& u) {
-    int n = MultiByteToWideChar(CP_UTF8, 0, u.c_str(), -1, nullptr, 0);
-    if (n <= 0) return L"";
-    std::wstring s(n - 1, 0);
-    MultiByteToWideChar(CP_UTF8, 0, u.c_str(), -1, &s[0], n);
-    return s;
+    return plat::Utf8ToWide(u);
 }
 
 // 换行归一化：内部统一用 LF(\n)，但 Windows 多行 EDIT 控件只认 CRLF(\r\n) 换行，
@@ -431,18 +428,11 @@ bool DeleteFormula(FormulaType type, const std::string& name) {
 
 std::vector<FormulaDef> ListFormulas(FormulaType type) {
     std::vector<FormulaDef> res;
-    std::string dir = FormulasDir();
-    WIN32_FIND_DATAA fd;
-    HANDLE h = FindFirstFileA((dir + "\\*").c_str(), &fd);
-    if (h == INVALID_HANDLE_VALUE) return res;
-    do {
-        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-        std::string fn = fd.cFileName;
-        if (fn.size() < 4 || fn.substr(fn.size() - 4) != ".txt") continue;
+    const std::string dir = FormulasDir();
+    for (const std::string& fn : plat::ListFiles(dir, ".txt")) {
         FormulaDef d;
         if (LoadFormula(dir + "\\" + fn, d) && d.type == type) res.push_back(std::move(d));
-    } while (FindNextFileA(h, &fd));
-    FindClose(h);
+    }
     return res;
 }
 

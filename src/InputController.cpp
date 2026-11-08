@@ -1,5 +1,6 @@
 #include "InputController.h"
 #include "AppState.h"
+#include "platform/fs_util.h"
 #include "IndicatorManager.h"
 #include "KeyboardWizard.h"
 #include "Painter.h"
@@ -18,14 +19,7 @@ namespace input_controller {
 
 // UTF-8 -> 宽字符（路径拼接用；不能拿 std::string 的迭代器去构造 wstring，
 // 那样会跨两个临时对象取 begin/end，是未定义行为）
-static std::wstring Utf8ToWide(const std::string& text) {
-    if (text.empty()) return std::wstring();
-    const int need = MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, nullptr, 0);
-    if (need <= 1) return std::wstring();
-    std::wstring out((size_t)need - 1, L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, &out[0], need);
-    return out;
-}
+static std::wstring Utf8ToWide(const std::string& text) { return plat::Utf8ToWide(text); }
 
 // 通用垂直缩放：给定 pane 的 top/bottom 与当前量程 (vmin,vmax)，
 // 以 yAnchor 为锚点缩放 factor（>1 放大=量程变窄），返回新量程。
@@ -146,8 +140,7 @@ void ZoomKeepingCursor(AppState& state, float factor) {
     ZoomKeepingCursor(state, center_x, factor);
 }
 
-LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    AppState& state = AppState::Get();
+LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {    AppState& state = AppState::Get();
 
     switch (msg) {
     case WM_SIZE: {
@@ -845,6 +838,12 @@ LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     return DefWindowProc(hwnd, msg, wp, lp);
+}
+
+// 平台无关事件入口（P2 迁移期）：从 Event 取原始消息复用既有逻辑。
+// 待 macOS 后端接入后，再逐步改为按 e.type / 归一化字段分发。
+intptr_t HandleEvent(const plat::Event& e) {
+    return (intptr_t)HandleMessage(static_cast<HWND>(e.native_hwnd), e.raw_msg, e.raw_wp, e.raw_lp);
 }
 
 } // namespace input_controller

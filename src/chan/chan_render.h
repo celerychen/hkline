@@ -5,6 +5,7 @@
 //   依赖工程 ChartView / DrawCommand / KLineData
 // ============================================================
 #include <deque>
+#include "platform/Types.h"
 #include <string>
 #include <vector>
 

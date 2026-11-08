@@ -1,6 +1,8 @@
 // 公式宿主（FormulaHost）：DSL 求值器 -> 现有指标渲染管线
 // 详见 FormulaHost.h 的职责说明（P0 接入 / P1 样式映射）。
 #include "formula_host/FormulaHost.h"
+#include "platform/fs_util.h"
+#include "platform/Types.h"
 
 #include <algorithm>
 #include <cctype>
@@ -19,14 +21,9 @@ namespace formula_host {
 using indicator_catalog::LineStyle;
 
 namespace {
-// UTF-8 字符串 -> 宽字符（用于把公式名等 ASCII/中文标签喂给 D2D 文本接口）。
+// UTF-8 字符串 -> 宽字符（转发平台层编码工具）
 static std::wstring Utf8ToWide(const std::string& text) {
-    if (text.empty()) return std::wstring{};
-    const int need = MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, nullptr, 0);
-    if (need <= 1) return std::wstring{};
-    std::wstring out(need - 1, L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, &out[0], need);
-    return out;
+    return plat::Utf8ToWide(text);
 }
 
 // 用户公式解析缓存（按名编译 + 依赖图 + 环检测），被引用公式时按需查。
@@ -87,9 +84,9 @@ const std::map<std::string, float>& ParamDefaults() {
 }
 
 // ---------------- 颜色（TDX 经典调色板）----------------
-D2D1_COLOR_F MakeColor(float r, float g, float b) { return D2D1_COLOR_F{r, g, b, 1.f}; }
+plat::Color MakeColor(float r, float g, float b) { return plat::Color{r, g, b, 1.f}; }
 
-D2D1_COLOR_F ColorByName(const std::string& name) {
+plat::Color ColorByName(const std::string& name) {
     if (name == "COLORRED")     return MakeColor(1.f, 0.f, 0.f);
     if (name == "COLORGREEN")   return MakeColor(0.f, 1.f, 0.f);
     if (name == "COLORBLUE")    return MakeColor(0.f, 0.f, 1.f);
@@ -118,11 +115,11 @@ D2D1_COLOR_F ColorByName(const std::string& name) {
         const float bgr_r = hx(hex[4], hex[5]);   // 字节2 -> 红
         return MakeColor(bgr_r, bgr_g, bgr_b);
     }
-    return D2D1_COLOR_F{};   // 调用方用默认调色板兜底
+    return plat::Color{};   // 调用方用默认调色板兜底
 }
 
-const D2D1_COLOR_F& PaletteColor(int idx) {
-    static const D2D1_COLOR_F palette[] = {
+const plat::Color& PaletteColor(int idx) {
+    static const plat::Color palette[] = {
         MakeColor(1.f, 0.45f, 0.45f),   // 红
         MakeColor(0.45f, 1.f, 0.6f),    // 绿
         MakeColor(0.45f, 0.7f, 1.f),    // 蓝
@@ -135,7 +132,7 @@ const D2D1_COLOR_F& PaletteColor(int idx) {
 }
 
 struct StyleInfo {
-    D2D1_COLOR_F          color  = {1.f, 1.f, 1.f, 1.f};
+    plat::Color          color  = {1.f, 1.f, 1.f, 1.f};
     float                 stroke = 1.f;
     LineStyle             style  = LineStyle::Line;
     bool                  draw   = true;
@@ -160,7 +157,7 @@ StyleInfo MapAttrs(const std::vector<dsl::DrawAttr>& attrs, int color_idx) {
             continue;
         }
         if (name.compare(0, 5, "COLOR") == 0) {
-            const D2D1_COLOR_F c = ColorByName(name);
+            const plat::Color c = ColorByName(name);
             // ColorByName 命中返回非全零（红至少 r=1）；未命中返回全零 -> 用默认
             if (!(c.r == 0.f && c.g == 0.f && c.b == 0.f)) { si.color = c; has_color = true; }
             continue;

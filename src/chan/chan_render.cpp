@@ -1,14 +1,16 @@
 #include "chan_render.h"
 
 #include <algorithm>
+#include "platform/fs_util.h"
+#include "platform/Types.h"
 #include <cmath>
 #include <limits>
 #include <utility>
 
 namespace chan {
 
-static inline D2D1_COLOR_F make_color(unsigned r, unsigned g, unsigned b, float a = 1.f) {
-    D2D1_COLOR_F c;
+static inline plat::Color make_color(unsigned r, unsigned g, unsigned b, float a = 1.f) {
+    plat::Color c;
     c.r = (float)r / 255.f;
     c.g = (float)g / 255.f;
     c.b = (float)b / 255.f;
@@ -16,18 +18,11 @@ static inline D2D1_COLOR_F make_color(unsigned r, unsigned g, unsigned b, float 
     return c;
 }
 
-static std::wstring utf8_to_wide(const std::string& s) {
-    if (s.empty()) return std::wstring();
-    int need = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
-    if (need <= 1) return std::wstring();
-    std::wstring out((size_t)need - 1, L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, &out[0], need);
-    return out;
-}
+static std::wstring utf8_to_wide(const std::string& s) { return plat::Utf8ToWide(s); }
 
 // 一条折线：给定有序端点 (原始索引, 价格)，其余索引填 NaN
 static void push_polyline(
-    const std::vector<std::pair<int, float>>& pts, float stroke, const D2D1_COLOR_F& color,
+    const std::vector<std::pair<int, float>>& pts, float stroke, const plat::Color& color,
     int bar_count, std::vector<std::vector<float>>& line_buf,
     std::vector<drawcmd::DrawCommand>& commands) {
     if (pts.size() < 2 || bar_count <= 0) return;
@@ -49,7 +44,7 @@ static void push_polyline(
 
 // 中枢：数据坐标矩形 → 屏幕坐标矩形（alpha>0 时半透明填充）
 static void push_zs_rect(float x0, float x1, float price_low, float price_high,
-                         const D2D1_COLOR_F& color, float alpha, float stroke, float dash,
+                         const plat::Color& color, float alpha, float stroke, float dash,
                          const ChartView& view, std::vector<drawcmd::DrawCommand>& commands) {
     if (x1 < x0) std::swap(x0, x1);
     float y_low = view.PriceToY(price_low);
@@ -62,7 +57,7 @@ static void push_zs_rect(float x0, float x1, float price_low, float price_high,
         fill.prim = drawcmd::Prim::FillRect;
         fill.z = drawcmd::Z_SERIES;
         fill.rect[0] = x0; fill.rect[1] = y0; fill.rect[2] = x1; fill.rect[3] = y1;
-        fill.style.color = D2D1_COLOR_F{ color.r, color.g, color.b, alpha };
+        fill.style.color = plat::Color{ color.r, color.g, color.b, alpha };
         commands.push_back(fill);
     }
 
@@ -87,12 +82,12 @@ void build_main_overlay_commands(
     if (bars == nullptr || bars->empty()) return;
     const int bar_count = (int)bars->size();
 
-    const D2D1_COLOR_F bi_color = make_color(cfg.bi_r, cfg.bi_g, cfg.bi_b);
-    const D2D1_COLOR_F seg_color = make_color(cfg.seg_r, cfg.seg_g, cfg.seg_b);
-    const D2D1_COLOR_F zs_color = make_color(cfg.zs_r, cfg.zs_g, cfg.zs_b);
-    const D2D1_COLOR_F segzs_color = make_color(cfg.segzs_r, cfg.segzs_g, cfg.segzs_b);
-    const D2D1_COLOR_F buy_color = make_color(cfg.buy_r, cfg.buy_g, cfg.buy_b);
-    const D2D1_COLOR_F sell_color = make_color(cfg.sell_r, cfg.sell_g, cfg.sell_b);
+    const plat::Color bi_color = make_color(cfg.bi_r, cfg.bi_g, cfg.bi_b);
+    const plat::Color seg_color = make_color(cfg.seg_r, cfg.seg_g, cfg.seg_b);
+    const plat::Color zs_color = make_color(cfg.zs_r, cfg.zs_g, cfg.zs_b);
+    const plat::Color segzs_color = make_color(cfg.segzs_r, cfg.segzs_g, cfg.segzs_b);
+    const plat::Color buy_color = make_color(cfg.buy_r, cfg.buy_g, cfg.buy_b);
+    const plat::Color sell_color = make_color(cfg.sell_r, cfg.sell_g, cfg.sell_b);
     const float nan = std::numeric_limits<float>::quiet_NaN();
 
     // ---- 中枢（主矩形 + 子中枢；垫在笔/线段之下）----
@@ -166,7 +161,7 @@ void build_main_overlay_commands(
             if (bsp.is_buy) buy_y[(size_t)bsp.klu_idx] = bsp.price * 0.998f;
             else sell_y[(size_t)bsp.klu_idx] = bsp.price * 1.002f;
         }
-        auto push_dot = [&](const std::vector<float>& y, const D2D1_COLOR_F& color) {
+        auto push_dot = [&](const std::vector<float>& y, const plat::Color& color) {
             drawcmd::DrawCommand dot;
             dot.prim = drawcmd::Prim::Dot;
             dot.pane = 0;
@@ -183,7 +178,7 @@ void build_main_overlay_commands(
         // 类型文字（逐点）
         for (const auto& bsp : res.bsp_list) {
             if (bsp.klu_idx < 0 || bsp.klu_idx >= bar_count) continue;
-            const D2D1_COLOR_F color = bsp.is_buy ? buy_color : sell_color;
+            const plat::Color color = bsp.is_buy ? buy_color : sell_color;
             const float x = view.IndexToX((float)bsp.klu_idx) - 6.f;
             float y = view.PriceToY(bsp.price);
             y += bsp.is_buy ? 6.f : -18.f;

@@ -14,6 +14,7 @@
 // 另有"条件显示"（visible_when_*，对齐前端 onMaTypeChange 的联动）。
 // ============================================================
 #include <windows.h>
+#include "platform/Types.h"
 #include <d2d1.h>
 #include <string>
 #include <vector>
@@ -130,7 +131,7 @@ struct Result {
     std::vector<std::string>          column_names;  // 各列名（与 lines 等长）
     std::vector<std::vector<float>>  lines;      // 供绘制的 float 列
     std::vector<std::vector<double>> vol_lines;  // 原始 double 列（VOL 专属，保留精度）
-    std::vector<D2D1_COLOR_F>        colors;     // 与 lines 等长
+    std::vector<plat::Color>        colors;     // 与 lines 等长
     std::vector<LineStyle>           styles;     // 与 lines 等长
     std::vector<float>               line_widths; // 与 lines 等长（LINETHICK 等线宽；默认 1）
     std::vector<uint8_t>            draw_flags; // 与 lines 等长：1=画线，0=不画（NODRAW 仅输出数值、不画线）

@@ -1,6 +1,7 @@
 #include "CapitalStore.h"
 
 #include <algorithm>
+#include "platform/fs_util.h"
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -103,12 +104,10 @@ bool ReadAllBytes(const std::string& path, std::vector<uint8_t>& out) {
 
 // gbbq 的指纹：文件大小 + 最后写时间（100ns）。任何一个变了就认为源已更新。
 bool QueryGbbqFingerprint(const std::string& path, uint32_t& size, uint64_t& mtime) {
-    WIN32_FILE_ATTRIBUTE_DATA info{};
-    if (!GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &info)) return false;
-    if (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) return false;
-    size = info.nFileSizeLow;
-    mtime = ((uint64_t)info.ftLastWriteTime.dwHighDateTime << 32) |
-            (uint64_t)info.ftLastWriteTime.dwLowDateTime;
+    uint64_t sz = 0, mt = 0;
+    if (!plat::FileStat(path, sz, mt)) return false;
+    size = (uint32_t)sz;
+    mtime = mt;
     return size > 0;
 }
 

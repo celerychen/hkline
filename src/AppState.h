@@ -15,6 +15,7 @@
 //     （例如 ML 读取"当前激活指标参数"），持 mtx_ 即可，不会数据竞争。
 // ============================================================
 #include <windows.h>
+#include "platform/Types.h"
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -92,22 +93,22 @@ public:
     static AppState& Get();
 
     // ---- 主题常量（类内 inline static，消除文件级 const）----
-    static D2D1_COLOR_F Col(unsigned r, unsigned g, unsigned b, float a = 1.f);
+    static plat::Color Col(unsigned r, unsigned g, unsigned b, float a = 1.f);
 
-    inline static const D2D1_COLOR_F kBg      { 12.f / 255.f,  18.f / 255.f,  34.f / 255.f, 1.f };  // 深蓝底
-    inline static const D2D1_COLOR_F kGrid    { 34.f / 255.f,  46.f / 255.f,  72.f / 255.f, 1.f };  // 网格虚线
-    inline static const D2D1_COLOR_F kUp      {230.f / 255.f,  60.f / 255.f,  60.f / 255.f, 1.f };
-    inline static const D2D1_COLOR_F kDown    {  0.f / 255.f, 180.f / 255.f, 120.f / 255.f, 1.f };  // 绿：空头/跌柱（MACD 等保持绿）
-    inline static const D2D1_COLOR_F kDownCyan{  0.f / 255.f, 200.f / 255.f, 200.f / 255.f, 1.f };  // 青：VOL/AMO/HSL 跌柱（与通达信一致）
-    inline static const D2D1_COLOR_F kText    {200.f / 255.f, 205.f / 255.f, 215.f / 255.f, 1.f };
-    inline static const D2D1_COLOR_F kCross   {150.f / 255.f, 150.f / 255.f, 160.f / 255.f, 1.f };
-    inline static const D2D1_COLOR_F kGold    {255.f / 255.f, 200.f / 255.f,  40.f / 255.f, 1.f };
-    inline static const D2D1_COLOR_F kPanel   { 24.f / 255.f,  32.f / 255.f,  52.f / 255.f, 0.96f };
-    inline static const D2D1_COLOR_F kPanelSel{ 60.f / 255.f,  90.f / 255.f, 140.f / 255.f, 0.96f };
-    inline static const D2D1_COLOR_F kToolbar { 18.f / 255.f,  25.f / 255.f,  44.f / 255.f, 1.f };
-    inline static const D2D1_COLOR_F kSelFill {100.f / 255.f, 160.f / 255.f, 255.f / 255.f, 0.18f };
-    inline static const D2D1_COLOR_F kSelStroke{120.f / 255.f, 180.f / 255.f, 255.f / 255.f, 0.90f };
-    inline static const D2D1_COLOR_F kCyan    { 40.f / 255.f, 220.f / 255.f, 220.f / 255.f, 1.f }; // 筹码分布单色
+    inline static const plat::Color kBg      { 12.f / 255.f,  18.f / 255.f,  34.f / 255.f, 1.f };  // 深蓝底
+    inline static const plat::Color kGrid    { 34.f / 255.f,  46.f / 255.f,  72.f / 255.f, 1.f };  // 网格虚线
+    inline static const plat::Color kUp      {230.f / 255.f,  60.f / 255.f,  60.f / 255.f, 1.f };
+    inline static const plat::Color kDown    {  0.f / 255.f, 180.f / 255.f, 120.f / 255.f, 1.f };  // 绿：空头/跌柱（MACD 等保持绿）
+    inline static const plat::Color kDownCyan{  0.f / 255.f, 200.f / 255.f, 200.f / 255.f, 1.f };  // 青：VOL/AMO/HSL 跌柱（与通达信一致）
+    inline static const plat::Color kText    {200.f / 255.f, 205.f / 255.f, 215.f / 255.f, 1.f };
+    inline static const plat::Color kCross   {150.f / 255.f, 150.f / 255.f, 160.f / 255.f, 1.f };
+    inline static const plat::Color kGold    {255.f / 255.f, 200.f / 255.f,  40.f / 255.f, 1.f };
+    inline static const plat::Color kPanel   { 24.f / 255.f,  32.f / 255.f,  52.f / 255.f, 0.96f };
+    inline static const plat::Color kPanelSel{ 60.f / 255.f,  90.f / 255.f, 140.f / 255.f, 0.96f };
+    inline static const plat::Color kToolbar { 18.f / 255.f,  25.f / 255.f,  44.f / 255.f, 1.f };
+    inline static const plat::Color kSelFill {100.f / 255.f, 160.f / 255.f, 255.f / 255.f, 0.18f };
+    inline static const plat::Color kSelStroke{120.f / 255.f, 180.f / 255.f, 255.f / 255.f, 0.90f };
+    inline static const plat::Color kCyan    { 40.f / 255.f, 220.f / 255.f, 220.f / 255.f, 1.f }; // 筹码分布单色
 
     static constexpr float kAxisRight  = 64.f;
     static constexpr float kAxisBottom = 20.f;
