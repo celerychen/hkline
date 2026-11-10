@@ -339,6 +339,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     state.vipdoc_root     = vipdoc_root;
     if (from_tdx) state.data_symbol = symbol;
 
+    // 分钟周期（1/5/15/30/60）：用 1 分钟数据按需合成覆盖日线数据
+    if (from_tdx && state.period >= 0 && state.period <= 4) {
+        indicator_manager::ReloadPeriod(state, state.period);
+    }
+
     // 逐日流通股本库（HSL 换手率的分母）：<exe>/database
     //   主包 capital.bin 用 gbbq 全量派生（指纹变了自动重建），
     //   补录包 capital_extra.bin 由 _tools/baostock_fill_capital.py 离线补齐 gbbq 没覆盖的标的。

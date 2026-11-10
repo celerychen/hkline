@@ -31,6 +31,7 @@
 #include "CostDistribution.h"
 #include "chan/chan.h"
 #include "chan/chan_render.h"
+#include "min_cache.h"
 #include "formula_host/FormulaHost.h"   // 用户公式（DSL）宿主状态
 
 namespace drawcmd { struct PaneMapping; }
@@ -116,13 +117,13 @@ public:
     static constexpr float kChipWidth     = 160.f;   // 筹码分布面板宽度
     static constexpr float kMainPlotRight = kAxisRight + kChipWidth;  // 主图/子图绘图区右界（价轴 + 面板）
 
-    // 周期工具栏（默认日线；其余先不响应）
-    inline static const wchar_t* kPeriodLabels[9] = {
-        L"5分钟", L"15分钟", L"30分钟", L"1小时",
+    // 周期工具栏（最左为 1 分钟；分钟线由 1 分钟数据合成）
+    inline static const wchar_t* kPeriodLabels[10] = {
+        L"1分钟", L"5分钟", L"15分钟", L"30分钟", L"1小时",
         L"日线", L"周线", L"月线", L"季线", L"年线"
     };
-    static constexpr int kPeriodCount = 9;
-    static constexpr int kPeriodDay   = 4;   // 日线默认
+    static constexpr int kPeriodCount = 10;
+    static constexpr int kPeriodDay   = 5;   // 日线默认（索引已后移）
 
     // 复权工具栏：不复权 / 前复权 / 后复权（与周期按钮同高，置于其右侧）
     static constexpr int kAdjustCount   = 3;
@@ -197,6 +198,7 @@ public:
 
     int                period = kPeriodDay;
     KLineSeries        daily_bars;      // 复权后的日线缓存（周/月/季/年线由它聚合）
+    min_cache::MinStore min_store;      // 分钟数据按需缓存（1/5/15/30/60）
 
     // 复权模式：0=不复权 1=前复权 2=后复权（指数为 0 强制，由 IsIndexCode 在加载时判定）
     int                adjust_mode = 0;

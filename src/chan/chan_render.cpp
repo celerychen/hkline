@@ -1,9 +1,10 @@
 #include "chan_render.h"
 
-#include <algorithm>
 #include "platform/fs_util.h"
-#include "platform/Types.h"
+
+#include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <limits>
 #include <utility>
 

@@ -16,7 +16,7 @@ set(KLINE_COMMON_SOURCES
   src/AppMenu.cpp src/AdjustFactorStore.cpp src/TdxDayLoader.cpp src/LocalDataLoader.cpp src/SymbolIndex.cpp
   src/Blowfish.cpp src/CapitalStore.cpp src/CostDistribution.cpp
   src/DrawCommand.cpp src/Renderer.cpp
-  src/kline_agg.cpp
+  src/kline_agg.cpp src/min_line.cpp src/min_cache.cpp
   src/chan/chan_common.cpp src/chan/chan_config.cpp src/chan/chan_klc.cpp src/chan/chan_bi.cpp
   src/chan/chan_bilist.cpp src/chan/chan_klinelist.cpp src/chan/chan.cpp
   src/chan/chan_render.cpp src/chan/chan_manager.cpp

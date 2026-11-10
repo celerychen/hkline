@@ -7,6 +7,7 @@
 #include "formula_host/FormulaHost.h"
 #include "chan/chan_manager.h"
 #include "kline_agg.h"
+#include "min_cache.h"
 #include <algorithm>
 #include <cmath>
 #include <cwctype>
@@ -330,8 +331,28 @@ void PrepareView(AppState& state) {
 }
 
 void ReloadPeriod(AppState& state, int period_index) {
+    // ---- 分钟周期（1/5/15/30/60）：由 1 分钟数据按需合成（min_cache 缓存）----
+    if (period_index >= 0 && period_index <= 4) {
+        static const int kMinPeriods[5] = { 1, 5, 15, 30, 60 };
+        if (state.vipdoc_root.empty() || state.data_symbol.empty()) return;
+        const KLineSeries* bars = state.min_store.Get(state.vipdoc_root, state.data_symbol,
+                                                      kMinPeriods[period_index], state.adjust_mode);
+        if (bars == nullptr || bars->empty()) return;   // 无分钟数据
+        state.PublishMarketData(KLineSeries(*bars));
+        state.chan.cached_symbol.clear();               // 周期变了：缠论强制重算
+        UpdateIndicators(state);
+        PrepareView(state);
+        RebuildCost(state);
+        chan_manager::RebuildChan(state);
+        UpdateWindowTitle(state);
+        RefreshMenuChecks(state);
+        if (state.hwnd) InvalidateRect(state.hwnd, nullptr, FALSE);
+        return;
+    }
+
+    // ---- 日线及以上：由复权日线聚合（kline_agg）----
     kline_agg::Period p;
-    if (!kline_agg::PeriodOfIndex(period_index, p)) return;   // 分钟线暂不支持
+    if (!kline_agg::PeriodOfIndex(period_index, p)) return;
     if (state.daily_bars.empty()) return;
 
     KLineSeries shown = (p == kline_agg::Period::Day)

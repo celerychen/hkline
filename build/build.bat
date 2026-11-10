@@ -24,7 +24,7 @@ rem not part of the Windows/MSVC standard headers.
    /I src /I src\chan /I src\indicators\fiv_ts /Fo:build\obj\main\ ^
    src\main.cpp src\AppState.cpp src\ChartView.cpp src\Renderer.cpp src\LocalDataLoader.cpp src\DrawCommand.cpp src\IndicatorCatalog.cpp ^
     src\IndicatorManager.cpp src\KeyboardWizard.cpp src\Painter.cpp src\InputController.cpp src\AppMenu.cpp src\AdjustFactorStore.cpp src\TdxDayLoader.cpp src\SymbolIndex.cpp src\Blowfish.cpp src\CapitalStore.cpp src\CostDistribution.cpp ^
-    src\kline_agg.cpp ^
+    src\kline_agg.cpp src\min_line.cpp src\min_cache.cpp ^
     src\platform\win\RendererD2D.cpp src\platform\win\BackendFactoryWin.cpp src\platform\win\WindowWin32.cpp src\platform\win\FsWin32.cpp ^
     src\chan\chan_common.cpp src\chan\chan_config.cpp src\chan\chan_klc.cpp src\chan\chan_bi.cpp ^
     src\chan\chan_bilist.cpp src\chan\chan_klinelist.cpp src\chan\chan.cpp src\chan\chan_render.cpp src\chan\chan_manager.cpp ^

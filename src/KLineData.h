@@ -50,10 +50,16 @@ inline Frame BuildFrame(const KLineSeries& bars) {
 
     for (size_t i = 0; i < count; ++i) {
         const Bar& bar = bars[i];
-        const int64_t day = bar.time;
-        char text[16];
-        std::snprintf(text, sizeof(text), "%04d-%02d-%02d",
-                      (int)(day / 10000), (int)((day / 100) % 100), (int)(day % 100));
+        const int64_t t = bar.time;
+        char text[24];
+        if (t > 100000000LL) {                       // YYYYMMDDHHMM（分钟线）
+            std::snprintf(text, sizeof(text), "%04d-%02d-%02d %02d:%02d",
+                          (int)(t / 100000000LL), (int)((t / 1000000LL) % 100),
+                          (int)((t / 10000LL) % 100), (int)((t / 100LL) % 100), (int)(t % 100));
+        } else {                                     // YYYYMMDD（日线）
+            std::snprintf(text, sizeof(text), "%04d-%02d-%02d",
+                          (int)(t / 10000), (int)((t / 100) % 100), (int)(t % 100));
+        }
         frame.date.emplace_back(text);
         frame.open.push_back(bar.open);
         frame.high.push_back(bar.high);
@@ -83,10 +89,16 @@ inline bool VerifyFrame(const KLineSeries& bars, const Frame& frame) {
         if (frame.close[idx]  != bars[idx].close)  return false;
         if (frame.volume[idx] != (double)bars[idx].volume) return false;
 
-        char expect[16];
-        const int64_t day = bars[idx].time;
-        std::snprintf(expect, sizeof(expect), "%04d-%02d-%02d",
-                      (int)(day / 10000), (int)((day / 100) % 100), (int)(day % 100));
+        char expect[24];
+        const int64_t t = bars[idx].time;
+        if (t > 100000000LL) {
+            std::snprintf(expect, sizeof(expect), "%04d-%02d-%02d %02d:%02d",
+                          (int)(t / 100000000LL), (int)((t / 1000000LL) % 100),
+                          (int)((t / 10000LL) % 100), (int)((t / 100LL) % 100), (int)(t % 100));
+        } else {
+            std::snprintf(expect, sizeof(expect), "%04d-%02d-%02d",
+                          (int)(t / 10000), (int)((t / 100) % 100), (int)(t % 100));
+        }
         if (frame.date[idx] != expect) return false;
     }
     return true;

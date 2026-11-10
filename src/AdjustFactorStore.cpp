@@ -100,7 +100,9 @@ bool ApplyAdjustment(KLineSeries& bars, int mode, const std::string& code) {
     const Factor* f = factors->data();
     const size_t  n = factors->size();
     for (Bar& bar : bars) {
-        const int d = (int)bar.time;   // Bar.time = YYYYMMDD
+        // 日线 time=YYYYMMDD；分钟线 time=YYYYMMDDHHMM → 取日期部分查因子
+        const int64_t tt = bar.time;
+        const int d = (tt > 100000000LL) ? (int)(tt / 10000LL) : (int)tt;
         // upper_bound：第一个 > d 的位置，减 1 = 最后一个 <= d
         // 手写二分（避免为结构体引入 comparator）
         size_t lo = 0, hi = n;

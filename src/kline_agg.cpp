@@ -57,12 +57,13 @@ KLineSeries Aggregate(const KLineSeries& daily, Period period) {
 }
 
 bool PeriodOfIndex(int period_index, Period& out) {
+    // 周期按钮已加「1分钟」，故日线及以上索引后移一位：5=日 6=周 7=月 8=季 9=年
     switch (period_index) {
-        case 4: out = Period::Day;     return true;
-        case 5: out = Period::Week;    return true;
-        case 6: out = Period::Month;   return true;
-        case 7: out = Period::Quarter; return true;
-        case 8: out = Period::Year;    return true;
+        case 5: out = Period::Day;     return true;
+        case 6: out = Period::Week;    return true;
+        case 7: out = Period::Month;   return true;
+        case 8: out = Period::Quarter; return true;
+        case 9: out = Period::Year;    return true;
         default: return false;
     }
 }

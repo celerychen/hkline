@@ -62,8 +62,16 @@ void DrawLineSeries(Renderer& renderer, const DrawCommand& command,
     const int count = command.values.count;
     if (values == nullptr || count <= 0) return;
 
-    const int from = (first_index > 0) ? first_index : 0;
-    const int to   = (last_index < count - 1) ? last_index : count - 1;
+    int from = (first_index > 0) ? first_index : 0;
+    int to   = (last_index < count - 1) ? last_index : count - 1;
+    // 折线端点稀疏（如缠论的笔）时，可见区内可能只有 0~1 个端点 → 画不出。
+    // 向两侧各延伸"最近的一个有效点"，让跨可见区边界的段也能画出来（多余部分由 clip 裁掉）。
+    for (int i = from - 1; i >= 0; --i) {
+        if (IsValid(values[i])) { from = i; break; }
+    }
+    for (int i = to + 1; i < count; ++i) {
+        if (IsValid(values[i])) { to = i; break; }
+    }
 
     std::vector<plat::Point> points;
     points.reserve((size_t)((to - from > 0) ? to - from + 1 : 1));

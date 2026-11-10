@@ -41,13 +41,13 @@ ChanResult Chan::compute(const KLineSeries& bars, const std::vector<float>& macd
         const Bar& bar = bars[i];
         int64_t t = bar.time;
         int y, m, d, h = 0, mi = 0;
-        if (t > 100000000LL) {
-            y = (int)(t / 10000000000LL);
-            m = (int)((t / 100000000LL) % 100);
-            d = (int)((t / 1000000LL) % 100);
-            h = (int)((t / 10000LL) % 100);
-            mi = (int)((t / 100LL) % 100);
-        } else {
+        if (t > 100000000LL) {              // YYYYMMDDHHMM（12 位，分钟线）
+            y  = (int)(t / 100000000LL);
+            m  = (int)((t / 1000000LL) % 100);
+            d  = (int)((t / 10000LL) % 100);
+            h  = (int)((t / 100LL) % 100);
+            mi = (int)(t % 100);
+        } else {                            // YYYYMMDD（8 位，日线）
             y = (int)(t / 10000);
             m = (int)((t / 100) % 100);
             d = (int)(t % 100);
