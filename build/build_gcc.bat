@@ -60,7 +60,7 @@ if not exist build\bin mkdir build\bin 2>nul
   src/indicators/fiv_ts/dsl/DslOps.cpp src/indicators/fiv_ts/dsl/DslCond.cpp src/indicators/fiv_ts/dsl/DslMath.cpp ^
   src/indicators/fiv_ts/dsl/DslTable.cpp src/indicators/fiv_ts/dsl/DslTrend.cpp ^
   -o build/bin/kline_gcc.exe ^
-  -ld2d1 -ldwrite -lwindowscodecs -lole32 -luser32 -lgdi32
+  -ld2d1 -ldwrite -lwindowscodecs -lole32 -luuid -lshell32 -luser32 -lgdi32
 
 set RC=%errorlevel%
 popd

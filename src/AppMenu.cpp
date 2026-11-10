@@ -11,7 +11,7 @@ HMENU Build(AppState& state, HINSTANCE hInst, HWND hwnd) {
 
     // ---- 数据 ----
     HMENU hData = CreatePopupMenu();
-    AppendMenuW(hData, MF_STRING, AppState::kIdReloadData, L"重新加载数据");
+    AppendMenuW(hData, MF_STRING, AppState::kIdReloadData, L"通达信数据源");
     AppendMenuW(hData, MF_STRING, AppState::kIdExportPng, L"导出PNG");
     AppendMenuW(hMenu, MF_POPUP, (UINT_PTR)hData, L"数据");
 

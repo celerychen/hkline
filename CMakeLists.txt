@@ -49,7 +49,7 @@ if(WIN32)
     src/platform/win/BackendFactoryWin.cpp
     src/platform/win/WindowWin32.cpp
     src/platform/win/FsWin32.cpp)
-  set(KLINE_PLATFORM_LIBS d2d1 dwrite windowscodecs ole32 user32 gdi32)
+  set(KLINE_PLATFORM_LIBS d2d1 dwrite windowscodecs ole32 uuid shell32 user32 gdi32)
 elseif(APPLE)
   # 待实现（P5）：macOS 后端
   set(KLINE_PLATFORM_SOURCES

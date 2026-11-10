@@ -25,6 +25,11 @@ bool LoadDayFile(const std::string& file_path, KLineSeries& out);
 // 校验：根目录下存在 sh/sz/bj 任一 lday 子目录（对齐 _is_vipdoc_root）。
 bool DetectVipdocRoot(std::string& out_root);
 
+// 解析"用户选择"的目录为标准 vipdoc 根：
+//   若该目录本身是 vipdoc 根 → 用它；否则再看 `<所选>/vipdoc`。
+// 都无效返回 false。
+bool ResolveVipdocRoot(const std::string& dir_or_install, std::string& out_root);
+
 // 按代码定位并加载（含目录结构 fallback）。code 形如 sh600000 / sh000001。
 bool LoadByCode(const std::string& root, const std::string& code, KLineSeries& out);
 

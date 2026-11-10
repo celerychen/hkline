@@ -7,6 +7,7 @@
 #include "AppMenu.h"
 #include "FormulaManager.h"
 #include "LocalDataLoader.h"
+#include "TdxDayLoader.h"
 #include "CapitalStore.h"
 #include <windowsx.h>
 #include <cmath>
@@ -778,10 +779,31 @@ LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {    AppState& 
             }
             InvalidateRect(hwnd, nullptr, FALSE);
         } else if (id == AppState::kIdReloadData) {
+            // 菜单【数据】→【通达信数据源】：
+            //   1) 让用户选择本地通达信安装目录（含 vipdoc）；
+            //   2) 未选择 / 无效 → 沿用当前或默认探测路径；
+            //   3) 仍无数据 → 回退 exe 同目录 data\sh000001_daily.csv。
+            std::wstring picked;
+            if (plat::PickFolder(picked, L"选择通达信安装目录（应为包含 vipdoc 的目录）")) {
+                const std::string dir = plat::WideToUtf8(picked);
+                std::string resolved;
+                if (tdx_day::ResolveVipdocRoot(dir, resolved)) {
+                    state.vipdoc_root = resolved;
+                } else {
+                    MessageBoxW(hwnd,
+                                L"所选目录不是有效的通达信数据目录\n（需包含 sh/sz/bj 下的 lday）",
+                                L"通达信数据源", MB_ICONWARNING);
+                }
+            }
+            if (state.vipdoc_root.empty()) {
+                std::string root;
+                if (tdx_day::DetectVipdocRoot(root)) state.vipdoc_root = root;   // 默认路径
+            }
+
             if (!state.vipdoc_root.empty() && !state.data_symbol.empty()) {
                 indicator_manager::SwitchSymbol(state, state.data_symbol);   // 含复权 + 重算 + 重排
             } else {
-                // 非 vipdoc 数据源（CSV 兜底 / 假数据）：保留原重新加载语义
+                // 无通达信数据：回退 CSV 兜底
                 std::string csvPath = AppState::GetExeDir() + "\\data\\sh000001_daily.csv";
                 KLineSeries bars;
                 if (LoadBaostockCsv(csvPath, bars)) {
@@ -792,7 +814,9 @@ LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {    AppState& 
                     indicator_manager::UpdateWindowTitle(state);
                     InvalidateRect(hwnd, nullptr, FALSE);
                 } else {
-                    MessageBoxA(hwnd, "重新加载数据失败", "Data", MB_ICONWARNING);
+                    MessageBoxW(hwnd,
+                                L"未找到可用数据（通达信目录为空，且缺少 data\\sh000001_daily.csv）",
+                                L"通达信数据源", MB_ICONWARNING);
                 }
             }
         } else if (id == AppState::kIdModifyParam) {

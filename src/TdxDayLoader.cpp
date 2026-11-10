@@ -169,6 +169,13 @@ bool IsVipdocRoot(const std::string& root) {
     return false;
 }
 
+bool ResolveVipdocRoot(const std::string& dir_or_install, std::string& out_root) {
+    if (IsVipdocRoot(dir_or_install)) { out_root = dir_or_install; return true; }
+    const std::string sub = dir_or_install + "\\vipdoc";
+    if (IsVipdocRoot(sub)) { out_root = sub; return true; }
+    return false;
+}
+
 bool LoadByCode(const std::string& root, const std::string& code, KLineSeries& out) {
     const std::string normalized = NormalizeCode(code);
     const std::string market = MarketOf(normalized);

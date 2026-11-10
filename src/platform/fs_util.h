@@ -23,4 +23,8 @@ bool FileStat(const std::string& utf8_path, uint64_t& size, uint64_t& mtime);
 // 列出目录下文件名（含扩展名）；suffix 非空时只返回以它结尾的（大小写不敏感）
 std::vector<std::string> ListFiles(const std::string& utf8_dir, const std::string& suffix = "");
 
+// 弹出"选择文件夹"对话框；用户选择返回 true 并写入 out_path（UTF-16）。
+// 取消/失败返回 false。各平台实现：Win=IFileDialog，mac=NSOpenPanel。
+bool PickFolder(std::wstring& out_path, const std::wstring& title = L"");
+
 }  // namespace plat

@@ -45,7 +45,7 @@ rem not part of the Windows/MSVC standard headers.
    src\indicators\fiv_ts\dsl\DslOps.cpp src\indicators\fiv_ts\dsl\DslCond.cpp src\indicators\fiv_ts\dsl\DslMath.cpp ^
    src\indicators\fiv_ts\dsl\DslTable.cpp src\indicators\fiv_ts\dsl\DslTrend.cpp ^
    /Fe:kline.exe ^
-   /link /SUBSYSTEM:WINDOWS d2d1.lib dwrite.lib windowscodecs.lib ole32.lib user32.lib gdi32.lib
+   /link /SUBSYSTEM:WINDOWS d2d1.lib dwrite.lib windowscodecs.lib ole32.lib uuid.lib shell32.lib user32.lib gdi32.lib
 
 set RC=%errorlevel%
 popd

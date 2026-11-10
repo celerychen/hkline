@@ -6,6 +6,7 @@
 #include "platform/fs_util.h"
 
 #include <windows.h>
+#include <shobjidl.h>   // IFileDialog（选择文件夹）
 
 #include <algorithm>
 #include <filesystem>
@@ -86,6 +87,32 @@ std::vector<std::string> ListFiles(const std::string& utf8_dir, const std::strin
         }
     }
     return out;
+}
+
+bool PickFolder(std::wstring& out_path, const std::wstring& title) {
+    IFileDialog* dlg = nullptr;
+    const HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                        IID_PPV_ARGS(&dlg));
+    if (FAILED(hr) || dlg == nullptr) return false;
+    DWORD opts = 0;
+    dlg->GetOptions(&opts);
+    dlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
+    if (!title.empty()) dlg->SetTitle(title.c_str());
+    bool ok = false;
+    if (SUCCEEDED(dlg->Show(nullptr))) {
+        IShellItem* item = nullptr;
+        if (SUCCEEDED(dlg->GetResult(&item)) && item != nullptr) {
+            PWSTR path = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path != nullptr) {
+                out_path = path;
+                CoTaskMemFree(path);
+                ok = true;
+            }
+            item->Release();
+        }
+    }
+    dlg->Release();
+    return ok;
 }
 
 }  // namespace plat
