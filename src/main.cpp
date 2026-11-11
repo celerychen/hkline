@@ -594,6 +594,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
         if (has_zscombine) state.chan.cfg.zs.zs_combine_mode = zscombine;
         state.chan.cached_symbol.clear();   // 强制重算（确保配置生效）
         chan_manager::RebuildChan(state);
+        indicator_manager::FitViewToChan(state);   // 分钟周期：扩展可见区以显示缠论标注
         if (dump_mode) printf("[chan] enabled, bi/seg/segseg/zs/segzs/bsp/segbsp = %zu/%zu/%zu/%zu/%zu/%zu/%zu\n",
                               state.chan.cache.bi_list.size(), state.chan.cache.seg_list.size(),
                               state.chan.cache.segseg_list.size(), state.chan.cache.zs_list.size(),

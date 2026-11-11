@@ -330,6 +330,18 @@ void PrepareView(AppState& state) {
     state.cursor_y     = state.main_pane.top + (state.main_pane.bottom - state.main_pane.top) * 0.5f;
 }
 
+void FitViewToChan(AppState& state) {
+    if (!state.chan.enabled || state.chan.cache.bi_list.empty()) return;
+    auto md = state.LockMarketData();
+    if (!md || md->bars.empty()) return;
+    const int last_end = state.chan.cache.bi_list.back().end_klu;   // 最后一个笔端点的原始索引
+    const int need = (int)md->bars.size() - last_end + 20;          // 覆盖它 + 余量
+    if (need > 120) {
+        state.view().ShowLastBars(need);
+        state.view().RecalcPriceRange();
+    }
+}
+
 void ReloadPeriod(AppState& state, int period_index) {
     // ---- 分钟周期（1/5/15/30/60）：由 1 分钟数据按需合成（min_cache 缓存）----
     if (period_index >= 0 && period_index <= 4) {
@@ -344,6 +356,7 @@ void ReloadPeriod(AppState& state, int period_index) {
         PrepareView(state);
         RebuildCost(state);
         chan_manager::RebuildChan(state);
+        FitViewToChan(state);                           // 分钟周期：让可见区覆盖最后的笔端点
         UpdateWindowTitle(state);
         RefreshMenuChecks(state);
         if (state.hwnd) InvalidateRect(state.hwnd, nullptr, FALSE);
