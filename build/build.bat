@@ -20,7 +20,9 @@ mkdir build\obj\main 2>nul
 rem NOTE: /D_USE_MATH_DEFINES is required because the vendored indicator
 rem library (src/indicators/fiv_ts/fiv_ts_ma_slope.cpp) uses M_PI, which is
 rem not part of the Windows/MSVC standard headers.
-   cl /nologo /std:c++17 /EHsc /O2 /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /D_USE_MATH_DEFINES ^
+   rem /MT = 静态链接 C/C++ 运行库（CRT），使 kline.exe 不依赖 vcruntime140.dll/msvcp140.dll，
+   rem      可直接拷到未装 VC 运行库的 Windows 电脑上运行（系统 DLL 之外无额外依赖）。
+   cl /nologo /std:c++17 /EHsc /O2 /MT /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /D_USE_MATH_DEFINES ^
    /I src /I src\chan /I src\indicators\fiv_ts /Fo:build\obj\main\ ^
    src\main.cpp src\AppState.cpp src\ChartView.cpp src\Renderer.cpp src\LocalDataLoader.cpp src\DrawCommand.cpp src\IndicatorCatalog.cpp ^
     src\IndicatorManager.cpp src\KeyboardWizard.cpp src\Painter.cpp src\InputController.cpp src\AppMenu.cpp src\AdjustFactorStore.cpp src\TdxDayLoader.cpp src\SymbolIndex.cpp src\Blowfish.cpp src\CapitalStore.cpp src\CostDistribution.cpp ^
