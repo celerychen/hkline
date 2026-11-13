@@ -337,7 +337,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     }
     state.data_source_tdx = from_tdx;
     state.vipdoc_root     = vipdoc_root;
-    if (from_tdx) state.data_symbol = symbol;
+    // 数据来源标识：走通达信时用所选代码；回退 CSV 时用该 CSV 的代码
+    // （供 HSL 查股本 / 窗口标题 / 缠论缓存判据使用；否则 data_symbol 为空）
+    state.data_symbol = from_tdx ? symbol : std::string("sh000001");
 
     // 分钟周期（1/5/15/30/60）：用 1 分钟数据按需合成覆盖日线数据
     if (from_tdx && state.period >= 0 && state.period <= 4) {
