@@ -803,8 +803,10 @@ LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {    AppState& 
             if (!state.vipdoc_root.empty() && !state.data_symbol.empty()) {
                 indicator_manager::SwitchSymbol(state, state.data_symbol);   // 含复权 + 重算 + 重排
             } else {
-                // 无通达信数据：回退 CSV 兜底
-                std::string csvPath = AppState::GetExeDir() + "\\data\\sh000001_daily.csv";
+                // 无通达信数据：回退 CSV 兜底（优先 database\，兼容旧 data\）
+                std::string csvPath = AppState::GetExeDir() + "\\database\\sh000001_daily.csv";
+                if (GetFileAttributesA(csvPath.c_str()) == INVALID_FILE_ATTRIBUTES)
+                    csvPath = AppState::GetExeDir() + "\\data\\sh000001_daily.csv";
                 KLineSeries bars;
                 if (LoadBaostockCsv(csvPath, bars)) {
                     state.PublishMarketData(std::move(bars));

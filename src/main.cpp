@@ -322,7 +322,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
         }
         if (dump_mode) printf("[data] tdx .day: %s @ %s\n", symbol.c_str(), vipdoc_root.c_str());
     } else {
-        const std::string csv_path = AppState::GetExeDir() + "\\data\\sh000001_daily.csv";
+        // 兜底日线：优先 database\（与复权因子/股本同目录 → 分发只需带一份 database\）；
+        //   再兼容旧布局回退 data\。
+        std::string csv_path = AppState::GetExeDir() + "\\database\\sh000001_daily.csv";
+        if (GetFileAttributesA(csv_path.c_str()) == INVALID_FILE_ATTRIBUTES)
+            csv_path = AppState::GetExeDir() + "\\data\\sh000001_daily.csv";
         if (LoadBaostockCsv(csv_path, loaded) && !loaded.empty()) {
             frame_ok = state.PublishMarketData(std::move(loaded));
             if (dump_mode) printf("[data] fallback csv: %s\n", csv_path.c_str());
