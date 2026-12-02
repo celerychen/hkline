@@ -1,5 +1,5 @@
 # 逐像素对比两张离屏渲染的 RAW（BGRA, kline.exe --dump 产出 .png.raw）
-# 用法: python _tools/compare_shots.py a.png.raw b.png.raw
+# 用法: python tools/compare_shots.py a.png.raw b.png.raw
 import sys
 import os
 

@@ -6,27 +6,30 @@
 ## 目录结构
 
 ```
-src/                C++ 主程序源码
-  KLineData.h       数据结构（Bar/KLineSeries）+ 指标声明
-  ChartView.h/.cpp  坐标映射 + 缩放/平移（核心算法）
-  Indicator.cpp     指标计算（MA/EMA/MACD/KDJ/RSI/BOLL）
-  Renderer.h/.cpp   Direct2D 渲染（K线/线/矩形/文本）
-  main.cpp          Win32 窗口 + 交互（滚轮缩放/拖拽平移/十字光标）
-  indicators/fiv_ts/  参考指标库（20 个指标的算法实现）
-  formula/            公式引擎（86 个函数 + 自测）
-tests/              C++ 验证工具（verify_*.cpp 等，每个都能独立编译运行）
-python/             Python 脚本（数据下载、gbbq 解密、股本补录、截图比对）
-build/              编译脚本
-  build.bat           主程序（自动 vcvars + clean 后重编）
-  build_*.bat         各验证工具
-  obj/<target>/       目标文件
-  bin/                工具产物 exe（kline.exe 在仓库根目录）
-database/           逐日流通股本库（派生数据，gitignore）
-kline.exe           主程序产物
+src/                C++ 主程序源码（按域分子目录，见 docs/源码模块化重构统一路线图.md）
+  app/              main / AppState（入口壳 + 全局状态）
+  core/             KLineData 数据结构 / ChartView 坐标 / DrawCommand 指令 / kline_agg 聚合
+  data/             TdxDayLoader / AdjustFactorStore / CapitalStore / SymbolIndex / LocalDataLoader / min_* / Blowfish
+  render/           Painter / Renderer（Direct2D 渲染）
+  ui/               InputController / AppMenu / KeyboardWizard（交互与菜单）
+  features/         IndicatorManager / CostDistribution / Indicator
+  indicators/       IndicatorCatalog（桥接）+ fiv_ts/（参考指标内核，20 指标）
+  formula/          FormulaManager + host/（宿主）+ dsl/（自研公式引擎）
+  chan/             缠论内核
+  platform/         跨平台抽象（Types/IWindow/IRenderBackend/fs_util）+ win 后端
+build/              构建与测试
+  build.bat           主程序构建（自动 vcvars + clean 后重编）
+  tests/              测试脚本与用例（build_mintest/build_mergetest + test_*.cpp + 夹具）
+  bin/                产物：kline.exe / test_min.exe / test_merge.exe + 随附 DLL
+  legacy/             历史构建脚本与旧用例归档
+docs/               设计文档与反编译结论（00–31 编号 + 专题）
+database/           逐日流通股本库 + 复权因子（运行时数据）
+tools/             反编译脚本；归档维护工具在 tools/py/
 ```
 
-约定：**C++ 在 `src/`（主程序）和 `tests/`（验证工具），Python 全在 `python/`，
-编译脚本全在 `build/`**。目标文件只落在 `build/obj/<target>/`，不再散在仓库根目录。
+约定：**C++ 主程序按域落在 `src/<模块>/`，测试脚本与用例落在 `build/tests/`，
+可执行文件与随附 DLL 落在 `build/bin/`，设计文档落在 `docs/`**。目标文件只落在
+`build/obj/<target>/`，不再散在仓库根目录。
 
 ## 与通达信反编译结果的对应关系
 
@@ -71,7 +74,7 @@ last  = ceil ((plotRight - offsetX) / barWidth)
 
 ## 待实现
 
-- KDJ / RSI / BOLL 子图（`Indicator.cpp` 已实现计算，照 `DrawMacdPane` 复制即可）
+- KDJ / RSI / BOLL 子图（`src/features/Indicator.cpp` 已实现计算，照 `DrawMacdPane` 复制即可）
 - 键盘缩放（+/-）、指标切换 UI、多标的切换
 
 ## 编译运行
@@ -100,18 +103,18 @@ kline.exe        :: 运行
 ## 反编译产物（C 阶段）
 
 - `decompiled_all\*.c`：`TDXCtrlMore100_x64.dll` 的 **37 个核心函数**伪代码（精确按符号匹配，地址已校验互不相同）
-- `02_核心算法与反编译结论.md`：坐标映射 / 裁剪 / 批量绘制 / 刷新策略的结论与校准对照表
-- 复跑：`_tools\run_ghidra_export2.bat`（`-process -noanalysis` 复用已分析项目，秒级）
+- `docs/02_核心算法与反编译结论.md`：坐标映射 / 裁剪 / 批量绘制 / 刷新策略的结论与校准对照表
+- 复跑：`tools\run_ghidra_export2.bat`（`-process -noanalysis` 复用已分析项目，秒级）
 - 注意：`analyzeHeadless` **不会自动创建项目目录**，且出错会等 stdin 挂死 → 脚本里用 `< nul`
 
 ## 扩展指标（计算已实现，可直接加 pane）
 
-`Indicator.cpp` 已实现 MA / EMA / MACD / KDJ / RSI / BOLL，加新 pane 只需照 `DrawMacdPane` 复制并替换数据源。
+`src/features/Indicator.cpp` 已实现 MA / EMA / MACD / KDJ / RSI / BOLL，加新 pane 只需照 `DrawMacdPane` 复制并替换数据源。
 
 ## 公式函数库 `src/formula/`（P0+P1+P2 已完成）
 
 模仿通达信 DSL 的**自研公式函数库**，共 **118 个函数**可注册、可按名字查表调用。
-详见 `07_公式函数库实现规划.md`。
+详见 `docs/07_公式函数库实现规划.md`。
 
 | 层 | 内容 | 数量 |
 |---|---|---|
@@ -162,7 +165,7 @@ cmd.style.color = 金色;
 
 | 文件 | 内容 |
 |---|---|
-| `src/DrawCommand.h/.cpp` | 指令结构、`PaneMapping`（数据坐标→像素）、执行器 `Execute` |
+| `src/core/DrawCommand.h/.cpp` | 指令结构、`PaneMapping`（数据坐标→像素）、执行器 `Execute` |
 | `src/formula/DrawFunctions.h/.cpp` | 绘图函数注册表：`STICKLINE` / `DRAWTEXT` / `DRAWICON` |
 
 **为什么值得这么做**：渲染引擎不认识"涨停""放量"这些业务概念。
@@ -215,8 +218,8 @@ python python/compare_shots.py shots/baseline.png.raw shots/p3.png.raw   # 解�
 
 再敲一次同一个 = 关掉。子图最多 3 个，主图高度自适应。ESC 取消，↑/↓ 选候选，Backspace 退格。
 
-代码位置：`src/IndicatorCatalog.h/.cpp`（目录+放置+计算）、`src/main.cpp`（状态机+动态布局+面板渲染）。
-详见 `08_键盘精灵与指标目录.md`。
+代码位置：`src/indicators/IndicatorCatalog.h/.cpp`（目录+放置+计算）、`src/app/main.cpp`（状态机+动态布局+面板渲染）。
+详见 `docs/08_键盘精灵与指标目录.md`。
 
 ### 无人交互验证（`--dump` 配套参数）
 

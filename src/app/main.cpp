@@ -1,0 +1,764 @@
+// ============================================================
+// 路线 B 骨架主程序：Win32 + Direct2D（入口 / 启动 / 消息转发）
+// 功能实现分散到：
+//   AppState（全局状态封装）  IndicatorManager（指标生命周期）
+//   KeyboardWizard（键盘精灵）Painter（绘图指令 + 渲染）
+//   InputController（窗口消息分发）
+// ============================================================
+#include <windows.h>
+#include <windowsx.h>
+#include <cstdio>
+#include <cstdlib>
+#include <cwctype>
+#include <string>
+#include <vector>
+#include <fstream>
+
+#include "AppState.h"
+#include "IndicatorManager.h"
+#include "KeyboardWizard.h"
+#include "Painter.h"
+#include "InputController.h"
+#include "AppMenu.h"
+#include "IndicatorCatalog.h"
+#include "LocalDataLoader.h"
+#include "TdxDayLoader.h"
+#include "AdjustFactorStore.h"
+#include "SymbolIndex.h"
+#include "CapitalStore.h"
+#include "formula/host/FormulaHost.h"
+#include "FormulaManager.h"
+#include "chan/chan_manager.h"
+#include "kline_agg.h"
+#include "platform/IWindow.h"
+
+// 窗口过程：仅做 C 回调转发
+// 窗口消息由 plat::Win32Window → InputController::HandleEvent 处理（见文件末尾主循环）。
+
+// ============================================================
+// 命令行：--dump <png>   --indicators VOL,KDJ,MACD   --keys ...   --palette ...
+// ============================================================
+static bool ParseDumpPath(std::wstring& out_path) {
+    const wchar_t* cmd = GetCommandLineW();
+    const wchar_t* pos = (cmd != nullptr) ? wcsstr(cmd, L"--dump") : nullptr;
+    if (pos == nullptr) return false;
+    pos += 6;
+    while (*pos == L' ' || *pos == L'\t') ++pos;
+    if (*pos == L'\0') return false;
+    if (*pos == L'"') {
+        ++pos;
+        const wchar_t* end = wcschr(pos, L'"');
+        if (end == nullptr) return false;
+        out_path.assign(pos, end);
+    } else {
+        const wchar_t* end = pos;
+        while (*end != L'\0' && *end != L' ' && *end != L'\t') ++end;
+        out_path.assign(pos, end);
+    }
+    return !out_path.empty();
+}
+
+// 单个 ASCII 参数取值：--xxx value（沿用本文件既有的手写解析风格）
+static bool ParseAsciiArg(const wchar_t* name, std::string& out_value) {
+    const wchar_t* cmd = GetCommandLineW();
+    const wchar_t* pos = (cmd != nullptr) ? wcsstr(cmd, name) : nullptr;
+    if (pos == nullptr) return false;
+    pos += wcslen(name);
+    while (*pos == L' ' || *pos == L'\t') ++pos;
+    if (*pos == L'\0') return false;
+    const wchar_t* end = pos;
+    while (*end != L'\0' && *end != L' ' && *end != L'\t') ++end;
+    if (end == pos) return false;
+    std::wstring wide(pos, end);
+    out_value.assign(wide.begin(), wide.end());      // 代码/目录均为 ASCII
+    return !out_value.empty();
+}
+
+static bool ParseCode(std::string& out_code)   { return ParseAsciiArg(L"--code", out_code);   }
+static bool ParseVipdoc(std::string& out_root) { return ParseAsciiArg(L"--vipdoc", out_root); }
+static bool ParseArchive(std::string& out_root) { return ParseAsciiArg(L"--archive", out_root); }
+
+// 纯开关 flag：命令行里出现该 token 即返回 true（无需 =value），用于 --simvzoom 等。
+static bool ParseFlag(const wchar_t* name) {
+    const wchar_t* cmd = GetCommandLineW();
+    return (cmd != nullptr) ? (wcsstr(cmd, name) != nullptr) : false;
+}
+
+// 整数参数：--cursor N（自动化验证：把光标定位到指定根后再出图）
+static bool ParseIntArg(const wchar_t* name, int& out_value) {
+    const wchar_t* cmd = GetCommandLineW();
+    const wchar_t* pos = (cmd != nullptr) ? wcsstr(cmd, name) : nullptr;
+    if (pos == nullptr) return false;
+    pos += wcslen(name);
+    while (*pos == L' ' || *pos == L'\t') ++pos;
+    wchar_t* endp = nullptr;
+    const long value = wcstol(pos, &endp, 10);
+    if (endp == pos) return false;
+    out_value = (int)value;
+    return true;
+}
+
+// 浮点参数（取后续第一个 token）：--xxx 3.14
+static bool ParseFloatArg(const wchar_t* name, float& out_value) {
+    const wchar_t* cmd = GetCommandLineW();
+    const wchar_t* pos = (cmd != nullptr) ? wcsstr(cmd, name) : nullptr;
+    if (pos == nullptr) return false;
+    pos += wcslen(name);
+    while (*pos == L' ' || *pos == L'\t') ++pos;
+    wchar_t* endp = nullptr;
+    const float value = (float)wcstof(pos, &endp);
+    if (endp == pos) return false;
+    out_value = value;
+    return true;
+}
+
+static bool ParseIndicatorList(std::wstring& out_list) {
+    const wchar_t* cmd = GetCommandLineW();
+    const wchar_t* pos = (cmd != nullptr) ? wcsstr(cmd, L"--indicators") : nullptr;
+    if (pos == nullptr) return false;
+    pos += 12;
+    while (*pos == L' ' || *pos == L'\t') ++pos;
+    if (*pos == L'\0') return false;
+    const wchar_t* end = pos;
+    while (*end != L'\0' && *end != L' ' && *end != L'\t') ++end;
+    out_list.assign(pos, end);
+    return !out_list.empty();
+}
+
+static bool ParseKeys(std::wstring& out_keys) {
+    const wchar_t* cmd = GetCommandLineW();
+    const wchar_t* pos = (cmd != nullptr) ? wcsstr(cmd, L"--keys") : nullptr;
+    if (pos == nullptr) return false;
+    pos += 6;
+    while (*pos == L' ' || *pos == L'\t') ++pos;
+    if (*pos == L'\0') return false;
+    const wchar_t* end = pos;
+    while (*end != L'\0' && *end != L' ' && *end != L'\t') ++end;
+    out_keys.assign(pos, end);
+    return !out_keys.empty();
+}
+
+static bool ParsePaletteText(std::wstring& out_text) {
+    const wchar_t* cmd = GetCommandLineW();
+    const wchar_t* pos = (cmd != nullptr) ? wcsstr(cmd, L"--palette") : nullptr;
+    if (pos == nullptr) return false;
+    pos += 9;
+    while (*pos == L' ' || *pos == L'\t') ++pos;
+    if (*pos == L'\0') return false;
+    const wchar_t* end = pos;
+    while (*end != L'\0' && *end != L' ' && *end != L'\t') ++end;
+    out_text.assign(pos, end);
+    return !out_text.empty();
+}
+
+// 读取文本文件到字符串（解析用户公式 formula.txt 用）
+static bool LoadTextFile(const std::string& path, std::string& out) {
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) return false;
+    fseek(f, 0, SEEK_END);
+    const long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz <= 0) { fclose(f); return false; }
+    out.resize((size_t)sz);
+    const size_t rd = fread(&out[0], 1, (size_t)sz, f);
+    fclose(f);
+    if (rd != (size_t)sz) out.clear();
+    return !out.empty();
+}
+
+int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
+    AppState& state = AppState::Get();
+
+    std::wstring dump_path;
+    std::wstring indicator_list;
+    std::wstring palette_text;
+    std::wstring keys;
+    const bool dump_mode     = ParseDumpPath(dump_path);
+    const bool has_indicators = ParseIndicatorList(indicator_list);
+    const bool has_palette   = ParsePaletteText(palette_text);
+    const bool has_keys      = ParseKeys(keys);
+    int cursor_override = -1;
+    const bool has_cursor    = ParseIntArg(L"--cursor", cursor_override);
+    int zoom_steps = 0;
+    const bool has_zoom      = ParseIntArg(L"--zoom", zoom_steps);
+    int zoomback_steps = 0;   // headless：先缩小 N 步后放大 M 步（验证自动聚合还原）
+    const bool has_zoomback  = ParseIntArg(L"--zoomback", zoomback_steps);
+    // headless 回归：--vset <min> <max> 直接设定主图价格轴量程（验证垂直缩放渲染路径）
+    float vset_min = 0.f, vset_max = 0.f;
+    bool  has_vset = false;
+    {
+        const wchar_t* cmd = GetCommandLineW();
+        const wchar_t* pos = (cmd != nullptr) ? wcsstr(cmd, L"--vset") : nullptr;
+        if (pos) {
+            pos += 6;
+            while (*pos == L' ' || *pos == L'\t') ++pos;
+            wchar_t* e1 = nullptr;
+            const float a = (float)wcstof(pos, &e1);
+            if (e1 && e1 != pos) {
+                pos = e1;
+                while (*pos == L' ' || *pos == L'\t') ++pos;
+                wchar_t* e2 = nullptr;
+                const float b = (float)wcstof(pos, &e2);
+                if (e2 && e2 != pos) { vset_min = a; vset_max = b; has_vset = true; }
+            }
+        }
+    }
+    // headless 回归：--vzoom <factor> 在价格轴中点模拟一次垂直缩放（验证 VZoomAtPixel）
+    float vzoom_factor = 1.f;
+    const bool has_vzoom = ParseFloatArg(L"--vzoom", vzoom_factor);
+    // headless 回归：--formula <NAME> 按名应用一条用户公式（验证跨公式引用）
+    std::string formula_name;
+    const bool has_formula   = ParseAsciiArg(L"--formula", formula_name);
+    // headless 回归：--testformula <NAME> 模拟编辑器「测试公式」路径（自行构造 Evaluator）
+    std::string testformula_name;
+    const bool has_testformula = ParseAsciiArg(L"--testformula", testformula_name);
+    // headless 回归：--formulas A,B,C 同时应用多条用户公式（多副图并存验证）
+    std::string formulas_list;
+    const bool has_formulas    = ParseAsciiArg(L"--formulas", formulas_list);
+    // headless 回归：--svset <i> <min> <max> 直接设定第 i 个副图 Y 轴手动量程（验证副图垂直缩放，任务 #83）
+    int   svset_index = -1;
+    float svset_min = 0.f, svset_max = 0.f;
+    bool  has_svset = false;
+    {
+        const wchar_t* cmd = GetCommandLineW();
+        const wchar_t* pos = (cmd != nullptr) ? wcsstr(cmd, L"--svset") : nullptr;
+        if (pos) {
+            pos += 7;
+            while (*pos == L' ' || *pos == L'\t') ++pos;
+            wchar_t* e1 = nullptr;
+            const long a = (long)wcstol(pos, &e1, 10);
+            if (e1 && e1 != pos) {
+                pos = e1;
+                while (*pos == L' ' || *pos == L'\t') ++pos;
+                wchar_t* e2 = nullptr;
+                const float b = (float)wcstof(pos, &e2);
+                if (e2 && e2 != pos) {
+                    pos = e2;
+                    while (*pos == L' ' || *pos == L'\t') ++pos;
+                    wchar_t* e3 = nullptr;
+                    const float c = (float)wcstof(pos, &e3);
+                    if (e3 && e3 != pos) { svset_index = (int)a; svset_min = b; svset_max = c; has_svset = true; }
+                }
+            }
+        }
+    }
+    // headless 回归：--sweights a,b,c 设定各副图相对权重（验证副图高度布局，任务 #82）
+    std::string sweights_list;
+    const bool has_sweights = ParseAsciiArg(L"--sweights", sweights_list);
+    // headless 回归：--cyq 开启筹码分布（CYQ）面板，用于复现/验证 K 线与筹码区重叠问题
+    const bool has_cyq = ParseFlag(L"--cyq");
+    // headless 回归：--chan 开启缠论主图标注（笔 / 线段 / 中枢 / 买卖点）
+    const bool has_chan = ParseFlag(L"--chan");
+    // headless 回归：--zscombine zs|peak 设置中枢合并模式
+    std::string zscombine;
+    const bool has_zscombine = ParseAsciiArg(L"--zscombine", zscombine);
+
+    // 加载本地数据；失败则生成假数据降级
+    // ── 数据源优先级（11_ 方案 §5.3）──
+    //   1) 通达信 vipdoc .day（主路径，不复权原始价）
+    //   2) 失败 -> data\\sh000001_daily.csv（baostock，可与 .day 交叉验证）
+    //   3) 失败 -> GenerateFakeData 兜底
+    std::string vipdoc_root;
+    if (!ParseVipdoc(vipdoc_root)) tdx_day::DetectVipdocRoot(vipdoc_root);
+    // 按票分片 1min 归档（分钟线全历史，统一折240）：--archive 显式指定，
+    // 否则探测默认目录（含 index.txt 即启用）；缺失则分钟线回退通达信 lc1。
+    std::string archive_root;
+    if (!ParseArchive(archive_root)) {
+        const std::string cand = "D:\\BaiduNetdiskDownload\\1min_by_symbol";
+        std::ifstream probe(cand + "\\index.txt");
+        if (probe) archive_root = cand;
+    }
+    std::string symbol;
+    if (!ParseCode(symbol)) symbol = "sh600000";       // 默认：浦发银行（文档 §10 建议）
+
+    // 复权因子表（baostock 口径 adjust_factors.json）：
+    //   统一放在项目 database/ 目录下（与 CapitalStore 的 capital.bin 同目录）。
+    //   优先 --adjust 显式指定；否则从 exe 目录及向上各级祖先的 database/ 下查找
+    //   （覆盖 MSVC 仓库根构建：database 即 exe 旁；gcc build/bin 构建：需向上两级
+    //   才能找到仓库 database/）。缺失则 Init 失败、退化为不复权（不崩溃）。
+    {
+        std::string adj_path;
+        if (!ParseAsciiArg(L"--adjust", adj_path)) {
+            const std::string exe = AppState::GetExeDir();
+            auto exists = [](const std::string& p) {
+                std::ifstream f(p); return (bool)f;
+            };
+            std::string d = exe;
+            for (int level = 0; level < 6 && adj_path.empty(); ++level) {
+                // 主路径：database/adjust_factors.json（与 CapitalStore 同目录约定）
+                const std::string cand_db = d + "\\database\\adjust_factors.json";
+                if (exists(cand_db)) { adj_path = cand_db; break; }
+                // 兜底：exe 旁直接放 adjust_factors.json
+                const std::string cand_local = d + "\\adjust_factors.json";
+                if (exists(cand_local)) { adj_path = cand_local; break; }
+                // 向上一级
+                const size_t pos = d.find_last_of("\\/");
+                if (pos == std::string::npos) break;
+                const std::string up = d.substr(0, pos);
+                if (up == d) break;
+                d = up;
+            }
+        }
+        adjust_factor_store::Init(adj_path);
+        if (dump_mode)
+            printf("[adjust] %s ready=%d\n", adj_path.c_str(), (int)adjust_factor_store::Ready());
+    }
+
+    // headless 回归：--adjmode 0|1|2 设定复权模式（0=不复权 1=前复权 2=后复权）
+    // 注意：不可用 --adjust 前缀名（--adjust 是复权因子表路径，wcsstr 前缀匹配会冲突）
+    {
+        std::string adjmode_str;
+        if (ParseAsciiArg(L"--adjmode", adjmode_str)) state.adjust_mode = std::atoi(adjmode_str.c_str());
+    }
+    // headless 回归：--period 4|5|6|7|8 设定周期（4=日 5=周 6=月 7=季 8=年）
+    {
+        int pv = 0;
+        if (ParseIntArg(L"--period", pv) && pv >= 0 && pv < AppState::kPeriodCount) {
+            state.period = pv;
+            state.zoom_base_period = pv;
+        }
+    }
+
+    KLineSeries loaded;
+    bool frame_ok = true;
+    bool from_tdx = false;
+    if (!vipdoc_root.empty() && tdx_day::LoadByCode(vipdoc_root, symbol, loaded)) {
+        from_tdx = true;
+        // 复权：指数无复权概念强制 mode=0；非指数按当前 adjust_mode（仅调 OHLC 四价）
+        const int eff = tdx_day::IsIndexCode(symbol) ? 0 : state.adjust_mode;
+        adjust_factor_store::ApplyAdjustment(loaded, eff, symbol);
+        state.daily_bars = loaded;   // 缓存复权日线（周期线由它聚合）
+        {
+            kline_agg::Period p;
+            KLineSeries shown = kline_agg::PeriodOfIndex(state.period, p)
+                                    ? kline_agg::Aggregate(loaded, p) : loaded;
+            frame_ok = state.PublishMarketData(std::move(shown));
+        }
+        if (dump_mode) printf("[data] tdx .day: %s @ %s\n", symbol.c_str(), vipdoc_root.c_str());
+    } else {
+        // 兜底日线：优先 database\（与复权因子/股本同目录 → 分发只需带一份 database\）；
+        //   再兼容旧布局回退 data\。
+        std::string csv_path = AppState::GetExeDir() + "\\database\\sh000001_daily.csv";
+        if (GetFileAttributesA(csv_path.c_str()) == INVALID_FILE_ATTRIBUTES)
+            csv_path = AppState::GetExeDir() + "\\data\\sh000001_daily.csv";
+        if (LoadBaostockCsv(csv_path, loaded) && !loaded.empty()) {
+            frame_ok = state.PublishMarketData(std::move(loaded));
+            if (dump_mode) printf("[data] fallback csv: %s\n", csv_path.c_str());
+        } else {
+            indicator_manager::GenerateFakeData(state, 500);
+            if (!dump_mode)
+                MessageBoxA(nullptr,
+                            ("CSV load failed: " + csv_path +
+                             "\ntdx root: " + (vipdoc_root.empty() ? "(未找到)" : vipdoc_root)).c_str(),
+                            "Data", MB_ICONWARNING);
+        }
+    }
+    state.data_source_tdx = from_tdx;
+    state.vipdoc_root     = vipdoc_root;
+    state.archive_root    = archive_root;
+    // 数据来源标识：走通达信时用所选代码；回退 CSV 时用该 CSV 的代码
+    // （供 HSL 查股本 / 窗口标题 / 缠论缓存判据使用；否则 data_symbol 为空）
+    state.data_symbol = from_tdx ? symbol : std::string("sh000001");
+
+    // 分钟周期（1/5/15/30/60）：用 1 分钟数据按需合成覆盖日线数据
+    if ((from_tdx || !archive_root.empty()) && state.period >= 0 && state.period <= 4) {
+        indicator_manager::ReloadPeriod(state, state.period);
+    } else if (!state.data_symbol.empty()) {
+        // 默认日线显示时预载该票 1 分钟原始数据：切分钟周期秒开
+        state.min_store.Preload(state.vipdoc_root, state.archive_root, state.data_symbol);
+    }
+
+    // 逐日流通股本库（HSL 换手率的分母）：<exe>/database
+    //   主包 capital.bin 用 gbbq 全量派生（指纹变了自动重建），
+    //   补录包 capital_extra.bin 由 tools/baostock_fill_capital.py 离线补齐 gbbq 没覆盖的标的。
+    {
+        const std::string database_dir = AppState::GetExeDir() + "\\database";
+        const std::string gbbq_path = capital_store::GbbqPathFromVipdoc(vipdoc_root);
+        capital_store::Initialize(database_dir, gbbq_path);
+        if (dump_mode) {
+            printf("[capital] %s\n", capital_store::StatusMessage().c_str());
+        }
+    }
+
+    // 键盘精灵的标的索引：通达信 T0002/hq_cache/*.tnf（自带拼音缩写），
+    // 只保留 vipdoc 里真实存在 .day 的标的，避免选中后打不开
+    if (!vipdoc_root.empty()) {
+        const int loaded = symbol_index::Load();
+        if (loaded > 0) {
+            symbol_index::RestrictTo(tdx_day::ListSymbols(vipdoc_root, true));
+            if (dump_mode)
+                printf("[data] 标的索引 %d 条（已过滤为有 .day 的）\n",
+                       (int)symbol_index::Entries().size());
+        }
+    }
+    if (!frame_ok) {
+        if (dump_mode) printf("[warn] columnar frame mismatch: frame differs from bars\n");
+        else            MessageBoxA(nullptr, "Columnar frame mismatch: frame differs from bars", "Data", MB_ICONWARNING);
+    }
+
+    // 参数 schema 与参考库适配器默认值的一致性自检
+    {
+        const std::string check = indicator_catalog::SelfCheck();
+        if (!check.empty()) {
+            if (dump_mode) printf("[warn] schema self-check failed: %s\n", check.c_str());
+            else            MessageBoxA(nullptr, ("Schema self-check failed: " + check).c_str(),
+                                          "Data", MB_ICONWARNING);
+        } else if (dump_mode) {
+            printf("[ok] schema self-check passed (%d indicators)\n",
+                   indicator_catalog::Count());
+        }
+    }
+
+    // 默认：主图叠加 MA，子图 [VOL]
+    {
+        ActiveIndicator ma_item;
+        ma_item.catalog = indicator_catalog::FindByCode(L"MA");
+        state.overlays.push_back(std::move(ma_item));
+    }
+    {
+        ActiveIndicator vol;
+        vol.catalog = indicator_catalog::FindByCode(L"VOL");
+        state.sub_panes.push_back(std::move(vol));
+    }
+
+    // 初始化各指标默认参数（跨激活保持；键盘精灵也用它）
+    indicator_manager::EnsureParams(state);
+
+    // 用户公式（DSL）：启动不再自动挂公式，由用户在「公式管理器」里自选应用。
+    // 如需恢复内置样例，把下面这段取消注释即可：
+    // {
+    //     std::string src;
+    //     const std::string fp = AppState::GetExeDir() + "\\formula.txt";
+    //     if (LoadTextFile(fp, src) && !src.empty()) {
+    //         if (!formula_host::ParseFormula(state.formula, src))
+    //             printf("[formula] parse error: %s\n", state.formula.parse_error.c_str());
+    //         else
+    //             printf("[formula] loaded formula.txt (%zu bytes)\n", src.size());
+    //     } else {
+    //         static const char* kDefaultFormula =
+    //             "MTM:CLOSE-REF(CLOSE,12),COLORSTICK;\n"
+    //             "MTMMA:MA(MTM,6);\n";
+    //         formula_host::ParseFormula(state.formula, kDefaultFormula);
+    //         printf("[formula] using built-in sample (MTM momentum)\n");
+    //     }
+    //     state.formula.enabled = state.formula.parsed_ok;
+    //     state.formula.placement_main = false;   // 默认子图（MACD 友好）
+    // }
+
+    indicator_manager::UpdateIndicators(state);
+    if (has_indicators) indicator_manager::ApplyIndicatorList(state, indicator_list);
+
+    // headless 回归：--formula <NAME> 按名应用一条用户公式（验证跨公式引用链路）
+    if (has_formula && !formula_name.empty()) {
+        formula_manager::RefreshUserFormulas();
+        formula_manager::FormulaDef fdef;
+        if (formula_manager::FindFormulaDef(formula_name, fdef)) {
+            formula_manager::ApplyFormula(&state, fdef);
+            if (dump_mode) {
+                // 找到刚应用的这条（按公式名匹配）
+                const formula_host::FormulaState* applied = nullptr;
+                for (const auto& f : state.formulas)
+                    if (f.def_name == formula_name) { applied = &f; break; }
+                const int enabled = applied ? (int)applied->enabled : 0;
+                printf("[formula] applied: %s  enabled=%d  total_formulas=%zu\n",
+                       formula_name.c_str(), enabled, state.formulas.size());
+                if (applied) {
+                // 数值校验：把每条输出线的有限值之和/最小/最大打印出来，
+                // 便于 headless 比对「引用版」与「等价内联版」是否逐值一致。
+                const auto& res = applied->result;
+                for (size_t li = 0; li < res.lines.size(); ++li) {
+                    const auto& v = res.lines[li];
+                    double sum = 0.0; long nfinite = 0;
+                    float mn = 1e30f, mx = -1e30f;
+                    for (float x : v) {
+                        if (x == x) { sum += (double)x; ++nfinite; if (x < mn) mn = x; if (x > mx) mx = x; }
+                    }
+                    const char* nm = (li < res.column_names.size()) ? res.column_names[li].c_str() : "?";
+                    const int st = (li < res.styles.size()) ? (int)res.styles[li] : -1;
+                    const int dw = (li < res.draw_flags.size()) ? (int)res.draw_flags[li] : -1;
+                    const int lg = (li < res.legend_flags.size()) ? (int)res.legend_flags[li] : -1;
+                    const float bb = (li < res.bar_base_lines.size() && !res.bar_base_lines[li].empty())
+                                  ? res.bar_base_lines[li][0] : 0.f;
+                    const int hw = (li < res.bar_hollow.size()) ? (int)res.bar_hollow[li] : -1;
+                    const float br = (li < res.bar_ratios.size()) ? res.bar_ratios[li] : 0.f;
+                    printf("[formula]   line[%zu] name=%-8s n=%-5zu finite=%ld sum=%.10g min=%.8g max=%.8g style=%d draw=%d legend=%d bar_base=%.6g hollow=%d ratio=%.6g\n",
+                           li, nm, v.size(), nfinite, sum, mn, mx, st, dw, lg, bb, hw, br);
+                    // 采样首/尾精确值，便于判定"引用版"与"内联版"是否逐值一致（区分浮点噪声与逻辑错误）
+                    if (!v.empty()) {
+                        const size_t N = v.size();
+                        const size_t idxs[5] = {0, 1, 2, N > 2 ? N - 2 : 0, N > 1 ? N - 1 : 0};
+                        char sample[256] = {0}; int off = 0;
+                        for (int s = 0; s < 5; ++s)
+                            off += snprintf(sample + off, sizeof(sample) - (size_t)off, " %.9g", v[idxs[s]]);
+                        printf("[formula]      sample%s\n", sample);
+                    }
+                }
+                }
+            }
+        } else if (dump_mode) {
+            printf("[formula] not found: '%s' (len=%zu)\n", formula_name.c_str(), formula_name.size());
+            // 列出公式库里实际存在的公式（名称/类型/参数个数），便于定位「明明存了却找不到」
+            for (int t = 0; t < 2; ++t) {
+                const formula_manager::FormulaType ft = (t == 0) ? formula_manager::FormulaType::Tech
+                                                             : formula_manager::FormulaType::Select;
+                for (const auto& d : formula_manager::ListFormulas(ft))
+                    printf("[formula]   have: %-14s type=%-6s params=%zu\n",
+                           d.name.c_str(), (t == 0) ? "TECH" : "SELECT", d.params.size());
+            }
+        }
+    }
+
+    // headless 回归：--formulas A,B,C 同时应用多条用户公式（验证多副图并存，任务 #80）
+    if (has_formulas && !formulas_list.empty()) {
+        formula_manager::RefreshUserFormulas();
+        std::string cur;
+        for (char ch : formulas_list) {
+            if (ch == ',') {
+                if (!cur.empty()) {
+                    formula_manager::FormulaDef fd;
+                    if (formula_manager::FindFormulaDef(cur, fd))
+                        formula_manager::ApplyFormula(&state, fd);
+                    else if (dump_mode)
+                        printf("[formulas] not found: '%s'\n", cur.c_str());
+                }
+                cur.clear();
+            } else cur += ch;
+        }
+        if (!cur.empty()) {
+            formula_manager::FormulaDef fd;
+            if (formula_manager::FindFormulaDef(cur, fd))
+                formula_manager::ApplyFormula(&state, fd);
+            else if (dump_mode)
+                printf("[formulas] not found: '%s'\n", cur.c_str());
+        }
+        if (dump_mode) printf("[formulas] applied %zu formula(s)\n", state.formulas.size());
+    }
+
+    // headless 回归：--testformula <NAME> 复现编辑器「测试公式」路径
+    // （ParseFormula + 自行构造 Evaluator + 参数注入），验证引用其他用户公式是否可用。
+    if (has_testformula && !testformula_name.empty()) {
+        formula_manager::RefreshUserFormulas();
+        formula_manager::FormulaDef fdef;
+        if (!formula_manager::FindFormulaDef(testformula_name, fdef)) {
+            printf("[testformula] not found: %s\n", testformula_name.c_str());
+        } else {
+            formula_host::FormulaState tmp;
+            if (!formula_host::ParseFormula(tmp, fdef.source)) {
+                printf("[testformula] parse failed: %s\n", tmp.parse_error.c_str());
+            } else {
+                auto md = state.LockMarketData();
+                if (!md || md->frame.close.empty()) {
+                    printf("[testformula] no market data\n");
+                } else {
+                    dsl::Evaluator ev(md->frame, tmp.formula);
+                    ev.SetResolver(formula_host::GetDepResolver());
+                    for (const auto& p : fdef.params) ev.SetParam(p.name, p.def);
+                    dsl::EvalResult res;
+                    if (!ev.Run(res)) {
+                        printf("[testformula] eval failed: line %d %s\n",
+                               res.line, res.message.c_str());
+                    } else {
+                        printf("[testformula] OK: outputs=%zu (引用解析已生效)\n",
+                               res.output_slots().size());
+                    }
+                }
+            }
+        }
+    }
+
+    indicator_manager::PrepareView(state);
+
+    // 参数面板默认聚焦当前主图指标（MA）
+    state.param_panel_catalog = !state.overlays.empty() ? state.overlays[0].catalog
+                              : (state.sub_panes.empty() ? -1 : state.sub_panes[0].catalog);
+
+    if (has_keys) {                       // 自动化验证：按真实键盘路径回放按键
+        for (wchar_t ch : keys) keyboard_wizard::HandleCommandChar(state, ch);
+        keyboard_wizard::HandleCommandChar(state, L'\r');         // 回车确认
+    }
+
+    if (has_palette) {                    // 仅用于截图/演示：预置键盘精灵的输入内容
+        keyboard_wizard::PaletteOpen(state);
+        for (wchar_t ch : palette_text) state.palette_text.push_back((wchar_t)std::towupper(ch));
+        keyboard_wizard::PaletteRefresh(state);
+    }
+
+    if (has_cursor) {                     // 自动化验证：定位光标后重算筹码（用于核对"第一根不显示"）
+        auto md_cursor = state.LockMarketData();
+        const int bar_count = md_cursor ? (int)md_cursor->bars.size() : 0;
+        if (bar_count > 0) {
+            int idx = cursor_override;
+            if (idx < 0) idx = 0;
+            if (idx > bar_count - 1) idx = bar_count - 1;
+            state.cursor_index = idx;
+            state.view().SetCrosshair(state.view().IndexToX((float)idx), state.cursor_y);
+            if (dump_mode) printf("[cursor] %d / %d\n", idx, bar_count);
+        }
+        indicator_manager::RebuildCost(state);
+    }
+
+    if (has_zoom) {                       // 自动化验证：定位光标后再缩放，核对"光标仍停在同一根 K 线"
+        const int   steps = (zoom_steps < 0) ? -zoom_steps : zoom_steps;
+        const float per   = (zoom_steps < 0) ? (1.f / 1.15f) : 1.15f;
+        for (int s = 0; s < steps; ++s) input_controller::ZoomKeepingCursor(state, per);
+        if (dump_mode) printf("[zoom] %d 步 (%s), cursor_index=%d, visible=%d..%d\n",
+                              steps, zoom_steps < 0 ? "缩小" : "放大", state.cursor_index,
+                              state.view().FirstVisibleIndex(), state.view().LastVisibleIndex());
+    }
+
+    if (has_zoomback) {
+        for (int s = 0; s < zoomback_steps; ++s) input_controller::ZoomKeepingCursor(state, 1.15f);
+        if (dump_mode) printf("[zoomback] %d 步, period=%d, visible=%d..%d\n",
+                              zoomback_steps, state.period,
+                              state.view().FirstVisibleIndex(), state.view().LastVisibleIndex());
+    }
+
+    if (has_cyq) {                        // 自动化验证：开启筹码分布面板
+        state.cost.enabled = true;
+        indicator_manager::RebuildCost(state);
+        indicator_manager::ReflowKeepRightAnchor(state);   // 重排 K 线以适配收窄的绘图区
+        if (dump_mode) printf("[cyq] enabled\n");
+    }
+
+    if (has_chan) {                       // 自动化验证：开启缠论主图标注
+        state.chan.enabled = true;
+        if (has_zscombine) state.chan.cfg.zs.zs_combine_mode = zscombine;
+        state.chan.cached_symbol.clear();   // 强制重算（确保配置生效）
+        chan_manager::RebuildChan(state);
+        indicator_manager::FitViewToChan(state);   // 分钟周期：扩展可见区以显示缠论标注
+        if (dump_mode) printf("[chan] enabled, bi/seg/segseg/zs/segzs/bsp/segbsp = %zu/%zu/%zu/%zu/%zu/%zu/%zu\n",
+                              state.chan.cache.bi_list.size(), state.chan.cache.seg_list.size(),
+                              state.chan.cache.segseg_list.size(), state.chan.cache.zs_list.size(),
+                              state.chan.cache.segzs_list.size(), state.chan.cache.bsp_list.size(),
+                              state.chan.cache.segbsp_list.size());
+        if (dump_mode) {
+            int zs_sub_cnt = 0, zs_sub_total = 0;
+            for (const auto& z : state.chan.cache.zs_list) {
+                if (!z.sub_zs.empty()) { zs_sub_cnt += 1; zs_sub_total += (int)z.sub_zs.size(); }
+            }
+            printf("[chan] zs with sub_zs=%d, total sub_zs=%d\n", zs_sub_cnt, zs_sub_total);
+        }
+    }
+
+    if (has_vset) {                       // 自动化验证：直接设定主图价格轴量程
+        state.view().SetPriceRange(vset_min, vset_max);
+        indicator_manager::RebuildCost(state);
+        if (dump_mode) printf("[vset] price range [%.4f, %.4f] zoomed=%d\n",
+                              vset_min, vset_max, (int)state.view().PriceZoomed());
+    }
+
+    if (has_vzoom) {                      // 自动化验证：在价格轴中点模拟一次垂直缩放
+        const float cy = state.main_pane.top +
+                        (state.main_pane.bottom - state.main_pane.top) * 0.5f;
+        const float lo0 = state.view().PriceMin();
+        const float hi0 = state.view().PriceMax();
+        state.view().VZoomAtPixel(cy, vzoom_factor);
+        indicator_manager::RebuildCost(state);
+        if (dump_mode) printf("[vzoom] factor=%.4f  range [%.4f,%.4f] -> [%.4f,%.4f] zoomed=%d\n",
+                              vzoom_factor, lo0, hi0,
+                              state.view().PriceMin(), state.view().PriceMax(),
+                              (int)state.view().PriceZoomed());
+    }
+
+    // headless 回归：--sweights a,b,c 设定各副图相对权重并重排（任务 #82）
+    if (has_sweights && !sweights_list.empty()) {
+        std::vector<float> ws;
+        std::string cur;
+        for (char ch : sweights_list) {
+            if (ch == ',') { if (!cur.empty()) { ws.push_back((float)std::atof(cur.c_str())); cur.clear(); } }
+            else cur += ch;
+        }
+        if (!cur.empty()) ws.push_back((float)std::atof(cur.c_str()));
+        if (!ws.empty()) {
+            state.sub_weights = ws;   // LayoutPanes 会按 sub_count 截断/补默认并归一化
+            indicator_manager::LayoutPanes(state, state.client_w, state.client_h);
+            if (dump_mode) {
+                printf("[sweights] set %zu weights ->", ws.size());
+                for (float w : state.sub_weights) printf(" %.3f", w);
+                printf("\n");
+                for (size_t i = 0; i < state.sub_rects.size(); ++i)
+                    printf("[sweights]   sub[%zu] top=%.1f bottom=%.1f h=%.1f\n",
+                           i, state.sub_rects[i].top, state.sub_rects[i].bottom,
+                           state.sub_rects[i].bottom - state.sub_rects[i].top);
+            }
+        }
+    }
+
+    // headless 回归：--svset <i> <min> <max> 设定第 i 个副图 Y 轴手动量程（任务 #83）
+    if (has_svset) {
+        if (svset_index >= 0 && (size_t)svset_index < state.sub_zoom_min.size()) {
+            state.sub_zoom_min[(size_t)svset_index] = svset_min;
+            state.sub_zoom_max[(size_t)svset_index] = svset_max;
+            state.sub_zoomed[(size_t)svset_index]  = 1;
+            if (dump_mode) printf("[svset] pane %d -> [%.4f, %.4f] (n=%zu)\n",
+                                  svset_index, svset_min, svset_max, state.sub_zoom_min.size());
+        } else if (dump_mode) {
+            printf("[svset] index %d out of range (n=%zu)\n", svset_index, state.sub_zoom_min.size());
+        }
+    }
+
+    // headless 回归：--simvzoom 用合成消息驱动 InputController，
+    // 验证「左键在右侧价格轴条带上下拖动」是否真能触发主图垂直缩放（不需要真实窗口）。
+    {
+        if (ParseFlag(L"--simvzoom")) {
+            const float cw = 1200.f, ch = 700.f;   // 固定窗口尺寸（仅用于布局，避免依赖真实 WM_SIZE）
+            state.client_w = cw;
+            state.client_h = ch;
+            indicator_manager::LayoutPanes(state, cw, ch);
+            HWND fake = (HWND)0x1234;
+            const int ax = (int)cw - 30;            // 价格轴条带内（w-64 .. w）
+            const float mid = state.main_pane.top +
+                             (state.main_pane.bottom - state.main_pane.top) * 0.5f;
+            const int ay = (int)mid;
+            const float lo0 = state.view().PriceMin();
+            const float hi0 = state.view().PriceMax();
+            // —— 路径①：左键在右轴条带按下 → 上拖 40px → 抬起 ——
+            input_controller::HandleMessage(fake, WM_LBUTTONDOWN, 0, MAKELPARAM(ax, ay));
+            const bool down_zoom = state.vzoom_dragging;
+            input_controller::HandleMessage(fake, WM_MOUSEMOVE, 0, MAKELPARAM(ax, ay - 40)); // 上拖=放大
+            const float lo1 = state.view().PriceMin();
+            const float hi1 = state.view().PriceMax();
+            input_controller::HandleMessage(fake, WM_LBUTTONUP, 0, MAKELPARAM(ax, ay - 40));
+            printf("[simvzoom] fixed cw=%.0f main_pane=[%.0f,%.0f] drag-hit=%d\n",
+                   cw, state.main_pane.top, state.main_pane.bottom, (int)down_zoom);
+            printf("[simvzoom] drag range [%.4f,%.4f] -> [%.4f,%.4f] zoomed=%d\n",
+                   lo0, hi0, lo1, hi1, (int)state.view().PriceZoomed());
+            // —— 路径②：Ctrl + 滚轮（光标落在主图区中部）垂直缩放 ——
+            const float wy = mid;
+            input_controller::HandleMessage(fake, WM_MOUSEWHEEL,
+                                           MAKEWPARAM(MK_CONTROL, 120),
+                                           MAKELPARAM(ax, (int)wy));
+            printf("[simwheel] after Ctrl+wheel-up range [%.4f,%.4f] zoomed=%d\n",
+                   state.view().PriceMin(), state.view().PriceMax(),
+                   (int)state.view().PriceZoomed());
+        }
+    }
+
+    if (dump_mode) return painter::DumpFrame(state, dump_path);
+
+    // 窗口（平台无关）：由 plat::CreateWindow() 按平台创建（Windows=Win32，macOS=Cocoa）
+    auto window = plat::CreateAppWindow();
+    if (!window->Create(L"KLine Engine (Route B / Direct2D + 键盘精灵)", 1280, 720)) return 1;
+
+    if (!state.renderer().Init(window->Handle())) {
+        MessageBoxW(static_cast<HWND>(window->Handle()), L"渲染后端初始化失败", L"Error", MB_ICONERROR);
+        return 1;
+    }
+
+    state.hwnd = static_cast<HWND>(window->Handle());
+    formula_manager::RefreshUserFormulas();   // 启动即加载用户公式缓存，键盘精灵可直接按名调出
+    indicator_manager::UpdateWindowTitle(state);
+
+    // 菜单栏：数据 / 指标 / AI模型（指标项勾选状态随指标增删自动同步）
+    app_menu::Build(state, static_cast<HINSTANCE>(window->NativeInstance()), state.hwnd);
+
+    window->Show();
+
+    // 主循环：平台无关事件入口（迁移期内部复用 Win32 消息逻辑）
+    window->Run([](const plat::Event& e) -> intptr_t {
+        return input_controller::HandleEvent(e);
+    });
+
+    state.renderer().Shutdown();
+    return 0;
+}

@@ -31,7 +31,9 @@ public:
         wc.lpfnWndProc   = WndProcThunk;
         wc.hInstance     = hinst_;
         wc.hCursor       = LoadCursorW(nullptr, IDC_ARROW);
-        wc.hbrBackground = nullptr;
+        // 深色背景：首帧到来之前的擦除用深色而非白色，避免白屏闪烁
+        static HBRUSH bg = CreateSolidBrush(RGB(0x0B, 0x0E, 0x12));
+        wc.hbrBackground = bg;
         wc.lpszClassName = kWinClass;
         RegisterClassW(&wc);
 
@@ -50,6 +52,12 @@ public:
     void* NativeInstance() const override { return hinst_; }
     int Run(const EventHandler& handler) override {
         handler_ = handler;
+        // Show() 阶段的首次 WM_PAINT 可能早于 handler_ 安装而被 DefWindowProc 吞掉
+        // （窗口保持空白且不再自动重绘）。这里强制补一次首帧绘制。
+        if (hwnd_) {
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            UpdateWindow(hwnd_);
+        }
         MSG msg;
         while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
             TranslateMessage(&msg);

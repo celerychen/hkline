@@ -9,9 +9,9 @@
 #include <string>
 #include <vector>
 
-#include "../ChartView.h"
-#include "../DrawCommand.h"
-#include "../KLineData.h"
+#include "../core/ChartView.h"
+#include "../core/DrawCommand.h"
+#include "../core/KLineData.h"
 #include "chan.h"
 
 namespace chan {

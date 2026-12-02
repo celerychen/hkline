@@ -20,10 +20,10 @@ HSL 口径完全一致（已用 sh600000 四个日期交叉验证到 6 位小数
 
 用法
 ----
-  python _tools/baostock_fill_capital.py --dry-run        # 只统计要补哪些标的
-  python _tools/baostock_fill_capital.py --limit 5        # 先拿 5 只试跑
-  python _tools/baostock_fill_capital.py                  # 全量（增量：已补的跳过）
-  python _tools/baostock_fill_capital.py --force          # 强制重拉
+  python tools/baostock_fill_capital.py --dry-run        # 只统计要补哪些标的
+  python tools/baostock_fill_capital.py --limit 5        # 先拿 5 只试跑
+  python tools/baostock_fill_capital.py                  # 全量（增量：已补的跳过）
+  python tools/baostock_fill_capital.py --force          # 强制重拉
 
 注意
 ----

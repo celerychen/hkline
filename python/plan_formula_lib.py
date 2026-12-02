@@ -6,7 +6,7 @@ try:
 except Exception:
     pass
 
-PATH = r"C:\new_tdx64_reversed\_tools\calc_functions.txt"
+PATH = r"C:\new_tdx64_reversed\tools\calc_functions.txt"
 names = [l.strip() for l in open(PATH, encoding="utf-8") if l.strip()]
 
 def is_internal(n):

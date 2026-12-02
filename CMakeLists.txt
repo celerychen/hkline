@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.16)
 project(kline_engine LANGUAGES CXX)
 
+# /MD（动态 CRT）：Arrow DLL 为 /MD，/MT 与 /MD obj 不能混链
+cmake_policy(SET CMP0091 NEW)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(NOT CMAKE_BUILD_TYPE)
@@ -11,17 +15,17 @@ endif()
 # 公共源（平台无关）
 # ============================================================
 set(KLINE_COMMON_SOURCES
-  src/main.cpp src/AppState.cpp src/ChartView.cpp src/IndicatorCatalog.cpp
-  src/IndicatorManager.cpp src/KeyboardWizard.cpp src/Painter.cpp src/InputController.cpp
-  src/AppMenu.cpp src/AdjustFactorStore.cpp src/TdxDayLoader.cpp src/LocalDataLoader.cpp src/SymbolIndex.cpp
-  src/Blowfish.cpp src/CapitalStore.cpp src/CostDistribution.cpp
-  src/DrawCommand.cpp src/Renderer.cpp
-  src/kline_agg.cpp src/min_line.cpp src/min_cache.cpp
+  src/app/main.cpp src/app/AppState.cpp src/core/ChartView.cpp src/indicators/IndicatorCatalog.cpp
+  src/features/IndicatorManager.cpp src/ui/KeyboardWizard.cpp src/render/Painter.cpp src/ui/InputController.cpp
+  src/ui/AppMenu.cpp src/data/AdjustFactorStore.cpp src/data/TdxDayLoader.cpp src/data/LocalDataLoader.cpp src/data/SymbolIndex.cpp
+  src/data/Blowfish.cpp src/data/CapitalStore.cpp src/features/CostDistribution.cpp
+  src/core/DrawCommand.cpp src/render/Renderer.cpp
+  src/core/kline_agg.cpp src/data/min_line.cpp src/data/min_cache.cpp src/data/min_parquet.cpp
   src/chan/chan_common.cpp src/chan/chan_config.cpp src/chan/chan_klc.cpp src/chan/chan_bi.cpp
   src/chan/chan_bilist.cpp src/chan/chan_klinelist.cpp src/chan/chan.cpp
   src/chan/chan_render.cpp src/chan/chan_manager.cpp
-  src/formula_host/FormulaHost.cpp src/formula_host/FormulaDepCache.cpp src/FormulaManager.cpp
-  src/dsl/Lexer.cpp src/dsl/Parser.cpp src/dsl/Binder.cpp src/dsl/Evaluator.cpp src/dsl/UserFormula.cpp
+  src/formula/host/FormulaHost.cpp src/formula/host/FormulaDepCache.cpp src/formula/FormulaManager.cpp
+  src/formula/dsl/Lexer.cpp src/formula/dsl/Parser.cpp src/formula/dsl/Binder.cpp src/formula/dsl/Evaluator.cpp src/formula/dsl/UserFormula.cpp
   src/indicators/fiv_ts/csv.cpp src/indicators/fiv_ts/fiv_ts_indicator.cpp
   src/indicators/fiv_ts/fiv_ts_adapters.cpp src/indicators/fiv_ts/fiv_ts_atr.cpp
   src/indicators/fiv_ts/fiv_ts_boll.cpp src/indicators/fiv_ts/fiv_ts_chop.cpp
@@ -63,13 +67,37 @@ endif()
 
 add_executable(kline ${KLINE_COMMON_SOURCES} ${KLINE_PLATFORM_SOURCES})
 
-target_include_directories(kline PRIVATE src src/chan src/indicators/fiv_ts)
+# 可执行文件与随附 DLL 统一输出到 build/bin（与 build/build.bat 约定一致）
+set_target_properties(kline PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/build/bin")
+
+target_include_directories(kline PRIVATE src src/app src/core src/data src/render src/ui src/features src/indicators src/formula src/chan src/indicators/fiv_ts)
 target_compile_definitions(kline PRIVATE UNICODE _UNICODE NOMINMAX _USE_MATH_DEFINES)
+
+# min_parquet.cpp 用 Arrow C++（需 C++20）；其余 TU 保持 C++17
+set_source_files_properties(src/data/min_parquet.cpp PROPERTIES CXX_STANDARD 20)
+if(WIN32 AND MSVC)
+  set(PYARROW_DIR "C:/Users/Administrator/miniconda3/Lib/site-packages/pyarrow")
+  target_include_directories(kline PRIVATE "${PYARROW_DIR}/include")
+  target_link_directories(kline PRIVATE "${PYARROW_DIR}")
+  target_link_libraries(kline PRIVATE arrow parquet)
+  # 随 exe 打包 Arrow DLL + 改名 msvcp140 + VC 运行库（便携）
+  set(VCRT_DIR "C:/Users/Administrator/miniconda3/Library/bin")
+  file(GLOB PYARROW_DLLS "${PYARROW_DIR}/*.dll")
+  add_custom_command(TARGET kline POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy ${PYARROW_DLLS} "$<TARGET_FILE_DIR:kline>"
+    COMMAND ${CMAKE_COMMAND} -E copy "${PYARROW_DIR}.libs/msvcp140-2a7008da6f9aae43c7a434835dcaf31e.dll" "$<TARGET_FILE_DIR:kline>"
+    COMMAND ${CMAKE_COMMAND} -E copy "${VCRT_DIR}/vcruntime140.dll" "$<TARGET_FILE_DIR:kline>"
+    COMMAND ${CMAKE_COMMAND} -E copy "${VCRT_DIR}/vcruntime140_1.dll" "$<TARGET_FILE_DIR:kline>"
+    COMMAND ${CMAKE_COMMAND} -E copy "${VCRT_DIR}/msvcp140.dll" "$<TARGET_FILE_DIR:kline>"
+    COMMAND ${CMAKE_COMMAND} -E copy "${VCRT_DIR}/concrt140.dll" "$<TARGET_FILE_DIR:kline>"
+    COMMENT "Bundling Arrow DLLs + VC runtime")
+endif()
 
 if(WIN32)
   target_link_libraries(kline PRIVATE ${KLINE_PLATFORM_LIBS})
   if(MSVC)
-    target_link_options(kline PRIVATE /SUBSYSTEM:WINDOWS /ENTRY:wWinMainCRTStartup)
+    # /STACK:67108864：缠论递归在百万级 bar 上会溢出默认 1MB 栈（与 build.bat 对齐）
+    target_link_options(kline PRIVATE /SUBSYSTEM:WINDOWS /ENTRY:wWinMainCRTStartup /STACK:67108864)
   else()
     # wWinMain + GUI 子系统；静态链接避免依赖同机上 ABI 不兼容的 libstdc++-6.dll
     target_link_options(kline PRIVATE -municode -mwindows -static-libstdc++ -static-libgcc)

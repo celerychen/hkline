@@ -1,7 +1,7 @@
 #include "chan_manager.h"
 
 #include "chan.h"
-#include "../TdxDayLoader.h"
+#include "../data/TdxDayLoader.h"
 
 namespace chan_manager {
 

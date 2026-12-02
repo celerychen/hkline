@@ -9,8 +9,8 @@
   本脚本会断言这一点，防止提取偏了却看不出来。
 
 用法：
-  python _tools/gen_blowfish_tables.py            # 写到 src/BlowfishTables.h
-  python _tools/gen_blowfish_tables.py --check    # 只校验，不写文件
+  python tools/gen_blowfish_tables.py            # 写到 src/BlowfishTables.h
+  python tools/gen_blowfish_tables.py --check    # 只校验，不写文件
 """
 import argparse
 import os
@@ -65,7 +65,7 @@ def read_tables(exe_path):
 
 def render(p_values, s_values):
     lines = []
-    lines.append('// 本文件由 _tools/gen_blowfish_tables.py 自动生成，请勿手改。')
+    lines.append('// 本文件由 tools/gen_blowfish_tables.py 自动生成，请勿手改。')
     lines.append('// 数据来源：%s  VA 0x%X（P，18 个）/ 0x%X（S，4×256 个）' % (EXE, VA_P, VA_S))
     lines.append('// 实测为标准 Blowfish 的 π 派生常量（P[0]=0x243f6a88, S[0][0]=0xd1310ba6）。')
     lines.append('#pragma once')

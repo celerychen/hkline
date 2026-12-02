@@ -5,7 +5,7 @@ try:
 except Exception:
     pass
 
-p = r"C:\new_tdx64_reversed\_tools\analyze_more.json"
+p = r"C:\new_tdx64_reversed\tools\analyze_more.json"
 d = json.load(open(p, encoding="utf-8"))
 
 print("TOP KEYS:", list(d.keys()))
