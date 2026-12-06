@@ -24,6 +24,8 @@
 #include "IndicatorManager.h"
 #include "KeyboardWizard.h"
 #include "Painter.h"
+#include "fiv_ts_dmi.h"
+#include "fiv_ts_smoother.h"
 #include "InputController.h"
 #include "AppMenu.h"
 #include "IndicatorCatalog.h"
@@ -1109,6 +1111,68 @@ static int RunApp() {
         printf("[choice] ok=%d index=%d\n", ok ? 1 : 0, choice);
         state.renderer().Shutdown();
         return 0;
+    }
+
+    // 诊断：核对 DMI 参数面板在不同平滑类型下的可见参数（条件显示）
+    if (ParseFlag(L"--probe-dmi-params")) {
+        const int idx = indicator_catalog::FindByCode(L"DMI");
+        if (idx < 0) {
+            printf("[dmi-params] 未找到 DMI\n");
+            state.renderer().Shutdown();
+            return 0;
+        }
+        indicator_manager::EnsureParams(state);
+        const auto& schema = indicator_catalog::ParamSchema(idx);
+        int enum_idx = -1;
+        for (size_t i = 0; i < schema.size(); ++i)
+            if (schema[(size_t)i].type == indicator_catalog::ParamType::Enum) enum_idx = (int)i;
+        for (const wchar_t* type : {L"MA", L"EMA", L"IIR", L"ONE_EURO", L"JMA"}) {
+            if (enum_idx >= 0)
+                indicator_manager::SetSlotEnum(state, idx, enum_idx, type);
+            const auto& set = state.indicator_params[(size_t)idx];
+            std::wstring shown;
+            for (size_t i = 0; i < schema.size() && i < set.slots.size(); ++i) {
+                if (!indicator_catalog::ParamVisible(idx, set, i)) continue;
+                if (!shown.empty()) shown += L", ";
+                shown += schema[i].name;
+            }
+            printf("[dmi-params] %-9s 可见参数: %s\n",
+                   plat::WideToUtf8(type).c_str(), plat::WideToUtf8(shown).c_str());
+        }
+        printf("[dmi-params] 标题: %s\n",
+               plat::WideToUtf8(indicator_catalog::ParamTitle(
+                   idx, state.indicator_params[(size_t)idx])).c_str());
+        state.renderer().Shutdown();
+        return 0;
+    }
+
+    // 诊断：核对 DMI 的平滑类型（不同类型应给出不同 ADX；MA 必须与旧版一致）
+    {
+        std::string smooth_type;
+        if (ParseAsciiArg(L"--probe-dmi", smooth_type) && !smooth_type.empty()) {
+            auto md = state.LockMarketData();
+            std::vector<float> hi, lo, cl;
+            if (md) {
+                for (const auto& b : md->bars) {
+                    hi.push_back(b.high);
+                    lo.push_back(b.low);
+                    cl.push_back(b.close);
+                }
+            }
+            const DmiResult r = compute_dmi(hi, lo, cl, 14, 6,
+                                            fivts_smooth::ParseKind(smooth_type), 0.05f, 0.f);
+            printf("[dmi] smooth_type=%s bars=%zu\n", smooth_type.c_str(), cl.size());
+            int printed = 0;
+            for (size_t i = r.adx.size(); i > 0 && printed < 5; --i) {
+                const size_t k = i - 1;
+                if (!(r.adx[k] == r.adx[k])) continue;      // 跳过 NaN
+                printf("[dmi]   adx[%zu]=%.4f adxr=%.4f pdi=%.2f mdi=%.2f\n",
+                       k, r.adx[k], r.adxr[k], r.pdi[k], r.mdi[k]);
+                ++printed;
+            }
+            state.renderer().Shutdown();
+            return 0;
+        }
     }
 
     // 诊断：导出指标目录树（分类 -> 组 -> 指标），用于核对菜单结构而无需开窗口

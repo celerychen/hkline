@@ -17,6 +17,7 @@
 #include "fiv_ts_boll.h"
 #include "fiv_ts_chop.h"
 #include "fiv_ts_dmi.h"
+#include "fiv_ts_smoother.h"
 #include "fiv_ts_dmx.h"
 #include "fiv_ts_donchian.h"
 #include "fiv_ts_ema.h"
@@ -313,7 +314,12 @@ public:
         fivts::Table t; t.add_close(f);
         const int n = p.get_int("n", 14);
         const int m = p.get_int("m", 6);
-        const DmiResult r = compute_dmi(f.high, f.low, f.close, n, m);
+        // 平滑类型决定「DX → ADX」那一步的均线口径（默认 MA，与旧行为一致）
+        const std::string smooth_type = p.get_str("smooth_type", "MA");
+        const float beta  = p.get_float("beta", 0.05f);
+        const float phase = p.get_float("phase", 0.f);
+        const DmiResult r = compute_dmi(f.high, f.low, f.close, n, m,
+                                        fivts_smooth::ParseKind(smooth_type), beta, phase);
         t.add("PDI",  r.pdi);
         t.add("MDI",  r.mdi);
         t.add("ADX",  r.adx);

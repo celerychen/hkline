@@ -168,6 +168,17 @@ std::vector<ParamSpec> MakeSchema(int index) {
     } else if (code == L"DMI") {
         schema.push_back(MakeInt(L"方向周期", "n", 14.f, 2.f, 500.f));
         schema.push_back(MakeInt(L"平滑周期", "m", 6.f, 2.f, 500.f));
+        // 平滑类型：只作用于「DX → ADX」这一步，候选与指标库的均线因子一致
+        // （默认 MA = m 根等权均值，与旧行为完全一致；EMA 起算点更早，ADX 会更早出现）
+        schema.push_back(MakeEnum(L"平滑类型", "smooth_type",
+                                  {L"MA", L"EMA", L"IIR", L"ONE_EURO", L"JMA"}, L"MA"));
+        // beta 只在 IIR / ONE_EURO 下生效，phase 只在 JMA 下生效（与 MACD 同一套条件显示）
+        schema.push_back(MakeFloat(L"beta", "beta", 0.05f, 0.f, 0.99f, 0.01f));
+        schema.back().visible_when_key = "smooth_type";
+        schema.back().visible_when_values = {L"IIR", L"ONE_EURO"};
+        schema.push_back(MakeFloat(L"phase", "phase", 0.f, -100.f, 100.f, 1.f));
+        schema.back().visible_when_key = "smooth_type";
+        schema.back().visible_when_values = {L"JMA"};
     } else if (code == L"MACD") {
         schema.push_back(MakeInt(L"快线", "fast", 12.f, 1.f, 500.f));
         schema.push_back(MakeInt(L"慢线", "slow", 26.f, 1.f, 500.f));
@@ -1013,6 +1024,9 @@ std::string SelfCheck() {
         { "DONCHIAN",      "window",        "20" },
         { "DMI",           "n",             "14" },
         { "DMI",           "m",             "6" },
+        { "DMI",           "smooth_type",   "MA" },
+        { "DMI",           "beta",          "0.05" },
+        { "DMI",           "phase",         "0" },
         { "MACD",          "fast",          "12" },
         { "MACD",          "slow",          "26" },
         { "MACD",          "signal",        "9" },
