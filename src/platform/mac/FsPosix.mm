@@ -189,7 +189,13 @@ bool PickChoice(const std::wstring& title, const std::vector<std::wstring>& opti
             [item release];
         }
 
-        KLineChoiceTarget* target = [[[KLineChoiceTarget alloc] init] autorelease];
+        // target 必须活得比菜单久：NSMenuItem.target 是 assign（不持有），
+        // 而 popUpMenuPositioningItem 会跑事件循环，期间 autorelease pool 会被排空 ——
+        // 用 autorelease 的话 target 在菜单还开着时就已释放，点菜单项等于发给野指针，
+        // 表现就是「选了但什么都没变」。这里用 static 单例，与 AppMenuMac 的 g_target 同款。
+        static KLineChoiceTarget* g_choice_target = nil;
+        if (g_choice_target == nil) g_choice_target = [[KLineChoiceTarget alloc] init];
+        KLineChoiceTarget* target = g_choice_target;
         target->selected = -1;
         for (NSInteger i = 2; i < (NSInteger)[menu itemArray].count; ++i) {
             NSMenuItem* item = [[menu itemArray] objectAtIndex:(NSUInteger)i];
@@ -198,8 +204,9 @@ bool PickChoice(const std::wstring& title, const std::vector<std::wstring>& opti
         }
 
         if (std::getenv("KLINE_UI_SMOKE") != nullptr) {
-            // 冒烟：不弹菜单，直接选第一项，避免打扰用户
-            target->selected = 0;
+            // 冒烟：不弹菜单，但走完整的 target/action 分发（等价于用户点第一项），
+            // 这样能验证「点菜单项 → 记录选择」链路，而不是直接赋值骗过自己。
+            [menu performActionForItemAtIndex:2];
         } else {
             NSPoint at = [NSEvent mouseLocation];   // 屏幕坐标，与 GetCursorPos 同口径
             [menu popUpMenuPositioningItem:nil atLocation:at inView:nil];

@@ -693,6 +693,29 @@ static int RunApp() {
                state.period, n_diag, first_t, last_t);
     }
 
+    // 诊断：模拟「从参数面板选择平滑类型」并出图，用于区分
+    // 「参数没传到计算」与「UI 选择没生效」这两类问题。
+    {
+        std::string sim_type;
+        if (ParseAsciiArg(L"--sim-smooth", sim_type) && !sim_type.empty()) {
+            const int idx = indicator_catalog::FindByCode(L"DMI");
+            if (idx >= 0) {
+                indicator_manager::EnsureParams(state);
+                const auto& schema = indicator_catalog::ParamSchema(idx);
+                int enum_idx = -1;
+                for (size_t i = 0; i < schema.size(); ++i)
+                    if (schema[(size_t)i].type == indicator_catalog::ParamType::Enum)
+                        enum_idx = (int)i;
+                if (enum_idx >= 0) {
+                    indicator_manager::SetSlotEnum(state, idx, enum_idx,
+                                                   plat::Utf8ToWide(sim_type));
+                    printf("[sim-smooth] set DMI smooth_type=%s enum_idx=%d\n",
+                           sim_type.c_str(), enum_idx);
+                }
+            }
+        }
+    }
+
     // 参数面板默认聚焦当前主图指标（MA）
     state.param_panel_catalog = !state.overlays.empty() ? state.overlays[0].catalog
                               : (state.sub_panes.empty() ? -1 : state.sub_panes[0].catalog);
