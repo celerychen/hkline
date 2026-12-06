@@ -20,13 +20,6 @@
 
 namespace input_controller {
 namespace {
-// macOS 可能对同一次右键操作投递多个 MouseUp/MouseMove（菜单弹出/关闭时尤甚）。
-// Windows 的 WM_RBUTTONUP 只会来一次，这里用一次性闸门保证「缩放」与「菜单」互斥且只触发一次。
-bool g_right_action_pending = false;
-bool g_right_menu_open = false;
-// 右键动作完成后 400ms 内忽略滚轮/双击/左键按下：吞掉触控板轻触与菜单关闭的杂散事件
-std::chrono::steady_clock::time_point g_right_done_at{};
-
 void VZoomRange(float top, float bottom, float vmin, float vmax,
                 float y_anchor, float factor, float& out_min, float& out_max) {
     float range = vmax - vmin;
@@ -423,7 +416,9 @@ intptr_t HandleEvent(const plat::Event& e) {
     }
 
     case plat::Event::MouseWheel: {
-        const float factor = e.wheel > 0.f ? 1.15f : 1.f / 1.15f;
+        // e.wheel 是「滚轮格数」（鼠标一格 = 1；触控板已按像素归一化）。
+        // 用 pow 连续缩放：触控板的多事件滑动变平滑，鼠标一格仍是 15%（与 Windows 一致）。
+        const float factor = std::pow(1.15f, e.wheel);
         if (e.ctrl) {
             if (!state.sub_rects.empty() && e.y >= (int)state.sub_rects[0].top) {
                 for (size_t i = 0; i < state.sub_rects.size(); ++i) {

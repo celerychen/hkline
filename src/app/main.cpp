@@ -1042,6 +1042,12 @@ static int RunApp() {
     // 「事件 → SwitchSymbol → InvalidateWindow → drawRect 直绘 → 画面更新」整条链路。
     // headless 的 --keys 验证不到这条链路（dump 模式 hwnd 为空，重绘请求直接被丢掉）。
     {
+        int close_after_ms = 0;
+        if (ParseIntArg(L"--ui-auto-close", close_after_ms) && close_after_ms > 0) {
+            extern void MacRunAfter(std::function<void()> fn, double seconds);
+            extern void MacCloseMainWindow();
+            MacRunAfter([]() { MacCloseMainWindow(); }, (double)close_after_ms / 1000.0);
+        }
         std::string code;
         if (ParseAsciiArg(L"--ui-auto-switch", code) && !code.empty()) {
             int delay_ms = 3000;
@@ -1069,6 +1075,17 @@ static int RunApp() {
 
     // 菜单栏：数据 / 指标 / AI模型（指标项勾选状态随指标增删自动同步）
     app_menu::Build(state, window->NativeInstance(), state.hwnd);
+
+#ifdef __APPLE__
+    {
+        extern int MacProbeWindowConfig();
+        if (ParseFlag(L"--probe-window")) {
+            const int rc = MacProbeWindowConfig();
+            state.renderer().Shutdown();
+            return rc;
+        }
+    }
+#endif
 
     window->Show();
 

@@ -1,6 +1,7 @@
 #include "platform/IWindow.h"
 #include "platform/fs_util.h"
 #include "MacViewBridge.h"
+#include "CapitalStore.h"
 
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
@@ -38,10 +39,14 @@
         renderFn = nullptr;
         needsRender = NO;
         inDraw = NO;
-        trackingArea = [[NSTrackingArea alloc] initWithRect:frame
-                                                    options:(NSTrackingMouseMoved | NSTrackingActiveAlways)
-                                                      owner:self
-                                                   userInfo:nil];
+        // NSTrackingInVisibleRect：跟踪区自动跟随视图尺寸（窗口 resize 后仍有效）。
+        // 固定 frame 的写法在窗口放大后，新增区域收不到鼠标移动事件。
+        trackingArea = [[NSTrackingArea alloc]
+            initWithRect:NSZeroRect
+                 options:(NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited |
+                          NSTrackingActiveAlways | NSTrackingInVisibleRect)
+                   owner:self
+                userInfo:nil];
         [self addTrackingArea:trackingArea];
     }
     return self;
@@ -51,6 +56,19 @@
     if (presentedImage) CGImageRelease(presentedImage);
     if (trackingArea) [self removeTrackingArea:trackingArea];
     [super dealloc];
+}
+
+// 系统在视图尺寸/位置变化时调用：重建跟踪区，保证整个可见区域都能收到 mouseMoved
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    if (trackingArea) { [self removeTrackingArea:trackingArea]; [trackingArea release]; }
+    trackingArea = [[NSTrackingArea alloc]
+        initWithRect:NSZeroRect
+             options:(NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited |
+                      NSTrackingActiveAlways | NSTrackingInVisibleRect)
+               owner:self
+            userInfo:nil];
+    [self addTrackingArea:trackingArea];
 }
 
 - (void)present:(CGImageRef)image {
@@ -139,7 +157,9 @@ static void FillModifiers(plat::Event& e, NSEvent* event) {
     e.type = plat::Event::MouseWheel;
     const NSPoint p = PointInView(event, self);
     e.x = (int)p.x; e.y = (int)p.y;
-    e.wheel = (float)(dy / 120.0);
+    // 归一化成「滚轮格数」：鼠标一格 = 1 格；触控板 delta 是像素级，
+    // 一次双指滑动会产生几十个事件，若不归一化就会 1.15^n 立刻缩到极限。
+    e.wheel = [event hasPreciseScrollingDeltas] ? (float)(dy / 60.0) : (float)dy;
     FillModifiers(e, event);
     Dispatch(handler, e);
 }
@@ -215,6 +235,21 @@ static void FillModifiers(plat::Event& e, NSEvent* event) {
 }
 
 - (BOOL)acceptsFirstResponder { return YES; }
+@end
+
+// 应用级 delegate：对齐 Windows 的 WM_DESTROY → PostQuitMessage 语义。
+@interface KLineAppDelegate : NSObject <NSApplicationDelegate>
+@end
+
+@implementation KLineAppDelegate
+// 关掉最后一个窗口即退出（Windows 关窗就是退出进程）
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication*)sender {
+    return YES;
+}
+// Cmd+Q 不经过 windowShouldClose，股本库脏数据必须在这里落盘
+- (void)applicationWillTerminate:(NSNotification*)notification {
+    capital_store::FlushIfDirty();
+}
 @end
 
 @interface KLineWindowDelegate : NSObject <NSWindowDelegate>
@@ -310,6 +345,10 @@ public:
             window_.initialFirstResponder = view_;   // 方向键等按键直接进我们的视图
             delegate_ = [[KLineWindowDelegate alloc] init];
             window_.delegate = delegate_;
+            if (NSApp.delegate == nil) NSApp.delegate = [[KLineAppDelegate alloc] init];
+            // NSTrackingMouseMoved 依赖窗口开启鼠标移动事件，否则 mouseMoved: 不会派发，
+            // 表现为十字光标不跟随鼠标、悬停价格轴不换缩放光标。
+            window_.acceptsMouseMovedEvents = YES;
             [window_ center];
             // 调试用：KLINE_UI_SHOT=1 时打印主窗口号，便于 screencapture -l<id> 截图
             if (std::getenv("KLINE_UI_SHOT") != nullptr) {
@@ -438,5 +477,50 @@ int MacProbeRepaintPath() {
         printf("[repaint-probe] InvalidateWindow 出帧=%d  系统主动重绘出帧=%d  => %s\n",
                after_invalidate, after_system, rc == 0 ? "PASS" : "FAIL");
         return rc;
+    }
+}
+
+// 诊断：核对窗口级配置。这些配置都对应 Windows 的既有行为，
+// 缺任何一个都会表现成"某个交互没反应"（十字光标不跟随 / 关窗不退出 / 悬停不换光标）。
+// 诊断/自动化：关闭主窗口（验证 applicationShouldTerminateAfterLastWindowClosed 生效）
+void MacCloseMainWindow() {
+    @autoreleasepool {
+        for (NSWindow* w in [NSApp windows]) {
+            if ([w.contentView isKindOfClass:[KLineMacView class]]) { [w close]; return; }
+        }
+    }
+}
+
+int MacProbeWindowConfig() {
+    @autoreleasepool {
+        NSWindow* found = nil;
+        for (NSWindow* w in [NSApp windows]) {
+            if ([w.contentView isKindOfClass:[KLineMacView class]]) { found = w; break; }
+        }
+        const bool has_app_delegate = (NSApp.delegate != nil);
+        bool terminate_on_close = false;
+        if (has_app_delegate &&
+            [NSApp.delegate respondsToSelector:
+                @selector(applicationShouldTerminateAfterLastWindowClosed:)]) {
+            terminate_on_close =
+                [NSApp.delegate applicationShouldTerminateAfterLastWindowClosed:NSApp] ? true : false;
+        }
+        const bool accepts_moved = (found != nil) && found.acceptsMouseMovedEvents;
+        NSInteger areas = 0;
+        bool in_visible_rect = false;
+        if (found != nil && found.contentView != nil) {
+            for (NSTrackingArea* ta in found.contentView.trackingAreas) {
+                ++areas;
+                if ((ta.options & NSTrackingInVisibleRect) != 0) in_visible_rect = true;
+            }
+        }
+        printf("[window-probe] appDelegate=%d terminateOnClose=%d acceptsMouseMoved=%d"
+               " trackingAreas=%ld inVisibleRect=%d\n",
+               has_app_delegate ? 1 : 0, terminate_on_close ? 1 : 0,
+               accepts_moved ? 1 : 0, (long)areas, in_visible_rect ? 1 : 0);
+        const bool ok = has_app_delegate && terminate_on_close && accepts_moved &&
+                        areas > 0 && in_visible_rect;
+        printf("[window-probe] %s\n", ok ? "PASS" : "FAIL");
+        return ok ? 0 : 1;
     }
 }
