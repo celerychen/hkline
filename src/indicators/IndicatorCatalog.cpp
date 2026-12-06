@@ -148,8 +148,12 @@ std::vector<ParamSpec> MakeSchema(int index) {
     const std::wstring code = kEntries[index].code;
     std::vector<ParamSpec> schema;
 
-    if (code == L"MA" || code == L"EMA" || code == L"RSI" || code == L"VOL" ||
-        code == L"HSL" || code == L"AMO") {
+    if (code == L"VOL") {
+        // 成交量默认只要 3 根均线（5 / 60 / 120）：原来 5 根会把副图挤满，
+        // 且 10/20/30 与 5/60 的区间高度重叠，信息冗余。
+        schema.push_back(MakePeriodList(L"周期", "periods", {5, 60, 120}, 10));
+    } else if (code == L"MA" || code == L"EMA" || code == L"RSI" ||
+               code == L"HSL" || code == L"AMO") {
         schema.push_back(MakePeriodList(L"周期", "periods", {5, 10, 20, 30, 60}, 10));
     } else if (code == L"IIR") {
         schema.push_back(MakePeriodList(L"周期", "periods", {5, 10, 20, 30, 60}, 10));
@@ -1041,7 +1045,7 @@ std::string SelfCheck() {
         { "MA_SLOPE",      "ma_type",       "MA" },
         { "MA_SLOPE",      "beta",          "0.25" },
         { "MA_SLOPE",      "phase",         "0" },
-        { "VOL",           "periods",       "5,10,20,30,60" },
+        { "VOL",           "periods",       "5,60,120" },
         { "HSL",           "periods",       "5,10,20,30,60" },
         { "AMO",           "periods",       "5,10,20,30,60" },
         { "YZ_VOLATILITY", "window",        "20" },
