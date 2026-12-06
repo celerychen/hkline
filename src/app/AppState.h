@@ -279,7 +279,7 @@ public:
 
     // 筹码分布（CYQ）状态：开关 + 缓存（symbol 切换时由 IndicatorManager 重算）
     struct CostState {
-        bool enabled = false;                          // 开关（键盘精灵 CYQ 命令）
+        bool enabled = false;                          // 开关（键盘精灵 CMF 命令）
         cost_distribution::CostResult cache;           // 当前 (symbol, as_of) 的分布结果
         cost_distribution::CostDistribution impl;      // 保留实例：供按任意价（光标价）算获利比例
         std::string cached_symbol;                     // 失效判据：symbol 变了就重算

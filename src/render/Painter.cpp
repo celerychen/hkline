@@ -1425,6 +1425,9 @@ static void BuildFrame(AppState& state, const MarketData& md,
                 // 用户公式（DSL）
                 row = item.name + L"   [公式]";
                 if (item.uf_main) row += L"   [主图]";
+            } else if (item.kind == 3) {
+                // 命令开关（CMF 筹码分布 / CHAN 缠论标注）
+                row = item.name + L"   [开关]   " + item.abbrev;
             } else {
                 const indicator_catalog::Entry& entry = indicator_catalog::At(item.index);
                 row = std::wstring(entry.code) + L"   " + entry.name;

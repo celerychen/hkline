@@ -17,6 +17,26 @@ using PaletteEntry = AppState::PaletteEntry;
 void Rebuild(AppState& state) {
     state.palette_matches.clear();
 
+    // 命令词（CMF / CHAN）先给一条候选：否则输入完整命令时列表为空、面板显示
+    // 「（无匹配指标/标的/公式）」，用户会以为没生效。kind = 3 表示命令开关。
+    {
+        struct CmdWord { const wchar_t* text; const wchar_t* name; int id; };
+        static const CmdWord kCmds[] = {
+            { L"CMF",  L"筹码分布", 0 },
+            { L"CHAN", L"缠论标注", 1 },
+        };
+        for (const CmdWord& c : kCmds) {
+            if (state.palette_text != c.text) continue;
+            PaletteEntry item;
+            item.kind   = 3;
+            item.index  = c.id;
+            item.name   = c.name;
+            item.abbrev = c.text;
+            state.palette_matches.push_back(std::move(item));
+            break;
+        }
+    }
+
     const std::vector<int> symbols = symbol_index::Search(state.palette_text, 40);
     for (int index : symbols) {
         const symbol_index::SymbolEntry& entry = symbol_index::Entries()[(size_t)index];
@@ -101,8 +121,9 @@ void PaletteRefresh(AppState& state) {
 }
 
 void PaletteConfirm(AppState& state) {
-    // 命令式开关：输入 CYQ 回车 -> 切换筹码分布（主图附加层，非 catalog 指标）
-    if (state.palette_text == L"CYQ") {
+    // 命令式开关：输入 CMF 回车 -> 切换筹码分布（主图附加层，非 catalog 指标）
+    // （原快捷键是 CYQ，按用户要求改为 CMF）
+    if (state.palette_text == L"CMF") {
         state.cost.enabled = !state.cost.enabled;
         indicator_manager::RebuildCost(state);
         // 筹码开关改变绘图区右界：保持可见根数 + 最新一根贴右边缘，重排 K 线向左压缩；

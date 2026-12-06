@@ -292,7 +292,7 @@ out.ratio = Σ out.dist / Σ 主分布
 - 缩放：滚轮、`↑/↓` —— 走 `ZoomKeepingCursor`
 - 平移：拖拽 `PanByPixels`
 - 框选缩放：`ZoomToIndexRange`
-- 键盘精灵 `CYQ` 开关、切换股票
+- 键盘精灵 `CMF` 开关、切换股票
 
 **缩放保持光标停在同一根 K 线**（通达信行为）：
 
@@ -375,6 +375,6 @@ kline.exe ... --cursor 20 --zoom 3                     # 定位后再放大 3 �
 | `src/IndicatorManager.cpp` | `RebuildCost`：取 as_of / 可见轴 / 窗格像素，管缓存键与首根规则 |
 | `src/InputController.cpp` | 光标、缩放（`ZoomKeepingCursor`）、平移后触发重算 |
 | `src/Painter.cpp` | `DrawCostDistribution` + 底部统计 + 面板布局 |
-| `src/KeyboardWizard.cpp` | 键盘精灵 `CYQ` 开关 |
+| `src/KeyboardWizard.cpp` | 键盘精灵 `CMF` 开关 |
 | `src/main.cpp` | `--cursor N` / `--zoom N` / `--dump` 离屏验证入口 |
 | `tests/cost_*.cpp`、`python/make_cost_html.py` | 验证与可视化 |
