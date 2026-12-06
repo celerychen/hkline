@@ -1185,6 +1185,18 @@ static int RunApp() {
             const DmiResult r = compute_dmi(hi, lo, cl, 14, 6,
                                             fivts_smooth::ParseKind(smooth_type), 0.05f, 0.f);
             printf("[dmi] smooth_type=%s bars=%zu\n", smooth_type.c_str(), cl.size());
+            // 波动度：相邻有效点一阶差分的平均绝对值（越小越平滑）
+            auto roughness = [](const std::vector<float>& v) {
+                double sum = 0.0; int n = 0;
+                for (size_t i = 1; i < v.size(); ++i) {
+                    if (!(v[i] == v[i]) || !(v[i - 1] == v[i - 1])) continue;
+                    sum += std::fabs((double)v[i] - (double)v[i - 1]);
+                    ++n;
+                }
+                return n > 0 ? sum / n : 0.0;
+            };
+            printf("[dmi] 波动度 PDI=%.4f MDI=%.4f ADX=%.4f ADXR=%.4f\n",
+                   roughness(r.pdi), roughness(r.mdi), roughness(r.adx), roughness(r.adxr));
             int printed = 0;
             for (size_t i = r.adx.size(); i > 0 && printed < 5; --i) {
                 const size_t k = i - 1;
