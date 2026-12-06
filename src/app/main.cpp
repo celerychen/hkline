@@ -909,6 +909,41 @@ static int RunApp() {
         }
     }
 
+    // 无界面验证：直绘路径与离屏路径的像素等价校验（macOS 专用诊断）
+    {
+        int vw = 0, vh = 0;
+        if (ParseIntArg(L"--verify-direct", vw) && vw > 0) {
+            ParseIntArg(L"--verify-direct-h", vh);
+            if (vh <= 0) vh = state.client_h;
+            state.client_w = vw;
+            state.client_h = vh;
+            indicator_manager::LayoutPanes(state, vw, vh);
+            state.view().SetViewport(vw, vh);
+#ifdef __APPLE__
+            extern int MacVerifyDirectRender(AppState&, unsigned int, unsigned int);
+            extern int MacBenchDirectRender(AppState&, unsigned int, unsigned int, int);
+            extern int MacProbeAppKitCTM();
+            if (ParseFlag(L"--probe-ctm")) {
+                const int rc = MacProbeAppKitCTM();
+                state.renderer().Shutdown();
+                return rc;
+            }
+            if (ParseFlag(L"--bench-direct")) {
+                const int rc = MacBenchDirectRender(state, (unsigned)vw, (unsigned)vh, 60);
+                state.renderer().Shutdown();
+                return rc;
+            }
+            const int rc = MacVerifyDirectRender(state, (unsigned)vw, (unsigned)vh);
+            state.renderer().Shutdown();
+            return rc;
+#else
+            printf("[direct-verify] 仅 macOS 支持该校验\n");
+            state.renderer().Shutdown();
+            return 0;
+#endif
+        }
+    }
+
     // 无界面验证：合成工具栏点击（日/周/月/季/年），检查按钮路径和聚合结果
     if (ParseFlag(L"--simperiod-click")) {
 #ifndef _WIN32

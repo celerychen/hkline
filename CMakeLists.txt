@@ -72,6 +72,7 @@ elseif(APPLE)
     src/platform/mac/RendererCoreGraphics.mm
     src/platform/mac/FsPosix.mm
     src/platform/mac/BackendFactoryMac.cpp
+    src/platform/mac/MacRenderProbe.mm
     src/ui/mac/InputControllerMac.cpp
     src/ui/mac/AppMenuMac.mm
     src/formula/mac/FormulaManagerMac.mm

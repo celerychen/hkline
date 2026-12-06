@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <string>
 
 @interface KLineMacView : NSView {
 @public
@@ -69,9 +70,19 @@
     if (needsRender && renderFn != nullptr && *renderFn) {
         needsRender = NO;
         inDraw = YES;
+        // 直绘：把当前窗口上下文交给渲染后端，由它直接画进窗口。
+        // 这样省掉「离屏位图 → CGImage → 全屏贴图」两次全屏拷贝，
+        // 与 Windows 的 D2D 直接画 HWND 保持同一量级。
+        CGContextRef ctx = [[NSGraphicsContext currentContext] CGContext];
+        MacSetDirectContext(ctx);
         (*renderFn)();
+        MacSetDirectContext(nullptr);
         inDraw = NO;
+        // 直绘已完成：清掉兜底用的旧图，避免后续无请求的 drawRect 贴回过期内容
+        if (presentedImage) { CGImageRelease(presentedImage); presentedImage = nullptr; }
+        return;                     // 直绘完成，无需再贴图
     }
+    // 兜底：没有直绘上下文时用上一帧的 CGImage（离屏模式/异常路径）
     if (!presentedImage) return;
     CGContextRef ctx = [[NSGraphicsContext currentContext] CGContext];
     CGContextSaveGState(ctx);
@@ -231,6 +242,38 @@ void MacViewPresent(NSView* view, CGImageRef image) {
     }
 }
 
+namespace {
+// 直绘目标上下文（视图 drawRect 期间有效；nullptr = 走离屏位图）。
+CGContextRef g_direct_ctx = nullptr;
+}  // namespace
+
+void MacSetDirectContext(CGContextRef ctx) { g_direct_ctx = ctx; }
+CGContextRef MacGetDirectContext() { return g_direct_ctx; }
+
+void MacRenderViaView(CGContextRef ctx, int width, int height,
+                      const std::function<void()>& drawFn) {
+    @autoreleasepool {
+        // 用 NSGraphicsContext 包装目标上下文，坐标系与 AppKit 视图上下文一致（y 向上）。
+        NSGraphicsContext* gctx = [NSGraphicsContext graphicsContextWithCGContext:ctx flipped:NO];
+        [NSGraphicsContext saveGraphicsState];
+        [NSGraphicsContext setCurrentContext:gctx];
+        KLineMacView* view = [[KLineMacView alloc] initWithFrame:NSMakeRect(0, 0, width, height)];
+        std::function<void()> fn = drawFn;
+        view->renderFn = &fn;
+        [view requestRender];
+        @try {
+            [view drawRect:NSMakeRect(0, 0, width, height)];
+        } @catch (NSException* ex) {
+            const char* reason = [[ex reason] UTF8String];
+            fprintf(stderr, "[view-probe] exception: %s\n", reason ? reason : "(unknown)");
+        }
+        [NSGraphicsContext restoreGraphicsState];
+        [view release];
+    }
+}
+
+
+
 namespace plat {
 
 class CocoaWindow : public IWindow {
@@ -292,6 +335,7 @@ public:
     void SetRenderCallback(std::function<void()> fn) override {
         render_fn_ = std::move(fn);
         view_->renderFn = &render_fn_;
+        [view_ requestRender];      // 首帧由视图在 drawRect 里直绘
     }
 
     void GetContentSize(int& out_w, int& out_h) const override {
