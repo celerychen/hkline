@@ -16,6 +16,7 @@
 #include "fiv_ts_atr.h"
 #include "fiv_ts_boll.h"
 #include "fiv_ts_chop.h"
+#include "fiv_ts_dmi.h"
 #include "fiv_ts_dmx.h"
 #include "fiv_ts_donchian.h"
 #include "fiv_ts_ema.h"
@@ -304,6 +305,23 @@ public:
     }
 };
 FIVTS_REGISTER("CHOP", ChopIndicator);
+
+class DmiIndicator : public fivts::Indicator {
+public:
+    const char* name() const override { return "DMI"; }
+    fivts::Table compute(const Frame& f, const fivts::Params& p) const override {
+        fivts::Table t; t.add_close(f);
+        const int n = p.get_int("n", 14);
+        const int m = p.get_int("m", 6);
+        const DmiResult r = compute_dmi(f.high, f.low, f.close, n, m);
+        t.add("PDI",  r.pdi);
+        t.add("MDI",  r.mdi);
+        t.add("ADX",  r.adx);
+        t.add("ADXR", r.adxr);
+        return t;
+    }
+};
+FIVTS_REGISTER("DMI", DmiIndicator);
 
 class DmxIndicator : public fivts::Indicator {
 public:

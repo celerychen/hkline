@@ -99,6 +99,9 @@ const Entry kEntries[] = {
     // 成交额 AMO：与 VOL 同构（StyleKind::Vol），首列涨红跌绿柱 + 涨柱空心，
     // 仅数据源从成交量(volume)换成成交额(amount)。键盘精灵敲 "AMO" 即可加载（与通达信一致）。
     { L"AMO",        L"成交额AMO",             Placement::SubPane, StyleKind::Vol },
+
+    // DMI 动向指标：+DI / -DI / ADX / ADXR 四条线，固定 0~100 量程（追加，不重排已有索引）
+    { L"DMI",        L"DMI动向指标",           Placement::SubPane, StyleKind::Ma },
 };
 const int kEntryCount = (int)(sizeof(kEntries) / sizeof(kEntries[0]));
 
@@ -122,13 +125,14 @@ const Group kGroups[] = {
     { L"HSL",           L"换手率HSL",          { 20 } },
     { L"SAR",           L"SAR抛物转向",        { 21 } },
     { L"AMO",           L"成交额AMO",          { 22 } },
+    { L"DMI",           L"DMI动向指标",        { 23 } },
 };
 const int kGroupCount = (int)(sizeof(kGroups) / sizeof(kGroups[0]));
 
 // ── 分类表（4 类，对齐 frontend/main.js:1369）──
 const Category kCategories[] = {
     { L"trend",    L"均线与趋势类", { 0, 1, 2, 16 } },
-    { L"momentum", L"动量与摆动类", { 3, 4, 5, 6 } },
+    { L"momentum", L"动量与摆动类", { 3, 4, 5, 6, 18 } },
     { L"channel",  L"通道与波动类", { 7, 8, 9, 15, 10, 11 } },   // 15=HSL 紧跟 VOL
     { L"pattern",  L"形态与统计类", { 12, 13, 14, 22 } },
 };
@@ -158,6 +162,9 @@ std::vector<ParamSpec> MakeSchema(int index) {
         schema.push_back(MakeFloat(L"标准差倍数", "std_dev", 2.f, 0.1f, 5.f, 0.1f));
     } else if (code == L"DONCHIAN") {
         schema.push_back(MakeInt(L"周期", "window", 20.f, 2.f, 500.f));
+    } else if (code == L"DMI") {
+        schema.push_back(MakeInt(L"方向周期", "n", 14.f, 2.f, 500.f));
+        schema.push_back(MakeInt(L"平滑周期", "m", 6.f, 2.f, 500.f));
     } else if (code == L"MACD") {
         schema.push_back(MakeInt(L"快线", "fast", 12.f, 1.f, 500.f));
         schema.push_back(MakeInt(L"慢线", "slow", 26.f, 1.f, 500.f));
@@ -926,7 +933,7 @@ bool Build(int index, const Frame& frame, const ParamSet& set,
     }
 
     // 量程与基线的约定（对齐参考前端 INDICATOR_WINDOWS 的 yAxis 配置）
-    if (code == L"RSI" || code == L"CHOP") {
+    if (code == L"RSI" || code == L"CHOP" || code == L"DMI") {
         out.fixed_range = true;          // 前端 min:0 max:100
         out.range_min = 0.f;
         out.range_max = 100.f;
@@ -971,6 +978,8 @@ std::string SelfCheck() {
         { "BOLL",          "period",        "20" },
         { "BOLL",          "std_dev",       "2" },
         { "DONCHIAN",      "window",        "20" },
+        { "DMI",           "n",             "14" },
+        { "DMI",           "m",             "6" },
         { "MACD",          "fast",          "12" },
         { "MACD",          "slow",          "26" },
         { "MACD",          "signal",        "9" },

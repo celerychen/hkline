@@ -6,6 +6,7 @@
 #include "FormulaManager.h"
 #include "IndicatorManager.h"
 #include "KeyboardWizard.h"
+#include "kline_agg.h"
 #include "LocalDataLoader.h"
 #include "Painter.h"
 #include "TdxDayLoader.h"
@@ -114,7 +115,11 @@ void OpenDataFolder(AppState& state) {
         if (!plat::FileExists(csv)) csv = AppState::GetExeDir() + "/data/sh000001_daily.csv";
         KLineSeries bars;
         if (LoadBaostockCsv(csv, bars)) {
-            state.PublishMarketData(std::move(bars));
+            state.daily_bars = bars;   // CSV 同样是日线；周/月/季/年需要它做聚合
+            kline_agg::Period p;
+            KLineSeries shown = kline_agg::PeriodOfIndex(state.period, p)
+                                    ? kline_agg::Aggregate(bars, p) : bars;
+            state.PublishMarketData(std::move(shown));
             indicator_manager::UpdateIndicators(state);
             indicator_manager::PrepareView(state);
             indicator_manager::RebuildCost(state);

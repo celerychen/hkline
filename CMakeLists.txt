@@ -35,7 +35,7 @@ set(KLINE_COMMON_SOURCES
   src/indicators/fiv_ts/csv.cpp src/indicators/fiv_ts/fiv_ts_indicator.cpp
   src/indicators/fiv_ts/fiv_ts_adapters.cpp src/indicators/fiv_ts/fiv_ts_atr.cpp
   src/indicators/fiv_ts/fiv_ts_boll.cpp src/indicators/fiv_ts/fiv_ts_chop.cpp
-  src/indicators/fiv_ts/fiv_ts_dmx.cpp src/indicators/fiv_ts/fiv_ts_donchian.cpp
+  src/indicators/fiv_ts/fiv_ts_dmi.cpp src/indicators/fiv_ts/fiv_ts_dmx.cpp src/indicators/fiv_ts/fiv_ts_donchian.cpp
   src/indicators/fiv_ts/fiv_ts_ema.cpp src/indicators/fiv_ts/fiv_ts_iir.cpp
   src/indicators/fiv_ts/fiv_ts_jma.cpp src/indicators/fiv_ts/fiv_ts_kdj.cpp
   src/indicators/fiv_ts/fiv_ts_ma.cpp src/indicators/fiv_ts/fiv_ts_ma_inverse.cpp

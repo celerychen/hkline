@@ -411,7 +411,7 @@ static int RunApp() {
         std::string adjmode_str;
         if (ParseAsciiArg(L"--adjmode", adjmode_str)) state.adjust_mode = std::atoi(adjmode_str.c_str());
     }
-    // headless 回归：--period 4|5|6|7|8 设定周期（4=日 5=周 6=月 7=季 8=年）
+    // headless 回归：--period 0..9 设定周期（0=1分 5=日 6=周 7=月 8=季 9=年）
     {
         int pv = 0;
         if (ParseIntArg(L"--period", pv) && pv >= 0 && pv < AppState::kPeriodCount) {
@@ -450,7 +450,13 @@ static int RunApp() {
         if (!plat::FileExists(csv_path))
             csv_path = AppState::GetExeDir() + "/data/sh000001_daily.csv";
         if (LoadBaostockCsv(csv_path, loaded) && !loaded.empty()) {
-            frame_ok = state.PublishMarketData(std::move(loaded));
+            // 本地 CSV 也是日线：必须缓存为 daily_bars，否则周/月/季/年按钮
+            // 在 ReloadPeriod() 里因 daily_bars.empty() 直接返回，表现为“点了没反应”。
+            state.daily_bars = loaded;
+            kline_agg::Period p;
+            KLineSeries shown = kline_agg::PeriodOfIndex(state.period, p)
+                                    ? kline_agg::Aggregate(loaded, p) : loaded;
+            frame_ok = state.PublishMarketData(std::move(shown));
             if (dump_mode) printf("[data] fallback csv: %s\n", csv_path.c_str());
         } else {
             indicator_manager::GenerateFakeData(state, 500);
@@ -673,6 +679,15 @@ static int RunApp() {
 
     indicator_manager::PrepareView(state);
 
+    if (dump_mode) {
+        auto md_diag = state.LockMarketData();
+        const size_t n_diag = md_diag ? md_diag->bars.size() : 0;
+        const long long first_t = (n_diag > 0) ? (long long)md_diag->bars.front().time : 0;
+        const long long last_t  = (n_diag > 0) ? (long long)md_diag->bars.back().time  : 0;
+        printf("[period] index=%d bars=%zu first=%lld last=%lld\n",
+               state.period, n_diag, first_t, last_t);
+    }
+
     // 参数面板默认聚焦当前主图指标（MA）
     state.param_panel_catalog = !state.overlays.empty() ? state.overlays[0].catalog
                               : (state.sub_panes.empty() ? -1 : state.sub_panes[0].catalog);
@@ -857,6 +872,65 @@ static int RunApp() {
             printf("[bench] zoom x%d = %.1f ms (%.2f ms/op)\n", bench, ms, ms / bench);
             return 0;
         }
+    }
+
+    // 纯绘制基准：只跑 Begin/DrawChart/End，不含 PNG/RAW 写盘
+    {
+        int frames = 0;
+        if (ParseIntArg(L"--bench-frame", frames) && frames > 0) {
+            int bw_i = state.client_w, bh_i = state.client_h;
+            ParseIntArg(L"--bench-w", bw_i);
+            ParseIntArg(L"--bench-h", bh_i);
+            state.client_w = bw_i;
+            state.client_h = bh_i;
+            indicator_manager::LayoutPanes(state, bw_i, bh_i);
+            state.view().SetViewport(bw_i, bh_i);
+            const plat::u32 bw = (plat::u32)bw_i;
+            const plat::u32 bh = (plat::u32)bh_i;
+            if (!state.renderer().InitOffscreen(bw, bh)) return 3;
+            // 预热
+            for (int i = 0; i < 2; ++i) {
+                state.renderer().Begin();
+                painter::DrawChart(state);
+                state.renderer().End();
+            }
+            const auto t0 = std::chrono::steady_clock::now();
+            for (int i = 0; i < frames; ++i) {
+                state.renderer().Begin();
+                painter::DrawChart(state);
+                state.renderer().End();
+            }
+            const double ms = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - t0).count();
+            printf("[bench-frame] %ux%u x%d = %.1f ms (%.2f ms/frame, %.0f fps ceiling)\n",
+                   bw, bh, frames, ms, ms / frames, 1000.0 / (ms / frames));
+            state.renderer().Shutdown();
+            return 0;
+        }
+    }
+
+    // 无界面验证：合成工具栏点击（日/周/月/季/年），检查按钮路径和聚合结果
+    if (ParseFlag(L"--simperiod-click")) {
+#ifndef _WIN32
+        const auto buttons = painter::ComputeToolbar(state, (float)state.client_w);
+        for (int id = AppState::kPeriodDay; id <= 9; ++id) {
+            for (const auto& b : buttons) {
+                if (b.kind != 0 || b.id != id) continue;
+                plat::Event e;
+                e.type = plat::Event::MouseDown;
+                e.x = (int)((b.x0 + b.x1) * 0.5f);
+                e.y = (int)(AppState::kTopBand * 0.5f);
+                e.native_hwnd = state.hwnd;
+                input_controller::HandleEvent(e);
+                auto md = state.LockMarketData();
+                printf("[period-click] id=%d state=%d bars=%zu\n",
+                       id, state.period, md ? md->bars.size() : 0);
+                break;
+            }
+        }
+#endif
+        state.renderer().Shutdown();
+        return 0;
     }
 
     if (dump_mode) {

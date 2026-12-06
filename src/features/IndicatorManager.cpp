@@ -76,7 +76,11 @@ void GenerateFakeData(AppState& state, int count) {
         price = b.close;
     }
 
-    state.PublishMarketData(std::move(bars));
+    state.daily_bars = bars;   // 兜底数据同样是日线，供周/月/季/年聚合
+    kline_agg::Period p;
+    KLineSeries shown = kline_agg::PeriodOfIndex(state.period, p)
+                            ? kline_agg::Aggregate(bars, p) : bars;
+    state.PublishMarketData(std::move(shown));
 }
 
 void RebuildIndicator(AppState& state, ActiveIndicator& target, const MarketData& md) {
