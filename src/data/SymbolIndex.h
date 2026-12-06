@@ -21,9 +21,11 @@ struct SymbolEntry {
     std::wstring abbrev;  // 拼音缩写（大写，如 PFYH）
 };
 
-// 从通达信安装目录载入（自动探测 C:\new_tdx64 等）。成功返回条目数。
+// 从通达信安装目录载入标的表 <安装根>/T0002/hq_cache/*.tnf。
+// install_root 传 vipdoc 目录或安装根都可以（内部会取 vipdoc 的上一级）；
+// 传空则回退到内置的常见安装路径。成功返回条目数。
 // 载入失败返回 0（键盘精灵降级为只匹配指标）。
-int Load(size_t max_entries = 0);
+int Load(const std::string& install_root, size_t max_entries = 0);
 
 bool IsLoaded();
 const std::vector<SymbolEntry>& Entries();

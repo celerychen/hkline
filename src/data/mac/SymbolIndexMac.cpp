@@ -19,6 +19,15 @@ constexpr size_t kOffsetAbbrev   = 329;
 constexpr size_t kNameFieldBytes = 32;
 constexpr size_t kAbbrevFieldBytes = 12;
 
+// 查询串是否全是数字（决定要不要走「纯数字代码」匹配分支）
+bool IsAllDigits(const std::wstring& text) {
+    if (text.empty()) return false;
+    for (wchar_t ch : text) {
+        if (ch < L'0' || ch > L'9') return false;
+    }
+    return true;
+}
+
 std::vector<SymbolEntry> g_entries;
 bool g_loaded = false;
 std::unordered_map<std::string, std::wstring> g_name_map;
@@ -93,22 +102,51 @@ std::string Join2(const std::string& a, const std::string& b) {
 
 } // namespace
 
-int Load(size_t max_entries) {
+int Load(const std::string& install_root, size_t max_entries) {
     g_entries.clear();
     g_loaded = false;
 
-    const char* const roots[] = {
-        "/Volumes/[C] Windows 11/new_tdx64",
-        "/Volumes/[C] Windows 11/new_tdx",
-        "./new_tdx64",
-        ".",
-    };
     std::string cache_dir;
-    for (const char* root : roots) {
+    // 优先用调用方解析好的安装根（与行情数据同一套探测结果）：
+    // Parallels 挂载盘名不固定，硬编码 "[C] Windows 11" 会在盘名变化时整个键盘精灵没有候选。
+    if (!install_root.empty()) {
+        std::string root = install_root;
+        const size_t slash = root.find_last_of('/');
+        if (slash != std::string::npos && slash > 0) {
+            const std::string tail = root.substr(slash + 1);
+            // 传进来的是 vipdoc 目录时取其上一级（T0002/hq_cache 与 vipdoc 同级）
+            if (tail == "vipdoc" || tail == "VipDoc" || tail == "VIPDOC")
+                root = root.substr(0, slash);
+        }
         const std::string candidate = Join2(Join2(root, "T0002"), "hq_cache");
-        if (plat::DirExists(candidate)) {
-            cache_dir = candidate;
-            break;
+        if (plat::DirExists(candidate)) cache_dir = candidate;
+    }
+    if (cache_dir.empty()) {
+        const char* const roots[] = {
+            "/Volumes/[C] Windows 11/new_tdx64",
+            "/Volumes/[C] Windows 11/new_tdx",
+            "./new_tdx64",
+            ".",
+        };
+        for (const char* root : roots) {
+            const std::string candidate = Join2(Join2(root, "T0002"), "hq_cache");
+            if (plat::DirExists(candidate)) {
+                cache_dir = candidate;
+                break;
+            }
+        }
+    }
+    if (cache_dir.empty()) {
+        // 挂载盘名不固定（形如 "[C] Windows 11"）：遍历 /Volumes 逐个试
+        for (const std::string& volume : plat::ListFiles("/Volumes", "")) {
+            if (volume.empty() || volume == "Macintosh HD") continue;
+            const std::string base = Join2("/Volumes", volume);
+            for (const char* tail : { "/new_tdx64", "/new_tdx" }) {
+                const std::string candidate =
+                    Join2(Join2(base + tail, "T0002"), "hq_cache");
+                if (plat::DirExists(candidate)) { cache_dir = candidate; break; }
+            }
+            if (!cache_dir.empty()) break;
         }
     }
     if (cache_dir.empty()) return 0;
@@ -163,14 +201,30 @@ std::vector<int> Search(const std::wstring& query, int limit) {
         int rank = -1;
         if (entry.abbrev.size() >= upper.size() &&
             entry.abbrev.compare(0, upper.size(), upper) == 0) {
-            rank = 0;
+            rank = 0;                                   // ① 拼音缩写前缀
         } else {
             std::wstring wide_code(entry.code.begin(), entry.code.end());
             for (wchar_t& ch : wide_code) {
                 if (ch >= L'a' && ch <= L'z') ch = (wchar_t)(ch - L'a' + L'A');
             }
-            if (wide_code.compare(0, upper.size(), upper) == 0) rank = 1;
-            else if (entry.name.find(upper) != std::wstring::npos) rank = 2;
+            // 代码匹配必须同时支持「带市场前缀的完整代码」和「纯数字代码段」：
+            // 敲 600000 要能直接命中 sh600000，否则纯代码永远匹配不上（SH 前缀挡住了）。
+            const bool digits_only = IsAllDigits(upper);
+            const std::wstring numeric =
+                (wide_code.size() > 2) ? wide_code.substr(2) : wide_code;
+            if (upper == wide_code) {
+                rank = 0;                               // ② 完整代码精确
+            } else if (digits_only && numeric == upper) {
+                rank = 0;                               // ③ 纯数字代码精确
+            } else if (wide_code.size() >= upper.size() &&
+                       wide_code.compare(0, upper.size(), upper) == 0) {
+                rank = 1;                               // ④ 完整代码前缀
+            } else if (digits_only && numeric.size() >= upper.size() &&
+                       numeric.compare(0, upper.size(), upper) == 0) {
+                rank = 1;                               // ⑤ 纯数字代码前缀
+            } else if (entry.name.find(upper) != std::wstring::npos) {
+                rank = 2;                               // ⑥ 中文名子串
+            }
         }
         if (rank < 0) continue;
         ranked.push_back({(int)i, rank});

@@ -21,6 +21,15 @@ constexpr size_t   kOffsetAbbrev   = 329;
 constexpr size_t   kNameFieldBytes = 32;
 constexpr size_t   kAbbrevFieldBytes = 12;
 
+// 查询串是否全是数字（决定要不要走「纯数字代码」匹配分支）
+bool IsAllDigits(const std::wstring& text) {
+    if (text.empty()) return false;
+    for (wchar_t ch : text) {
+        if (ch < L'0' || ch > L'9') return false;
+    }
+    return true;
+}
+
 std::vector<SymbolEntry> g_entries;
 bool g_loaded = false;
 // 代码 -> 中文名 的快速查表（每帧取名字用，O(1) 不扫全表）
@@ -94,18 +103,32 @@ int LoadTnf(const std::string& path, const std::string& market_prefix) {
 
 } // namespace
 
-int Load(size_t max_entries) {
+int Load(const std::string& install_root, size_t max_entries) {
     g_entries.clear();
     g_loaded = false;
 
-    // 通达信安装目录（T0002/hq_cache 的上一级）
-    const char* const roots[] = { "C:\\new_tdx64", "C:\\new_tdx", "D:\\new_tdx64" };
     std::string cache_dir;
-    for (const char* root : roots) {
-        const std::string candidate = std::string(root) + "\\T0002\\hq_cache";
-        if (plat::DirExists(candidate)) {
-            cache_dir = candidate;
-            break;
+    // 优先用调用方解析好的安装根（与行情数据同一套探测结果），传空再退回内置候选
+    if (!install_root.empty()) {
+        std::string root = install_root;
+        const size_t slash = root.find_last_of("/\\");
+        if (slash != std::string::npos && slash > 0) {
+            const std::string tail = root.substr(slash + 1);
+            // 传进来的是 vipdoc 目录时取其上一级（T0002/hq_cache 与 vipdoc 同级）
+            if (tail == "vipdoc" || tail == "VipDoc" || tail == "VIPDOC")
+                root = root.substr(0, slash);
+        }
+        const std::string candidate = root + "/T0002/hq_cache";
+        if (plat::DirExists(candidate)) cache_dir = candidate;
+    }
+    if (cache_dir.empty()) {
+        const char* const roots[] = { "C:\\new_tdx64", "C:\\new_tdx", "D:\\new_tdx64" };
+        for (const char* root : roots) {
+            const std::string candidate = std::string(root) + "\\T0002\\hq_cache";
+            if (plat::DirExists(candidate)) {
+                cache_dir = candidate;
+                break;
+            }
         }
     }
     if (cache_dir.empty()) return 0;
@@ -164,16 +187,29 @@ std::vector<int> Search(const std::wstring& query, int limit) {
         int rank = -1;
         if (entry.abbrev.size() >= upper.size() &&
             entry.abbrev.compare(0, upper.size(), upper) == 0) {
-            rank = 0;
+            rank = 0;                                   // ① 拼音缩写前缀
         } else {
             std::wstring wide_code(entry.code.begin(), entry.code.end());
             for (wchar_t& ch : wide_code) {
                 if (ch >= L'a' && ch <= L'z') ch = (wchar_t)(ch - L'a' + L'A');
             }
-            if (wide_code.compare(0, upper.size(), upper) == 0) {
-                rank = 1;
+            // 代码匹配必须同时支持「带市场前缀的完整代码」和「纯数字代码段」：
+            // 敲 600000 要能直接命中 sh600000，否则纯代码永远匹配不上（SH 前缀挡住了）。
+            const bool digits_only = IsAllDigits(upper);
+            const std::wstring numeric =
+                (wide_code.size() > 2) ? wide_code.substr(2) : wide_code;
+            if (upper == wide_code) {
+                rank = 0;                               // ② 完整代码精确
+            } else if (digits_only && numeric == upper) {
+                rank = 0;                               // ③ 纯数字代码精确
+            } else if (wide_code.size() >= upper.size() &&
+                       wide_code.compare(0, upper.size(), upper) == 0) {
+                rank = 1;                               // ④ 完整代码前缀
+            } else if (digits_only && numeric.size() >= upper.size() &&
+                       numeric.compare(0, upper.size(), upper) == 0) {
+                rank = 1;                               // ⑤ 纯数字代码前缀
             } else if (entry.name.find(upper) != std::wstring::npos) {
-                rank = 2;
+                rank = 2;                               // ⑥ 中文名子串
             }
         }
         if (rank < 0) continue;

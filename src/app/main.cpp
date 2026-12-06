@@ -495,7 +495,9 @@ static int RunApp() {
     // 键盘精灵的标的索引：通达信 T0002/hq_cache/*.tnf（自带拼音缩写），
     // 只保留 vipdoc 里真实存在 .day 的标的，避免选中后打不开
     if (!vipdoc_root.empty()) {
-        const int loaded = symbol_index::Load();
+        // 传入 vipdoc 根：内部取其上一级（通达信安装根）去找 T0002/hq_cache/*.tnf，
+        // 与行情数据共用同一套挂载盘探测结果。
+        const int loaded = symbol_index::Load(vipdoc_root);
         if (loaded > 0) {
             symbol_index::RestrictTo(tdx_day::ListSymbols(vipdoc_root, true));
             if (dump_mode)
@@ -700,7 +702,20 @@ static int RunApp() {
                    plat::WideToUtf8(state.palette_text).c_str(),
                    (int)state.palette_matches.size(), state.palette_sel);
         }
-        keyboard_wizard::HandleCommandChar(state, L'\r');         // 回车确认
+        // 默认回车确认（走完整切换链路）；--keys-no-enter 保留面板状态用于截图核对
+        if (!ParseFlag(L"--keys-no-enter"))
+            keyboard_wizard::HandleCommandChar(state, L'\r');   // 回车确认
+        if (dump_mode) {
+            // 诊断：回车确认后标的是否真的切过去了
+            const AppState::PaletteEntry* pick =
+                state.palette_matches.empty() ? nullptr : &state.palette_matches[0];
+            printf("[palette] after-enter symbol=%s kind=%d idx=%d name=%s\n",
+                   state.data_symbol.c_str(),
+                   pick ? pick->kind : -1,
+                   pick ? pick->index : -1,
+                   pick && !pick->name.empty()
+                       ? plat::WideToUtf8(pick->name).c_str() : "-");
+        }
     }
 
     if (has_palette) {                    // 仅用于截图/演示：预置键盘精灵的输入内容
