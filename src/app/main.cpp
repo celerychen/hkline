@@ -1111,6 +1111,23 @@ static int RunApp() {
         return 0;
     }
 
+    // 诊断：导出指标目录树（分类 -> 组 -> 指标），用于核对菜单结构而无需开窗口
+    if (ParseFlag(L"--print-catalog")) {
+        for (int ci = 0; ci < indicator_catalog::CategoryCount(); ++ci) {
+            const auto& cat = indicator_catalog::CategoryAt(ci);
+            printf("[catalog] 分类 %s\n", plat::WideToUtf8(cat.title).c_str());
+            for (int gi : cat.groups) {
+                const auto& grp = indicator_catalog::GroupAt(gi);
+                printf("[catalog]   组 %s :", plat::WideToUtf8(grp.title).c_str());
+                for (int ei : grp.entries)
+                    printf(" %s", plat::WideToUtf8(indicator_catalog::At(ei).code).c_str());
+                printf("\n");
+            }
+        }
+        state.renderer().Shutdown();
+        return 0;
+    }
+
     // 自动化验证：参数输入框编辑态按方向键不应缩放视图（Windows 的 WM_KEYDOWN 直接 break）
     if (ParseFlag(L"--ui-param-arrow-smoke")) {
         const auto L = painter::ComputeParamPanel(state);

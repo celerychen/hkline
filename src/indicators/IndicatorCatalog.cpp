@@ -134,7 +134,10 @@ const Category kCategories[] = {
     { L"trend",    L"均线与趋势类", { 0, 1, 2, 16 } },
     { L"momentum", L"动量与摆动类", { 3, 4, 5, 6, 18 } },
     { L"channel",  L"通道与波动类", { 7, 8, 9, 15, 10, 11 } },   // 15=HSL 紧跟 VOL
-    { L"pattern",  L"形态与统计类", { 12, 13, 14, 22 } },
+    // 注意：这里原来写的是 { 12, 13, 14, 22 }，而 Group 只有 0..18 ——
+    // 22 越界后被 GroupAt() 静默夹到最后一个组，导致最后追加的那个指标在菜单里出现两次
+    // （DMI 就是被这样重复挂到"形态与统计类"下的）。越界索引不许再出现。
+    { L"pattern",  L"形态与统计类", { 12, 13, 14 } },
 };
 const int kCategoryCount = (int)(sizeof(kCategories) / sizeof(kCategories[0]));
 
@@ -964,6 +967,36 @@ bool Build(int index, const Frame& frame, const ParamSet& set,
 // 两份数据独立来源（手抄自 fiv_ts_adapters.cpp），不一致即报错。
 // ============================================================
 std::string SelfCheck() {
+    // ── 目录索引一致性 ──
+    // GroupAt()/CategoryAt() 用 clamp 保护越界访问，但会把错误索引静默映射到首/尾元素，
+    // 表现为「某个指标在菜单里出现两次」。这里把这类结构错误直接报出来。
+    {
+        std::vector<int> menu_hits((size_t)kEntryCount, 0);
+        for (int ci = 0; ci < kCategoryCount; ++ci) {
+            for (size_t k = 0; k < kCategories[ci].groups.size(); ++k) {
+                const int gi = kCategories[ci].groups[k];
+                if (gi < 0 || gi >= kGroupCount) {
+                    return "catalog: 分类 " +
+                           plat::WideToUtf8(kCategories[ci].title) + " 引用了越界的组索引 " +
+                           std::to_string(gi) + "（有效范围 0.." +
+                           std::to_string(kGroupCount - 1) + "）";
+                }
+                for (int ei : kGroups[gi].entries) {
+                    if (ei < 0 || ei >= kEntryCount) {
+                        return "catalog: 组 " + plat::WideToUtf8(kGroups[gi].title) +
+                               " 引用了越界的指标索引 " + std::to_string(ei) +
+                               "（有效范围 0.." + std::to_string(kEntryCount - 1) + "）";
+                    }
+                    if (++menu_hits[(size_t)ei] > 1) {
+                        return "catalog: 指标 " + plat::WideToUtf8(kEntries[ei].code) +
+                               " 在菜单里出现了 " + std::to_string(menu_hits[(size_t)ei]) +
+                               " 次（每个指标只能挂在一个组下）";
+                    }
+                }
+            }
+        }
+    }
+
     struct RefDefault { const char* code; const char* key; const char* value; };
     static const RefDefault kRefDefaults[] = {
         { "ATR",           "period",        "14" },
