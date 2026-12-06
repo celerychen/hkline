@@ -32,6 +32,14 @@ int MacVerifyDirectRender(AppState& state, unsigned int width, unsigned int heig
 void MacRenderViaView(CGContextRef ctx, int width, int height,
                       const std::function<void()>& drawFn);
 
+// 在主线程延迟执行一段代码（诊断用：验证「运行时事件 → 重绘 → 画面更新」链路）。
+void MacRunAfter(std::function<void()> fn, double seconds);
+
+// 诊断：验证重绘入口链路（不显示窗口）。
+// 返回 0 = 通过；非 0 = 失败（bit0: InvalidateWindow 没出帧，bit1: 系统主动重绘没出帧）。
+// 这条链路一旦断掉，表现是"切股 / 激活指标后画面不动"，且 headless 出图完全看不出来。
+int MacProbeRepaintPath();
+
 // 读取真实 AppKit 视图上下文的 CTM（诊断用，不显示窗口）。
 int MacProbeAppKitCTM();
 

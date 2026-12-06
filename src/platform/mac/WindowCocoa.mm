@@ -4,6 +4,7 @@
 
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
+#include <dispatch/dispatch.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -65,9 +66,11 @@
 
 - (void)drawRect:(NSRect)dirtyRect {
     [super drawRect:dirtyRect];
-    // 与 Windows 的 WM_PAINT 同构：真正绘制发生在绘制时机，
-    // 多次输入/鼠标事件只合并成一次绘制（打字/拖动不再卡）。
-    if (needsRender && renderFn != nullptr && *renderFn) {
+    // 窗口模式「永远直绘」：drawRect 是 AppKit 唯一的重绘入口，
+    // 可能由我们 setNeedsDisplay 触发，也可能由系统（遮挡恢复 / 首次显示）自己发起。
+    // 若在这里用 needsRender 做闸门，系统主动发起的重绘就会画不出东西（切股后画面不动）。
+    // 直绘本身只要约 1.3ms，不需要靠「贴旧图」来省这一帧。
+    if (renderFn != nullptr && *renderFn) {
         needsRender = NO;
         inDraw = YES;
         // 直绘：把当前窗口上下文交给渲染后端，由它直接画进窗口。
@@ -78,7 +81,7 @@
         (*renderFn)();
         MacSetDirectContext(nullptr);
         inDraw = NO;
-        // 直绘已完成：清掉兜底用的旧图，避免后续无请求的 drawRect 贴回过期内容
+        // 直绘已完成：清掉兜底用的旧图，避免后续无 renderFn 的路径贴回过期内容
         if (presentedImage) { CGImageRelease(presentedImage); presentedImage = nullptr; }
         return;                     // 直绘完成，无需再贴图
     }
@@ -375,8 +378,10 @@ void RequestRepaint(WindowHandle handle) {
 }
 
 void InvalidateWindow(WindowHandle handle) {
-    NSView* view = (__bridge NSView*)handle;
-    if (view != nil) [view setNeedsDisplay:YES];
+    // 与 Windows 的 InvalidateRect 语义一致：请求重绘。
+    // 注意不能只 setNeedsDisplay —— 视图 drawRect 需要 needsRender 参与合并重绘，
+    // 这里是功能层（切股 / 激活指标 / 删除指标 / 应用公式）共用的重绘入口。
+    RequestRepaint(handle);
 }
 
 void SetWindowTitle(WindowHandle handle, const std::wstring& title) {
@@ -387,3 +392,51 @@ void SetWindowTitle(WindowHandle handle, const std::wstring& title) {
 }
 
 } // namespace plat
+
+void MacRunAfter(std::function<void()> fn, double seconds) {
+    if (!fn) return;
+    std::function<void()> task = std::move(fn);
+    const int64_t delay_ns = (int64_t)(seconds * (double)NSEC_PER_SEC);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay_ns),
+                   dispatch_get_main_queue(), ^{
+                       task();
+                   });
+}
+
+int MacProbeRepaintPath() {
+    @autoreleasepool {
+        KLineMacView* view = [[KLineMacView alloc] initWithFrame:NSMakeRect(0, 0, 200, 100)];
+        int calls = 0;
+        std::function<void()> fn = [&calls]() { ++calls; };
+        view->renderFn = &fn;                 // 相当于 SetRenderCallback
+
+        CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+        CGContextRef ctx = CGBitmapContextCreate(nullptr, 200, 100, 8, 200 * 4, space,
+                                                 kCGBitmapByteOrder32Little |
+                                                 kCGImageAlphaPremultipliedFirst);
+        CGColorSpaceRelease(space);
+        NSGraphicsContext* gctx = [NSGraphicsContext graphicsContextWithCGContext:ctx flipped:NO];
+        [NSGraphicsContext saveGraphicsState];
+        [NSGraphicsContext setCurrentContext:gctx];
+
+        // 场景 A：功能层请求重绘（SwitchSymbol / ActivateIndicator / 删除指标 都走这条）
+        plat::InvalidateWindow((__bridge void*)view);
+        const int after_invalidate_before = calls;
+        [view drawRect:NSMakeRect(0, 0, 200, 100)];
+        const int after_invalidate = calls - after_invalidate_before;
+
+        // 场景 B：系统主动发起重绘（遮挡恢复等），没有 InvalidateWindow
+        const int before_system = calls;
+        [view drawRect:NSMakeRect(0, 0, 200, 100)];
+        const int after_system = calls - before_system;
+
+        [NSGraphicsContext restoreGraphicsState];
+        CGContextRelease(ctx);
+        [view release];
+
+        const int rc = ((after_invalidate > 0) ? 0 : 1) | ((after_system > 0) ? 0 : 2);
+        printf("[repaint-probe] InvalidateWindow 出帧=%d  系统主动重绘出帧=%d  => %s\n",
+               after_invalidate, after_system, rc == 0 ? "PASS" : "FAIL");
+        return rc;
+    }
+}

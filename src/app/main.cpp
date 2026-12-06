@@ -10,6 +10,7 @@
 #include <windowsx.h>
 #endif
 #include <chrono>
+#include <functional>
 #include <clocale>
 #include <cstdio>
 #include <cstdlib>
@@ -924,6 +925,24 @@ static int RunApp() {
         }
     }
 
+    // 无界面诊断（macOS 专用，不显示窗口）：重绘入口链路 / AppKit 上下文方向
+#ifdef __APPLE__
+    {
+        extern int MacProbeRepaintPath();
+        extern int MacProbeAppKitCTM();
+        if (ParseFlag(L"--probe-repaint")) {
+            const int rc = MacProbeRepaintPath();
+            state.renderer().Shutdown();
+            return rc;
+        }
+        if (ParseFlag(L"--probe-ctm")) {
+            const int rc = MacProbeAppKitCTM();
+            state.renderer().Shutdown();
+            return rc;
+        }
+    }
+#endif
+
     // 无界面验证：直绘路径与离屏路径的像素等价校验（macOS 专用诊断）
     {
         int vw = 0, vh = 0;
@@ -937,12 +956,6 @@ static int RunApp() {
 #ifdef __APPLE__
             extern int MacVerifyDirectRender(AppState&, unsigned int, unsigned int);
             extern int MacBenchDirectRender(AppState&, unsigned int, unsigned int, int);
-            extern int MacProbeAppKitCTM();
-            if (ParseFlag(L"--probe-ctm")) {
-                const int rc = MacProbeAppKitCTM();
-                state.renderer().Shutdown();
-                return rc;
-            }
             if (ParseFlag(L"--bench-direct")) {
                 const int rc = MacBenchDirectRender(state, (unsigned)vw, (unsigned)vh, 60);
                 state.renderer().Shutdown();
@@ -1023,6 +1036,25 @@ static int RunApp() {
         painter::DrawChart(state);
         state.renderer().End();
     }
+
+#ifdef __APPLE__
+    // 诊断：窗口起来 N 秒后在运行时切换标的，用于验证
+    // 「事件 → SwitchSymbol → InvalidateWindow → drawRect 直绘 → 画面更新」整条链路。
+    // headless 的 --keys 验证不到这条链路（dump 模式 hwnd 为空，重绘请求直接被丢掉）。
+    {
+        std::string code;
+        if (ParseAsciiArg(L"--ui-auto-switch", code) && !code.empty()) {
+            int delay_ms = 3000;
+            ParseIntArg(L"--ui-auto-switch-delay", delay_ms);
+            extern void MacRunAfter(std::function<void()> fn, double seconds);
+            MacRunAfter([&state, code]() {
+                const bool ok = indicator_manager::SwitchSymbol(state, code);
+                std::fprintf(stderr, "[ui-switch] %s -> %s\n",
+                             ok ? "OK" : "FAILED", code.c_str());
+            }, (double)delay_ms / 1000.0);
+        }
+    }
+#endif
 
     // 一帧绘制回调：macOS 由视图在 drawRect 时调用（延迟绘制 + 合并重绘请求）；
     // Windows 走 WM_PAINT，不使用该回调。
