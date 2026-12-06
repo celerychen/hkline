@@ -362,6 +362,9 @@ intptr_t HandleEvent(const plat::Event& e) {
                 Render(state);
                 return 0;
             }
+            // 与 Windows 的 `break`（跳出 switch）等价：输入框编辑时其余按键一律不处理，
+            // 否则方向键会穿透到下面的视图态，导致"输入参数时按方向键图被缩放"。
+            return 0;
         }
 
         if (state.palette_active) {
@@ -380,11 +383,6 @@ intptr_t HandleEvent(const plat::Event& e) {
                 Render(state);
                 return 0;
             }
-            if (e.key == 36) {
-                keyboard_wizard::PaletteConfirm(state);
-                Render(state);
-                return 0;
-            }
         }
 
         if (e.key == 53 && state.param_panel_catalog >= 0) {
@@ -398,8 +396,12 @@ intptr_t HandleEvent(const plat::Event& e) {
         if (e.key == 126) { ZoomKeepingCursor(state, 1.15f); Render(state); return 0; }
         if (e.key == 125) { ZoomKeepingCursor(state, 1.f / 1.15f); Render(state); return 0; }
         if ((e.key == 123 || e.key == 124) && n > 0) {
-            int idx = state.cursor_index >= 0 ? state.cursor_index : state.view().LastVisibleIndex();
-            const int step = e.key == 123 ? -1 : 1;
+            // 无光标时的起点与 Windows 一致：← 从最右可见根开始，→ 从最左可见根开始
+            const int step = (e.key == 123) ? -1 : 1;
+            const int idx = (state.cursor_index >= 0)
+                                ? state.cursor_index
+                                : ((step < 0) ? state.view().LastVisibleIndex()
+                                              : state.view().FirstVisibleIndex());
             int new_idx = idx + step;
             if (new_idx < state.view().FirstVisibleIndex())
                 state.view().PanByPixels(state.view().BarWidth());
@@ -583,9 +585,11 @@ intptr_t HandleEvent(const plat::Event& e) {
     }
 
     case plat::Event::MouseMove: {
-        if (state.sel_dragging) {
-            state.sel_cur_x = e.x;
-            state.sel_cur_y = e.y;
+        // 分支顺序逐条对齐 Windows 的 WM_MOUSEMOVE：
+        // 面板拖动 → 分隔条 → 副图缩放 → 主图缩放 → 框选/平移/十字光标
+        if (state.param_panel_dragging) {
+            state.param_panel_x = (float)e.x - state.param_panel_off_x;
+            state.param_panel_y = (float)e.y - state.param_panel_off_y;
             Render(state);
             return 0;
         }
@@ -634,12 +638,6 @@ intptr_t HandleEvent(const plat::Event& e) {
             state.sub_zoom_min[(size_t)i] = new_min;
             state.sub_zoom_max[(size_t)i] = new_max;
             state.sub_zoomed[(size_t)i] = 1;
-            Render(state);
-            return 0;
-        }
-        if (state.param_panel_dragging) {
-            state.param_panel_x = (float)e.x - state.param_panel_off_x;
-            state.param_panel_y = (float)e.y - state.param_panel_off_y;
             Render(state);
             return 0;
         }

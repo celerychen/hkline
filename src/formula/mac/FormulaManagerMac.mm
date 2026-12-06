@@ -60,42 +60,75 @@ plat::WindowHandle g_manager_owner = nullptr;
                                                byExtendingSelection:NO];
 }
 
+// 以下四个操作逐条对齐 Windows 的 ManagerApply / ManagerModify / ManagerDelete / ManagerNew：
+// 未选公式要提示、条件选股要拦截、删除要确认、应用成功要提示，且**不自动关闭管理器窗口**
+// （Windows 的对话框在应用后仍然保持打开）。
+
 - (void)applyFormula:(id)sender {
     (void)sender;
     const NSInteger row = g_manager_table.selectedRow;
-    if (row < 0 || row >= (NSInteger)g_manager_items.size()) return;
-    formula_manager::ApplyFormula(g_manager_state, g_manager_items[(size_t)row]);
-    [NSApp stopModal];
+    if (row < 0 || row >= (NSInteger)g_manager_items.size()) {
+        plat::ShowAlert(L"公式管理器", L"请先选择一条公式");
+        return;
+    }
+    const formula_manager::FormulaDef& d = g_manager_items[(size_t)row];
+    if (d.type != formula_manager::FormulaType::Tech) {
+        plat::ShowAlert(L"公式管理器", L"条件选股公式请在选股器中使用");
+        return;
+    }
+    formula_manager::ApplyFormula(g_manager_state, d);
+    if (g_manager_state && g_manager_state->hwnd) plat::InvalidateWindow(g_manager_state->hwnd);
+    plat::ShowAlert(L"公式管理器", L"已应用：“" + plat::Utf8ToWide(d.name) + L"”");
 }
 
 - (void)modifyFormula:(id)sender {
     (void)sender;
     const NSInteger row = g_manager_table.selectedRow;
-    if (row < 0 || row >= (NSInteger)g_manager_items.size()) return;
+    if (row < 0 || row >= (NSInteger)g_manager_items.size()) {
+        plat::ShowAlert(L"公式管理器", L"请先选择一条公式");
+        return;
+    }
     formula_manager::FormulaDef d = g_manager_items[(size_t)row];
-    formula_manager::RunFormulaEditor(g_manager_owner, g_manager_state, d, false);
-    [self reload:nil];
+    if (formula_manager::RunFormulaEditor(g_manager_owner, g_manager_state, d, false)) {
+        [self reload:nil];
+        if (d.type == formula_manager::FormulaType::Tech &&
+            g_manager_state && g_manager_state->hwnd)
+            plat::InvalidateWindow(g_manager_state->hwnd);
+    }
 }
 
 - (void)deleteFormula:(id)sender {
     (void)sender;
     const NSInteger row = g_manager_table.selectedRow;
-    if (row < 0 || row >= (NSInteger)g_manager_items.size()) return;
-    formula_manager::DeleteFormula(g_manager_items[(size_t)row].type,
-                                   g_manager_items[(size_t)row].name);
-    [self reload:nil];
+    if (row < 0 || row >= (NSInteger)g_manager_items.size()) {
+        plat::ShowAlert(L"公式管理器", L"请先选择一条公式");
+        return;
+    }
+    const formula_manager::FormulaDef d = g_manager_items[(size_t)row];
+    if (!plat::Confirm(L"公式管理器",
+                       L"确定删除公式 “" + plat::Utf8ToWide(d.name) + L"” ？"))
+        return;
+    if (formula_manager::DeleteFormula(d.type, d.name)) {
+        [self reload:nil];
+        formula_manager::RefreshUserFormulas();
+    } else {
+        plat::ShowAlert(L"公式管理器", L"删除失败");
+    }
 }
 
 - (void)newFormula:(id)sender {
     (void)sender;
+    // 与 Windows 一致：只带类型，名称/源码留空由编辑器填写
     formula_manager::FormulaDef d;
     d.type = g_manager_type.indexOfSelectedItem == 1
                  ? formula_manager::FormulaType::Select
                  : formula_manager::FormulaType::Tech;
-    d.name = "新公式";
-    d.source = "MA:MA(CLOSE,5);\n";
-    formula_manager::RunFormulaEditor(g_manager_owner, g_manager_state, d, true);
-    [self reload:nil];
+    if (formula_manager::RunFormulaEditor(g_manager_owner, g_manager_state, d, true)) {
+        [self reload:nil];
+        if (d.type == formula_manager::FormulaType::Tech &&
+            g_manager_state && g_manager_state->hwnd)
+            plat::InvalidateWindow(g_manager_state->hwnd);
+    }
 }
 
 - (void)closePanel:(id)sender {

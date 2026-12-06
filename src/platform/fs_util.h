@@ -30,6 +30,10 @@ bool PickFolder(std::wstring& out_path, const std::wstring& title = L"");
 // 平台提示框（Windows=MessageBox；macOS=NSAlert）
 void ShowAlert(const std::wstring& title, const std::wstring& message);
 
+// 是/否确认框（对齐 Windows 的 MessageBoxW(MB_YESNO | MB_ICONQUESTION)）。
+// 返回 true = 用户点了「是」。两端按钮文案一致（是 / 否）。
+bool Confirm(const std::wstring& title, const std::wstring& message);
+
 // 单选提示框：返回 true 表示用户选择，out_index 为选项下标。
 bool PickChoice(const std::wstring& title, const std::vector<std::wstring>& options, int& out_index);
 

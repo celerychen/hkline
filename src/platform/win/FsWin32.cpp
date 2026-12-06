@@ -119,6 +119,11 @@ void ShowAlert(const std::wstring& title, const std::wstring& message) {
     MessageBoxW(nullptr, message.c_str(), title.c_str(), MB_ICONWARNING);
 }
 
+bool Confirm(const std::wstring& title, const std::wstring& message) {
+    return MessageBoxW(nullptr, message.c_str(), title.c_str(),
+                       MB_YESNO | MB_ICONQUESTION) == IDYES;
+}
+
 bool PickChoice(const std::wstring&, const std::vector<std::wstring>&, int&) {
     return false;   // Windows 端参数选择走既有 HMENU，不使用该抽象
 }

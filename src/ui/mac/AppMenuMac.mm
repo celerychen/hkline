@@ -102,6 +102,26 @@ plat::MenuHandle Build(AppState& state, plat::InstanceHandle, plat::WindowHandle
         [quit release];
         AddSubmenu(mainMenu, @"KLine Engine", appMenu);
 
+        // 窗口：对齐 Windows 标题栏的最小化 / 最大化 / 关闭。
+        // selector 不设 target，走响应链交给 NSWindow 处理。
+        NSMenu* windowMenu = NewMenu(@"窗口");
+        struct { const char* title; SEL action; const char* key; } kWndItems[] = {
+            { "最小化",   @selector(performMiniaturize:), "m" },
+            { "缩放",     @selector(performZoom:),        ""  },
+            { "关闭窗口", @selector(performClose:),       "w" },
+        };
+        for (const auto& it : kWndItems) {
+            NSMenuItem* mi = [[NSMenuItem alloc]
+                initWithTitle:[NSString stringWithUTF8String:it.title]
+                       action:it.action
+                keyEquivalent:[NSString stringWithUTF8String:it.key]];
+            mi.target = nil;                       // 响应链
+            [windowMenu addItem:mi];
+            [mi release];
+        }
+        AddSubmenu(mainMenu, @"窗口", windowMenu);
+        [NSApp setWindowsMenu:windowMenu];
+
         // 数据
         NSMenu* dataMenu = NewMenu(@"数据");
         AddItem(dataMenu, @"通达信数据源", AppState::kIdReloadData);
@@ -215,7 +235,7 @@ bool ShowIndicatorContextMenu(AppState& state, plat::WindowHandle hwnd, int cata
 
         NSView* view = (__bridge NSView*)hwnd;
         NSWindow* window = view.window;
-        if (window == nil) return false;
+        if (window == nil) { [menu release]; return false; }
         NSPoint client = NSMakePoint(x, view.bounds.size.height - y);
         NSPoint inWindow = [view convertPoint:client toView:nil];
         NSPoint screen = [window convertPointToScreen:inWindow];

@@ -149,6 +149,20 @@ void ShowAlert(const std::wstring& title, const std::wstring& message) {
     }
 }
 
+bool Confirm(const std::wstring& title, const std::wstring& message) {
+    @autoreleasepool {
+        NSAlert* alert = [[NSAlert alloc] init];
+        alert.messageText = [NSString stringWithUTF8String:WideToUtf8(title).c_str()];
+        alert.informativeText = [NSString stringWithUTF8String:WideToUtf8(message).c_str()];
+        // 按钮顺序与 Windows 的 MB_YESNO 一致：第一个是「是」（默认按钮）
+        [alert addButtonWithTitle:@"是"];
+        [alert addButtonWithTitle:@"否"];
+        const NSModalResponse response = [alert runModal];
+        [alert release];
+        return response == NSAlertFirstButtonReturn;
+    }
+}
+
 bool PickChoice(const std::wstring& title, const std::vector<std::wstring>& options, int& out_index) {
     if (options.empty()) return false;
     @autoreleasepool {

@@ -1,6 +1,7 @@
 #include "platform/IWindow.h"
 #include "platform/fs_util.h"
 #include "MacViewBridge.h"
+#include "AppState.h"
 #include "CapitalStore.h"
 
 #import <AppKit/AppKit.h>
@@ -129,9 +130,14 @@ static void FillModifiers(plat::Event& e, NSEvent* event) {
 }
 
 - (void)keyDown:(NSEvent*)event {
+    // 顺序对齐 Win32：先派发 WM_KEYDOWN 等价物，再派发 TranslateMessage 产生的 WM_CHAR。
+    // 这样「参数编辑态回车提交」「键盘精灵回车确认」的分支优先级与 Windows 完全一致。
     plat::Event e;
     e.type = plat::Event::KeyDown;
     e.key = (int)[event keyCode];
+    FillModifiers(e, event);
+    Dispatch(handler, e);
+
     NSString* chars = event.characters;
     if (chars.length == 1) {
         plat::Event c;
@@ -143,8 +149,6 @@ static void FillModifiers(plat::Event& e, NSEvent* event) {
         FillModifiers(c, event);
         Dispatch(handler, c);
     }
-    FillModifiers(e, event);
-    Dispatch(handler, e);
 }
 
 - (void)scrollWheel:(NSEvent*)event {
@@ -214,10 +218,22 @@ static void FillModifiers(plat::Event& e, NSEvent* event) {
 }
 
 - (void)mouseMoved:(NSEvent*)event {
-    // 对应 Windows WM_SETCURSOR：悬停右侧价格轴条带时显示上下缩放光标
+    // 对应 Windows WM_SETCURSOR：悬停右侧价格轴条带**且落在某个 pane 内**才显示缩放光标。
+    // 只判 x 会让时间轴 / 工具栏右侧也显示缩放光标，与 Windows 不一致。
     const NSPoint local = [self convertPoint:[event locationInWindow] fromView:nil];
     const CGFloat ax0 = self.bounds.size.width - 64.f;   // AppState::kAxisRight
-    if (local.x >= ax0 && local.x <= self.bounds.size.width) {
+    const bool over_axis = (local.x >= ax0 && local.x <= self.bounds.size.width);
+    const AppState& st = AppState::Get();
+    bool in_pane = false;
+    if (over_axis) {
+        const CGFloat y_top = self.bounds.size.height - local.y;   // 转成客户区 y（向下为正）
+        in_pane = (y_top >= st.main_pane.top && y_top <= st.main_pane.bottom);
+        for (size_t i = 0; !in_pane && i < st.sub_rects.size(); ++i) {
+            const PaneRect& r = st.sub_rects[i];
+            if (y_top >= r.top && y_top <= r.bottom) in_pane = true;
+        }
+    }
+    if (over_axis && in_pane) {
         [[NSCursor resizeUpDownCursor] set];
     } else {
         [[NSCursor arrowCursor] set];
@@ -231,7 +247,13 @@ static void FillModifiers(plat::Event& e, NSEvent* event) {
 }
 
 - (void)mouseDragged:(NSEvent*)event {
-    [self mouseMoved:event];
+    // 只派发 MouseMove（对齐 WM_MOUSEMOVE）；悬停光标切换只在真正"移动"时做。
+    plat::Event e;
+    e.type = plat::Event::MouseMove;
+    const NSPoint p = PointInView(event, self);
+    e.x = (int)p.x; e.y = (int)p.y;
+    FillModifiers(e, event);
+    Dispatch(handler, e);
 }
 
 - (BOOL)acceptsFirstResponder { return YES; }

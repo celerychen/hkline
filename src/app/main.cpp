@@ -1111,6 +1111,52 @@ static int RunApp() {
         return 0;
     }
 
+    // 自动化验证：参数输入框编辑态按方向键不应缩放视图（Windows 的 WM_KEYDOWN 直接 break）
+    if (ParseFlag(L"--ui-param-arrow-smoke")) {
+        const auto L = painter::ComputeParamPanel(state);
+        int target_row = -1;
+        for (size_t i = 0; i < L.rows.size() && L.visible; ++i) {
+            const auto& bind = state.param_row_bindings[i];
+            const auto k = (indicator_catalog::ParamType)bind.kind;
+            // Int/Float 直接可编辑；PeriodList 的每一项也可编辑（MA 的五组参数就是这种）
+            if (k == indicator_catalog::ParamType::Int ||
+                k == indicator_catalog::ParamType::Float ||
+                (k == indicator_catalog::ParamType::PeriodList && bind.item_index >= 0)) {
+                target_row = (int)i;
+                break;
+            }
+        }
+        if (target_row >= 0) {
+            const auto& r = L.rows[(size_t)target_row];
+            plat::Event md;
+            md.type = plat::Event::MouseDown;
+            md.x = (int)((r.input_x0 + r.input_x1) * 0.5f);
+            md.y = (int)((r.input_y0 + r.input_y1) * 0.5f);
+            md.native_hwnd = state.hwnd;
+            input_controller::HandleEvent(md);
+            printf("[param-arrow] editing=%d\n", state.param_edit_row);
+
+            const float before = state.view().LastVisibleIndex() - state.view().FirstVisibleIndex();
+            plat::Event key;
+            key.type = plat::Event::KeyDown;
+            key.key = 126;                        // 上箭头
+            input_controller::HandleEvent(key);
+            const float after = state.view().LastVisibleIndex() - state.view().FirstVisibleIndex();
+            printf("[param-arrow] visible before=%.0f after=%.0f => %s\n",
+                   before, after,
+                   (std::fabs(after - before) < 0.5f) ? "OK(不缩放)" : "FAIL(图被缩放)");
+
+            plat::Event enter = key;
+            enter.key = 36;                       // 回车提交
+            input_controller::HandleEvent(enter);
+            printf("[param-arrow] after-enter editing=%d\n", state.param_edit_row);
+        } else {
+            printf("[param-arrow] 未找到可编辑的数值参数行\n");
+        }
+        state.renderer().Shutdown();
+        return 0;
+    }
+
     if (ParseFlag(L"--ui-rightclick-smoke")) {
         // 点副图整块必定命中该副图指标（与 Windows 右键口径一致）
         const int hit_y = state.sub_rects.empty()
