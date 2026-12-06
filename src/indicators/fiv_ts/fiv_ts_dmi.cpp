@@ -122,6 +122,26 @@ DmiResult compute_dmi(const std::vector<float>& high,
         out.adx = fivts_smooth::Smooth(dx_series, smooth_kind, smooth, beta, phase);
     }
 
+    // ── 非 MA 类型：把 PDI / MDI 的输出序列也按同一类型平滑 ──
+    // 注意这里平滑的是「已算好的 PDI/MDI 序列」，而不是分别平滑 +DM/-DM/TR 的分子分母：
+    //   · PDI/MDI 是 0~100 的连续序列，线性/自适应滤波器对它都能保持量级；
+    //   · 而 +DM/-DM 是脉冲序列（多数为 0）、TR 是连续正值，二者过非线性滤波器后
+    //     响应不同步，比值会失真（实测 JMA 下 PDI 从 10.92 掉到 5.01、ADX 从 37 冲到 70）。
+    // MA 分支不进入这里：它必须与旧口径逐位一致（PDI/MDI 就是 n 根滑窗和的结果）。
+    if (smooth_kind != fivts_smooth::Kind::kMa) {
+        out.pdi = fivts_smooth::Smooth(out.pdi, smooth_kind, win, beta, phase);
+        out.mdi = fivts_smooth::Smooth(out.mdi, smooth_kind, win, beta, phase);
+
+        // DX 用平滑后的 PDI/MDI 重算，再按同一类型平滑成 ADX
+        std::vector<float> dx_sm(count, NAN);
+        for (size_t i = 0; i < count; ++i) {
+            if (!IsValid(out.pdi[i]) || !IsValid(out.mdi[i])) continue;
+            const float total = out.pdi[i] + out.mdi[i];
+            dx_sm[i] = (total != 0.f) ? std::fabs(out.mdi[i] - out.pdi[i]) / total * 100.f : 0.f;
+        }
+        out.adx = fivts_smooth::Smooth(dx_sm, smooth_kind, smooth, beta, phase);
+    }
+
     // ── ADXR = (ADX_t + ADX_{t-m}) / 2 ──
     for (size_t i = (size_t)smooth; i < count; ++i) {
         if (IsValid(out.adx[i]) && IsValid(out.adx[i - (size_t)smooth]))
