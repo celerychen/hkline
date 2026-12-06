@@ -268,12 +268,7 @@ const std::vector<ParamSpec>& SchemaRef(int index) {
 
 // ── 宽字符 → UTF-8（fivts::Params 用 std::string）──
 std::string NarrowUtf8(const std::wstring& text) {
-    if (text.empty()) return std::string();
-    const int need = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1, nullptr, 0, nullptr, nullptr);
-    if (need <= 1) return std::string();
-    std::string out((size_t)(need - 1), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1, &out[0], need, nullptr, nullptr);
-    return out;
+    return text.empty() ? std::string() : plat::WideToUtf8(text);
 }
 
 // ASCII 窄串 -> 宽串（转发平台层编码工具）

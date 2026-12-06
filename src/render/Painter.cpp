@@ -9,9 +9,26 @@
 #include "IndicatorManager.h"           // indicator_manager::LayoutPanes（每帧保证子图矩形与面板组成一致）
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cwctype>
 #include <algorithm>
 #include <deque>
+
+#ifndef _WIN32
+#define localtime_s(tm, time) localtime_r((time), (tm))
+#define COINIT_APARTMENTTHREADED 0
+#define CoInitializeEx(a, b) ((void)0)
+#define CoUninitialize() ((void)0)
+
+template <size_t N, class... Args>
+int swprintf_s(wchar_t (&buf)[N], const wchar_t* fmt, Args... args) {
+    return swprintf(buf, N, fmt, args...);
+}
+template <class... Args>
+int swprintf_s(wchar_t* buf, size_t size, const wchar_t* fmt, Args... args) {
+    return swprintf(buf, size, fmt, args...);
+}
+#endif
 
 namespace painter {
 
@@ -263,6 +280,10 @@ std::vector<ToolbarButton> ComputeToolbar(AppState& state, float /*w*/) {
     for (int i = 0; i < AppState::kPeriodCount; ++i) {
         ToolbarButton b; b.x0 = x; b.x1 = x + bw; b.id = i; b.kind = 0;
         b.label = AppState::kPeriodLabels[i];
+#ifdef __APPLE__
+        // Mac 当前没有 1 分钟 K 线数据：按钮保留但置灰；补数据后可去掉此分支。
+        b.disabled = (i == 0);
+#endif
         out.push_back(b); x += bw + gap;
     }
     // 复权按钮组：不复权 / 前复权 / 后复权（与周期按钮同高，置于其右侧）
@@ -907,7 +928,7 @@ static void DrawCostDistribution(AppState& state, const MarketData& md,
         if (!(win_price > 0.f)) win_price = cr.as_of_close;
         const float winner_ratio = state.cost.impl.WinnerAt(win_price);
 
-        swprintf_s(l1, L"筹码 %s", date_str.c_str());
+        swprintf_s(l1, L"筹码 %ls", date_str.c_str());
         swprintf_s(l2, L"均成 %.2f", cr.avg_cost);
         swprintf_s(l3, L"获利 %.1f%% @%.2f", winner_ratio * 100.f, win_price);
         swprintf_s(l4, L"90%% %.2f~%.2f", cr.cost5, cr.cost95);
@@ -915,6 +936,11 @@ static void DrawCostDistribution(AppState& state, const MarketData& md,
         swprintf_s(l6, L"70%% %.2f~%.2f", cr.cost15, cr.cost85);
         swprintf_s(l7, L"集中 %.1f%%", cr.concentration70 * 100.f);
         const wchar_t* lines[7] = { l1, l2, l3, l4, l5, l6, l7 };
+        if (std::getenv("KLINE_DUMP_CHIP_TEXT") != nullptr) {
+            for (int i = 0; i < 7; ++i) {
+                printf("[chip-text] L%d = '%s'\n", i + 1, plat::WideToUtf8(lines[i]).c_str());
+            }
+        }
 
         const float line_h = 14.f;
         const float block_h = 7.f * line_h;
@@ -1727,7 +1753,7 @@ int DumpFrame(AppState& state, const std::wstring& png_path) {
     Renderer* saved = &state.renderer();
     state.SetRenderer(&offscreen);
 
-    if (!offscreen.InitOffscreen((UINT)state.client_w, (UINT)state.client_h)) {
+    if (!offscreen.InitOffscreen((plat::u32)state.client_w, (plat::u32)state.client_h)) {
         state.SetRenderer(saved);
         CoUninitialize();
         return 2;

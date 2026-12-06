@@ -1,4 +1,5 @@
 #include "IndicatorManager.h"
+#include "AppMenu.h"
 #include "TdxDayLoader.h"
 #include "AdjustFactorStore.h"
 #include "SymbolIndex.h"
@@ -8,6 +9,10 @@
 #include "chan/chan_manager.h"
 #include "kline_agg.h"
 #include "min_cache.h"
+#include "platform/IWindow.h"
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #include <algorithm>
 #include <cmath>
 #include <cwctype>
@@ -388,7 +393,7 @@ void UpdateAutoLevel(AppState& state, bool zoom_out) {
         }
         printf("[autolevel] period=%d visible=%d\n", target,
                (int)std::lround(state.view().PlotWidth() / std::max(state.view().BarWidth(), 1e-6f)));
-        if (state.hwnd) InvalidateRect(state.hwnd, nullptr, FALSE);
+        if (state.hwnd) plat::InvalidateWindow(state.hwnd);
     };
 
     if (zoom_out) {
@@ -426,7 +431,7 @@ void ReloadPeriod(AppState& state, int period_index) {
         FitViewToChan(state);                           // 分钟周期：让可见区覆盖最后的笔端点
         UpdateWindowTitle(state);
         RefreshMenuChecks(state);
-        if (state.hwnd) InvalidateRect(state.hwnd, nullptr, FALSE);
+        if (state.hwnd) plat::InvalidateWindow(state.hwnd);
         return;
     }
 
@@ -447,7 +452,7 @@ void ReloadPeriod(AppState& state, int period_index) {
     chan_manager::RebuildChan(state);
     UpdateWindowTitle(state);
     RefreshMenuChecks(state);
-    if (state.hwnd) InvalidateRect(state.hwnd, nullptr, FALSE);
+    if (state.hwnd) plat::InvalidateWindow(state.hwnd);
 }
 
 bool SwitchSymbol(AppState& state, const std::string& code) {
@@ -479,7 +484,7 @@ bool SwitchSymbol(AppState& state, const std::string& code) {
     chan_manager::RebuildChan(state);   // 换股 / 复权切换后重算缠论（价格口径随复权变化）
     UpdateWindowTitle(state);
     RefreshMenuChecks(state);
-    InvalidateRect(state.hwnd, nullptr, FALSE);
+    plat::InvalidateWindow(state.hwnd);
     // 预载该票的 1 分钟原始数据（归档 + lc1 增量）：随后切 1/5/15/30/60 分钟秒开
     state.min_store.Preload(state.vipdoc_root, state.archive_root, code);
     return true;
@@ -604,7 +609,7 @@ void AdjustSlot(AppState& state, int catalog_index, int param_index, int item_in
 
     RebuildCatalog(state, catalog_index);
     UpdateWindowTitle(state);
-    InvalidateRect(state.hwnd, nullptr, FALSE);
+    plat::InvalidateWindow(state.hwnd);
 }
 
 void AddListItem(AppState& state, int catalog_index, int param_index) {
@@ -631,7 +636,7 @@ void AddListItem(AppState& state, int catalog_index, int param_index) {
     FinishParamEdit(state);        // 追加前先结束可能存在的半截编辑，避免把中间值写死
     RebuildCatalog(state, catalog_index);
     UpdateWindowTitle(state);
-    InvalidateRect(state.hwnd, nullptr, FALSE);
+    plat::InvalidateWindow(state.hwnd);
 }
 
 void RemoveListItem(AppState& state, int catalog_index, int param_index, int item_index) {
@@ -647,7 +652,7 @@ void RemoveListItem(AppState& state, int catalog_index, int param_index, int ite
     FinishParamEdit(state);
     RebuildCatalog(state, catalog_index);
     UpdateWindowTitle(state);
-    InvalidateRect(state.hwnd, nullptr, FALSE);
+    plat::InvalidateWindow(state.hwnd);
 }
 
 bool SetSlotFromText(AppState& state, int catalog_index, int param_index, int item_index,
@@ -699,7 +704,7 @@ bool SetSlotFromText(AppState& state, int catalog_index, int param_index, int it
 
     RebuildCatalog(state, catalog_index);
     UpdateWindowTitle(state);
-    InvalidateRect(state.hwnd, nullptr, FALSE);
+    plat::InvalidateWindow(state.hwnd);
     return true;
 }
 
@@ -712,7 +717,7 @@ void SetSlotBool(AppState& state, int catalog_index, int param_index, bool value
 
     RebuildCatalog(state, catalog_index);
     UpdateWindowTitle(state);
-    InvalidateRect(state.hwnd, nullptr, FALSE);
+    plat::InvalidateWindow(state.hwnd);
 }
 
 void SetSlotEnum(AppState& state, int catalog_index, int param_index, const std::wstring& value) {
@@ -736,7 +741,7 @@ void SetSlotEnum(AppState& state, int catalog_index, int param_index, const std:
 
     RebuildCatalog(state, catalog_index);
     UpdateWindowTitle(state);
-    InvalidateRect(state.hwnd, nullptr, FALSE);
+    plat::InvalidateWindow(state.hwnd);
 }
 
 void ResetParamEdit(AppState& state) {
@@ -766,7 +771,7 @@ void RevertParamEdit(AppState& state) {
                 }
                 RebuildCatalog(state, catalog);
                 UpdateWindowTitle(state);
-                InvalidateRect(state.hwnd, nullptr, FALSE);
+                plat::InvalidateWindow(state.hwnd);
             }
         }
     }
@@ -897,7 +902,7 @@ void UpdateWindowTitle(AppState& state) {
         title += indicator_catalog::ParamTitle(state.param_panel_catalog,
                                               state.indicator_params[(size_t)state.param_panel_catalog]);
     }
-    SetWindowTextW(state.hwnd, title.c_str());
+    plat::SetWindowTitle(state.hwnd, title);
 }
 
 // 切换某指标：已激活则移除（菜单再点一次即取消显示），未激活则激活
@@ -930,8 +935,15 @@ bool IsActive(AppState& state, int catalog_index) {
 }
 
 void RefreshMenuChecks(AppState& state) {
+#ifndef _WIN32
+    // macOS：NSMenu 没有 CheckMenuItem，直接重建菜单以同步勾选/计数
+    app_menu::Refresh(state);
+    return;
+#endif
+#ifdef _WIN32
     // 各指标组里的指标项：勾选 = 当前已显示
-    for (HMENU group : state.menu_indicator_groups) {
+    for (plat::MenuHandle handle : state.menu_indicator_groups) {
+        HMENU group = static_cast<HMENU>(handle);
         const int count = GetMenuItemCount(group);
         for (int i = 0; i < count; ++i) {
             const UINT id = GetMenuItemID(group, i);
@@ -945,36 +957,41 @@ void RefreshMenuChecks(AppState& state) {
 
     // "已显示指标 (N)" 子菜单：重建内容
     if (state.menu_added == nullptr) return;
-    while (GetMenuItemCount(state.menu_added) > 0) {
-        DeleteMenu(state.menu_added, 0, MF_BYPOSITION);
+    HMENU added_menu = static_cast<HMENU>(state.menu_added);
+    while (GetMenuItemCount(added_menu) > 0) {
+        DeleteMenu(added_menu, 0, MF_BYPOSITION);
     }
     int shown = 0;
     for (const ActiveIndicator& ov : state.overlays) {
         const indicator_catalog::Entry& entry = indicator_catalog::At(ov.catalog);
-        AppendMenuW(state.menu_added, MF_STRING | MF_CHECKED,
+        AppendMenuW(added_menu, MF_STRING | MF_CHECKED,
                     AppState::kIdIndicatorBase + ov.catalog, entry.name);
         ++shown;
     }
     for (const ActiveIndicator& sub : state.sub_panes) {
         const indicator_catalog::Entry& entry = indicator_catalog::At(sub.catalog);
-        AppendMenuW(state.menu_added, MF_STRING | MF_CHECKED,
+        AppendMenuW(added_menu, MF_STRING | MF_CHECKED,
                     AppState::kIdIndicatorBase + sub.catalog, entry.name);
         ++shown;
     }
     if (shown == 0) {
-        AppendMenuW(state.menu_added, MF_STRING | MF_DISABLED | MF_GRAYED, 0, L"（无）");
+        AppendMenuW(added_menu, MF_STRING | MF_DISABLED | MF_GRAYED, 0, L"（无）");
     }
 
     // 顶层菜单项标题带计数
     if (state.menu != nullptr && state.menu_added_pos >= 0) {
         wchar_t title[64];
         swprintf_s(title, L"已显示指标 (%d)", shown);
-        HMENU sub = GetSubMenu(state.menu, state.menu_added_pos);
+        HMENU main_menu = static_cast<HMENU>(state.menu);
+        HMENU sub = GetSubMenu(main_menu, state.menu_added_pos);
         if (sub != nullptr) {
-            ModifyMenuW(state.menu, state.menu_added_pos, MF_BYPOSITION | MF_POPUP,
+            ModifyMenuW(main_menu, state.menu_added_pos, MF_BYPOSITION | MF_POPUP,
                         (UINT_PTR)sub, title);
         }
     }
+#else
+    (void)state;   // Mac 菜单后端尚未接入；P3 用 NSMenu 实现
+#endif
 }
 
 } // namespace indicator_manager

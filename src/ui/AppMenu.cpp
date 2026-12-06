@@ -1,12 +1,16 @@
 #include "AppMenu.h"
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #include "IndicatorManager.h"
 #include "formula/host/FormulaHost.h"   // formula_host::FormulaState（用户公式右键菜单标题）
 #include <string>
 
 namespace app_menu {
 
-HMENU Build(AppState& state, HINSTANCE hInst, HWND hwnd) {
+plat::MenuHandle Build(AppState& state, plat::InstanceHandle hInst, plat::WindowHandle hwnd) {
     (void)hInst;
+    HWND native_hwnd = static_cast<HWND>(hwnd);
     HMENU hMenu = CreateMenu();
 
     // ---- 数据 ----
@@ -53,16 +57,17 @@ HMENU Build(AppState& state, HINSTANCE hInst, HWND hwnd) {
     AppendMenuW(hFormula, MF_STRING, AppState::kIdFormulaManager, L"公式管理器...");
     AppendMenuW(hMenu, MF_POPUP, (UINT_PTR)hFormula, L"公式");
 
-    SetMenu(hwnd, hMenu);
+    SetMenu(native_hwnd, hMenu);
     state.menu = hMenu;
 
     indicator_manager::RefreshMenuChecks(state);   // 初始勾选（默认 MA + VOL）
     return hMenu;
 }
 
-bool ShowIndicatorContextMenu(AppState& state, HWND hwnd, int catalog, int x, int y) {
+bool ShowIndicatorContextMenu(AppState& state, plat::WindowHandle hwnd, int catalog, int x, int y) {
     if (catalog < 0 && catalog != AppState::kHitFormula) return false;
     if (hwnd == nullptr) return false;
+    HWND native_hwnd = static_cast<HWND>(hwnd);
     indicator_manager::EnsureParams(state);
 
     HMENU h = CreatePopupMenu();
@@ -93,10 +98,14 @@ bool ShowIndicatorContextMenu(AppState& state, HWND hwnd, int catalog, int x, in
     AppendMenuW(h, MF_STRING, AppState::kIdDeleteIndicator, L"删除指标");
 
     POINT pt{ (LONG)x, (LONG)y };
-    ClientToScreen(hwnd, &pt);
-    TrackPopupMenu(h, TPM_LEFTALIGN | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, nullptr);
+    ClientToScreen(native_hwnd, &pt);
+    TrackPopupMenu(h, TPM_LEFTALIGN | TPM_RIGHTBUTTON, pt.x, pt.y, 0, native_hwnd, nullptr);
     DestroyMenu(h);
     return true;
+}
+
+void Refresh(AppState& state) {
+    indicator_manager::RefreshMenuChecks(state);
 }
 
 } // namespace app_menu

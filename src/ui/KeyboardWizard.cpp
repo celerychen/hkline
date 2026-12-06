@@ -3,6 +3,7 @@
 #include "SymbolIndex.h"
 #include "FormulaManager.h"
 #include "chan/chan_manager.h"
+#include "platform/IWindow.h"
 #include <cwctype>
 
 namespace keyboard_wizard {
@@ -108,14 +109,14 @@ void PaletteConfirm(AppState& state) {
         // 否则 K 线仍按旧（宽）绘图区排布，最右若干根溢出到筹码面板区被盖住。
         indicator_manager::ReflowKeepRightAnchor(state);
         state.palette_active = false;
-        if (state.hwnd) InvalidateRect(state.hwnd, nullptr, FALSE);
+        if (state.hwnd) plat::InvalidateWindow(state.hwnd);
         return;
     }
     // 命令式开关：输入 CHAN 回车 -> 切换缠论主图标注（笔/线段/中枢/买卖点）
     if (state.palette_text == L"CHAN") {
         chan_manager::ToggleChan(state);
         state.palette_active = false;
-        if (state.hwnd) InvalidateRect(state.hwnd, nullptr, FALSE);
+        if (state.hwnd) plat::InvalidateWindow(state.hwnd);
         return;
     }
     if (!state.palette_matches.empty() && state.palette_sel >= 0 &&
@@ -152,7 +153,7 @@ void HandleCommandChar(AppState& state, wchar_t ch) {
 
     if (ch == L'\r') {
         PaletteConfirm(state);
-    } else if (ch == L'\b') {
+    } else if (ch == L'\b' || ch == 0x7F) {   // 0x08=Windows 退格；0x7F=macOS 退格(DEL)
         if (!state.palette_text.empty()) state.palette_text.pop_back();
         PaletteRefresh(state);
     } else if (ch == 0x1B) {

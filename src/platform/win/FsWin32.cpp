@@ -115,4 +115,12 @@ bool PickFolder(std::wstring& out_path, const std::wstring& title) {
     return ok;
 }
 
+void ShowAlert(const std::wstring& title, const std::wstring& message) {
+    MessageBoxW(nullptr, message.c_str(), title.c_str(), MB_ICONWARNING);
+}
+
+bool PickChoice(const std::wstring&, const std::vector<std::wstring>&, int&) {
+    return false;   // Windows 端参数选择走既有 HMENU，不使用该抽象
+}
+
 }  // namespace plat

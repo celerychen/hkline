@@ -6,6 +6,7 @@
 #include "AdjustFactorStore.h"
 #include "min_line.h"
 #include "min_parquet.h"
+#include "lc5_line.h"
 #include "platform/fs_util.h"
 
 namespace min_cache {
@@ -39,7 +40,18 @@ void Fold0930(KLineSeries& bars) {
 bool StatLc1(const std::string& vipdoc_root, const std::string& code, MinStore::Stamp& out) {
     if (vipdoc_root.empty() || code.size() < 2) return false;
     const std::string mkt  = code.substr(0, 2);
-    const std::string path = vipdoc_root + "\\" + mkt + "\\minline\\" + code + ".lc1";
+    const std::string path = vipdoc_root + "/" + mkt + "/minline/" + code + ".lc1";
+    uint64_t sz = 0, mt = 0;
+    if (!plat::FileStat(path, sz, mt)) return false;
+    out.size  = sz;
+    out.mtime = (int64_t)mt;
+    return true;
+}
+
+bool StatLc5(const std::string& vipdoc_root, const std::string& code, MinStore::Stamp& out) {
+    if (vipdoc_root.empty() || code.size() < 2) return false;
+    const std::string mkt  = code.substr(0, 2);
+    const std::string path = vipdoc_root + "/" + mkt + "/fzline/" + code + ".lc5";
     uint64_t sz = 0, mt = 0;
     if (!plat::FileStat(path, sz, mt)) return false;
     out.size  = sz;
@@ -173,6 +185,34 @@ void MinStore::Preload(const std::string& vipdoc_root, const std::string& archiv
 const KLineSeries* MinStore::Get(const std::string& vipdoc_root, const std::string& archive_root,
                                  const std::string& code, int period, int adjust) {
     if (code.size() < 2) return nullptr;
+
+    // 5 分钟基线（无 1 分钟数据时）：直接读 .lc5，15/30/60 由 5 分钟合成。
+    // 保留 .lc1 / Arrow 归档原链路；有这些源时仍优先走下面的原始 1 分钟路径。
+    if (archive_root.empty() && period >= 5 && period <= 60) {
+        Stamp lc5_stamp;
+        if (StatLc5(vipdoc_root, code, lc5_stamp)) {
+            const std::string lc5_key = code + "|lc5|" + std::to_string(period) + "|" + std::to_string(adjust);
+            auto lc5_it = done_.find(lc5_key);
+            if (lc5_it != done_.end() && lc5_it->second.a_src == lc5_stamp) {
+                ++hit_count;
+                return &lc5_it->second.bars;
+            }
+            KLineSeries raw5;
+            if (!lc5_line::LoadLc5(vipdoc_root, code, raw5)) return nullptr;
+            ++parse_count;
+            KLineSeries bars = (period == 5) ? raw5 : lc5_line::Aggregate5m(raw5, period);
+            if (period != 5) ++aggregate_count;
+            adjust_factor_store::ApplyAdjustment(bars, adjust, code);
+            Entry e;
+            e.bars = std::move(bars);
+            e.a_src = lc5_stamp;
+            e.l_src = Stamp{};
+            auto inserted = done_.find(lc5_key);
+            if (inserted != done_.end()) inserted->second = std::move(e);
+            else inserted = done_.emplace(lc5_key, std::move(e)).first;
+            return &inserted->second.bars;
+        }
+    }
 
     Stamp a_stamp, l_stamp;
     if (!StatStamps(vipdoc_root, archive_root, code, a_stamp, l_stamp)) return nullptr;

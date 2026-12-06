@@ -5,11 +5,16 @@
 //   KeyboardWizard（键盘精灵）Painter（绘图指令 + 渲染）
 //   InputController（窗口消息分发）
 // ============================================================
+#ifdef _WIN32
 #include <windows.h>
 #include <windowsx.h>
+#endif
+#include <chrono>
+#include <clocale>
 #include <cstdio>
 #include <cstdlib>
 #include <cwctype>
+#include <filesystem>
 #include <string>
 #include <vector>
 #include <fstream>
@@ -31,6 +36,7 @@
 #include "chan/chan_manager.h"
 #include "kline_agg.h"
 #include "platform/IWindow.h"
+#include "platform/fs_util.h"
 
 // 窗口过程：仅做 C 回调转发
 // 窗口消息由 plat::Win32Window → InputController::HandleEvent 处理（见文件末尾主循环）。
@@ -38,8 +44,50 @@
 // ============================================================
 // 命令行：--dump <png>   --indicators VOL,KDJ,MACD   --keys ...   --palette ...
 // ============================================================
+#ifndef _WIN32
+namespace {
+int g_argc = 0;
+char** g_argv = nullptr;
+const wchar_t* CommandLineText() {
+    static std::wstring cmd;
+    if (!cmd.empty()) return cmd.c_str();
+    for (int i = 0; i < g_argc; ++i) {
+        if (i) cmd.push_back(L' ');
+        const std::wstring arg = plat::Utf8ToWide(g_argv[i]);
+        if (arg.find(L' ') != std::wstring::npos) {
+            cmd.push_back(L'"');
+            cmd += arg;
+            cmd.push_back(L'"');
+        } else {
+            cmd += arg;
+        }
+    }
+    return cmd.c_str();
+}
+}
+#define GetCommandLineW CommandLineText
+#else
+static const wchar_t* CommandLineText() { return GetCommandLineW(); }
+#endif
+
+static void ReportError(const std::wstring& title, const std::wstring& message) {
+#ifdef _WIN32
+    MessageBoxW(nullptr, message.c_str(), title.c_str(), MB_ICONERROR);
+#else
+    fprintf(stderr, "%ls: %ls\n", title.c_str(), message.c_str());
+#endif
+}
+
+static void ReportError(const std::string& title, const std::string& message) {
+#ifdef _WIN32
+    MessageBoxA(nullptr, message.c_str(), title.c_str(), MB_ICONWARNING);
+#else
+    fprintf(stderr, "%s: %s\n", title.c_str(), message.c_str());
+#endif
+}
+
 static bool ParseDumpPath(std::wstring& out_path) {
-    const wchar_t* cmd = GetCommandLineW();
+    const wchar_t* cmd = CommandLineText();
     const wchar_t* pos = (cmd != nullptr) ? wcsstr(cmd, L"--dump") : nullptr;
     if (pos == nullptr) return false;
     pos += 6;
@@ -66,17 +114,66 @@ static bool ParseAsciiArg(const wchar_t* name, std::string& out_value) {
     pos += wcslen(name);
     while (*pos == L' ' || *pos == L'\t') ++pos;
     if (*pos == L'\0') return false;
+    if (*pos == L'"') {
+        ++pos;
+        const wchar_t* end = wcschr(pos, L'"');
+        if (end == nullptr || end == pos) return false;
+        std::wstring wide(pos, end);
+        out_value = plat::WideToUtf8(wide);
+        return !out_value.empty();
+    }
     const wchar_t* end = pos;
     while (*end != L'\0' && *end != L' ' && *end != L'\t') ++end;
     if (end == pos) return false;
     std::wstring wide(pos, end);
-    out_value.assign(wide.begin(), wide.end());      // 代码/目录均为 ASCII
+    out_value = plat::WideToUtf8(wide);
     return !out_value.empty();
 }
 
 static bool ParseCode(std::string& out_code)   { return ParseAsciiArg(L"--code", out_code);   }
 static bool ParseVipdoc(std::string& out_root) { return ParseAsciiArg(L"--vipdoc", out_root); }
 static bool ParseArchive(std::string& out_root) { return ParseAsciiArg(L"--archive", out_root); }
+
+// 通达信数据目录解析顺序：
+//   1) 命令行 --vipdoc
+//   2) 环境变量 KLINE_VIPDOC（脚本/自动化最省事）
+//   3) 上次成功使用的路径（database/vipdoc_path.txt 自动记忆）
+//   4) 自动探测（Windows: 常见安装目录；Mac: Parallels/VMware 挂载盘）
+static std::string VipdocConfigFile() {
+    return AppState::GetDataDir() + "/vipdoc_path.txt";
+}
+
+static std::string ReadVipdocConfig() {
+    std::ifstream in(VipdocConfigFile());
+    if (!in) return std::string();
+    std::string line;
+    std::getline(in, line);
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t'))
+        line.pop_back();
+    return line;
+}
+
+static void SaveVipdocConfig(const std::string& root) {
+    if (root.empty()) return;
+    std::error_code ec;
+    std::filesystem::create_directories(AppState::GetDataDir(), ec);
+    std::ofstream out(VipdocConfigFile(), std::ios::trunc);
+    if (out) out << root << "\n";
+}
+
+static std::string ResolveVipdocRootArg() {
+    std::string root;
+    if (ParseVipdoc(root)) return root;
+    if (const char* env = std::getenv("KLINE_VIPDOC")) {
+        if (env[0] != '\0') return env;
+    }
+    // 自动探测优先（挂载盘名可能变化）；探测失败再回落"上次成功的路径"
+    tdx_day::DetectVipdocRoot(root);
+    if (!root.empty()) return root;
+    root = ReadVipdocConfig();
+    if (!root.empty() && tdx_day::IsVipdocRoot(root)) return root;
+    return root;
+}
 
 // 纯开关 flag：命令行里出现该 token 即返回 true（无需 =value），用于 --simvzoom 等。
 static bool ParseFlag(const wchar_t* name) {
@@ -166,7 +263,12 @@ static bool LoadTextFile(const std::string& path, std::string& out) {
     return !out.empty();
 }
 
-int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
+static int RunApp() {
+#ifndef _WIN32
+    // macOS：宽字符 printf 会按 locale 转换格式串，C locale 下中文会被截断 →
+    // 必须先切到系统 UTF-8 locale（Windows 的 MSVC 不走 locale，不受影响）。
+    setlocale(LC_ALL, "");
+#endif
     AppState& state = AppState::Get();
 
     std::wstring dump_path;
@@ -258,14 +360,13 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     //   1) 通达信 vipdoc .day（主路径，不复权原始价）
     //   2) 失败 -> data\\sh000001_daily.csv（baostock，可与 .day 交叉验证）
     //   3) 失败 -> GenerateFakeData 兜底
-    std::string vipdoc_root;
-    if (!ParseVipdoc(vipdoc_root)) tdx_day::DetectVipdocRoot(vipdoc_root);
+    std::string vipdoc_root = ResolveVipdocRootArg();
     // 按票分片 1min 归档（分钟线全历史，统一折240）：--archive 显式指定，
     // 否则探测默认目录（含 index.txt 即启用）；缺失则分钟线回退通达信 lc1。
     std::string archive_root;
     if (!ParseArchive(archive_root)) {
-        const std::string cand = "D:\\BaiduNetdiskDownload\\1min_by_symbol";
-        std::ifstream probe(cand + "\\index.txt");
+        const std::string cand = "D:/BaiduNetdiskDownload/1min_by_symbol";
+        std::ifstream probe(cand + "/index.txt");
         if (probe) archive_root = cand;
     }
     std::string symbol;
@@ -286,10 +387,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
             std::string d = exe;
             for (int level = 0; level < 6 && adj_path.empty(); ++level) {
                 // 主路径：database/adjust_factors.json（与 CapitalStore 同目录约定）
-                const std::string cand_db = d + "\\database\\adjust_factors.json";
+                const std::string cand_db = d + "/database/adjust_factors.json";
                 if (exists(cand_db)) { adj_path = cand_db; break; }
                 // 兜底：exe 旁直接放 adjust_factors.json
-                const std::string cand_local = d + "\\adjust_factors.json";
+                const std::string cand_local = d + "/adjust_factors.json";
                 if (exists(cand_local)) { adj_path = cand_local; break; }
                 // 向上一级
                 const size_t pos = d.find_last_of("\\/");
@@ -314,6 +415,12 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     {
         int pv = 0;
         if (ParseIntArg(L"--period", pv) && pv >= 0 && pv < AppState::kPeriodCount) {
+#ifdef __APPLE__
+            if (pv == 0) {
+                fprintf(stderr, "[warn] 1-minute period is disabled on macOS (no 1m data); fallback to daily\n");
+                pv = AppState::kPeriodDay;
+            }
+#endif
             state.period = pv;
             state.zoom_base_period = pv;
         }
@@ -335,22 +442,21 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
             frame_ok = state.PublishMarketData(std::move(shown));
         }
         if (dump_mode) printf("[data] tdx .day: %s @ %s\n", symbol.c_str(), vipdoc_root.c_str());
+        SaveVipdocConfig(vipdoc_root);   // 记住这次可用的路径，下次不用再带参数
     } else {
         // 兜底日线：优先 database\（与复权因子/股本同目录 → 分发只需带一份 database\）；
         //   再兼容旧布局回退 data\。
-        std::string csv_path = AppState::GetExeDir() + "\\database\\sh000001_daily.csv";
-        if (GetFileAttributesA(csv_path.c_str()) == INVALID_FILE_ATTRIBUTES)
-            csv_path = AppState::GetExeDir() + "\\data\\sh000001_daily.csv";
+        std::string csv_path = AppState::GetDataDir() + "/sh000001_daily.csv";
+        if (!plat::FileExists(csv_path))
+            csv_path = AppState::GetExeDir() + "/data/sh000001_daily.csv";
         if (LoadBaostockCsv(csv_path, loaded) && !loaded.empty()) {
             frame_ok = state.PublishMarketData(std::move(loaded));
             if (dump_mode) printf("[data] fallback csv: %s\n", csv_path.c_str());
         } else {
             indicator_manager::GenerateFakeData(state, 500);
             if (!dump_mode)
-                MessageBoxA(nullptr,
-                            ("CSV load failed: " + csv_path +
-                             "\ntdx root: " + (vipdoc_root.empty() ? "(未找到)" : vipdoc_root)).c_str(),
-                            "Data", MB_ICONWARNING);
+                ReportError("Data", "CSV load failed: " + csv_path +
+                            "\ntdx root: " + (vipdoc_root.empty() ? "(未找到)" : vipdoc_root));
         }
     }
     state.data_source_tdx = from_tdx;
@@ -372,7 +478,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     //   主包 capital.bin 用 gbbq 全量派生（指纹变了自动重建），
     //   补录包 capital_extra.bin 由 tools/baostock_fill_capital.py 离线补齐 gbbq 没覆盖的标的。
     {
-        const std::string database_dir = AppState::GetExeDir() + "\\database";
+        const std::string database_dir = AppState::GetDataDir();
         const std::string gbbq_path = capital_store::GbbqPathFromVipdoc(vipdoc_root);
         capital_store::Initialize(database_dir, gbbq_path);
         if (dump_mode) {
@@ -393,7 +499,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     }
     if (!frame_ok) {
         if (dump_mode) printf("[warn] columnar frame mismatch: frame differs from bars\n");
-        else            MessageBoxA(nullptr, "Columnar frame mismatch: frame differs from bars", "Data", MB_ICONWARNING);
+        else            ReportError("Data", "Columnar frame mismatch: frame differs from bars");
     }
 
     // 参数 schema 与参考库适配器默认值的一致性自检
@@ -401,8 +507,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
         const std::string check = indicator_catalog::SelfCheck();
         if (!check.empty()) {
             if (dump_mode) printf("[warn] schema self-check failed: %s\n", check.c_str());
-            else            MessageBoxA(nullptr, ("Schema self-check failed: " + check).c_str(),
-                                          "Data", MB_ICONWARNING);
+            else            ReportError("Data", "Schema self-check failed: " + check);
         } else if (dump_mode) {
             printf("[ok] schema self-check passed (%d indicators)\n",
                    indicator_catalog::Count());
@@ -574,6 +679,12 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
 
     if (has_keys) {                       // 自动化验证：按真实键盘路径回放按键
         for (wchar_t ch : keys) keyboard_wizard::HandleCommandChar(state, ch);
+        if (dump_mode) {
+            printf("[palette] active=%d text=%s matches=%d sel=%d\n",
+                   state.palette_active ? 1 : 0,
+                   plat::WideToUtf8(state.palette_text).c_str(),
+                   (int)state.palette_matches.size(), state.palette_sel);
+        }
         keyboard_wizard::HandleCommandChar(state, L'\r');         // 回车确认
     }
 
@@ -699,6 +810,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
 
     // headless 回归：--simvzoom 用合成消息驱动 InputController，
     // 验证「左键在右侧价格轴条带上下拖动」是否真能触发主图垂直缩放（不需要真实窗口）。
+#ifdef _WIN32
     {
         if (ParseFlag(L"--simvzoom")) {
             const float cw = 1200.f, ch = 700.f;   // 固定窗口尺寸（仅用于布局，避免依赖真实 WM_SIZE）
@@ -733,26 +845,202 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
                    (int)state.view().PriceZoomed());
         }
     }
+#endif
 
-    if (dump_mode) return painter::DumpFrame(state, dump_path);
+    {
+        int bench = 0;
+        if (ParseIntArg(L"--bench-zoom", bench) && bench > 0) {
+            const auto tz = std::chrono::steady_clock::now();
+            for (int i = 0; i < bench; ++i) input_controller::ZoomKeepingCursor(state, 1.15f);
+            const double ms = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - tz).count();
+            printf("[bench] zoom x%d = %.1f ms (%.2f ms/op)\n", bench, ms, ms / bench);
+            return 0;
+        }
+    }
+
+    if (dump_mode) {
+        const auto t0 = std::chrono::steady_clock::now();
+        const int rc = painter::DumpFrame(state, dump_path);
+        const double ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - t0).count();
+        printf("[render] %.1f ms\n", ms);
+        return rc;
+    }
 
     // 窗口（平台无关）：由 plat::CreateWindow() 按平台创建（Windows=Win32，macOS=Cocoa）
     auto window = plat::CreateAppWindow();
+#ifdef _WIN32
     if (!window->Create(L"KLine Engine (Route B / Direct2D + 键盘精灵)", 1280, 720)) return 1;
+#else
+    // macOS：窗口尺寸由 Cocoa 后端按屏幕可用区域决定，这里给的只是最小值
+    if (!window->Create(L"KLine Engine", 1280, 720)) return 1;
+#endif
 
     if (!state.renderer().Init(window->Handle())) {
-        MessageBoxW(static_cast<HWND>(window->Handle()), L"渲染后端初始化失败", L"Error", MB_ICONERROR);
+        ReportError(L"Error", L"渲染后端初始化失败");
         return 1;
     }
 
-    state.hwnd = static_cast<HWND>(window->Handle());
+    state.hwnd = window->Handle();
+
+    // 首帧布局：macOS 没有 WM_SIZE，这里主动取客户区尺寸并画第一帧
+    {
+        int cw = 0, ch = 0;
+        window->GetContentSize(cw, ch);
+        if (cw > 0 && ch > 0) {
+            state.client_w = cw;
+            state.client_h = ch;
+            state.renderer().Resize((plat::u32)cw, (plat::u32)ch);
+            state.view().SetViewport(cw, ch);
+            indicator_manager::LayoutPanes(state, cw, ch);
+        }
+        state.renderer().Begin();
+        painter::DrawChart(state);
+        state.renderer().End();
+    }
+
+    // 一帧绘制回调：macOS 由视图在 drawRect 时调用（延迟绘制 + 合并重绘请求）；
+    // Windows 走 WM_PAINT，不使用该回调。
+    window->SetRenderCallback([&state]() {
+        state.renderer().Begin();
+        painter::DrawChart(state);
+        state.renderer().End();
+    });
+
     formula_manager::RefreshUserFormulas();   // 启动即加载用户公式缓存，键盘精灵可直接按名调出
     indicator_manager::UpdateWindowTitle(state);
 
     // 菜单栏：数据 / 指标 / AI模型（指标项勾选状态随指标增删自动同步）
-    app_menu::Build(state, static_cast<HINSTANCE>(window->NativeInstance()), state.hwnd);
+    app_menu::Build(state, window->NativeInstance(), state.hwnd);
 
     window->Show();
+
+    // 自动化冒烟：打开一次公式编辑器后立即退出
+    if (ParseFlag(L"--ui-smoke-editor")) {
+        formula_manager::FormulaDef smoke_def;
+        smoke_def.type = formula_manager::FormulaType::Tech;
+        smoke_def.name = "冒烟公式";
+        smoke_def.source = "MA:MA(CLOSE,5);\n";
+        formula_manager::RunFormulaEditor(state.hwnd, &state, smoke_def, true);
+        state.renderer().Shutdown();
+        return 0;
+    }
+
+    // 自动化冒烟：合成一次右键短按，验证指标右键菜单事件链路（配 KLINE_UI_SMOKE=1 自动关闭菜单）
+    // 自动化冒烟：验证参数枚举菜单（KLINE_UI_SMOKE=1 时不弹菜单）
+    if (ParseFlag(L"--ui-choice-smoke")) {
+        int choice = -1;
+        const bool ok = plat::PickChoice(L"选择参数值",
+                                         {L"MA", L"EMA", L"SMA", L"WMA"}, choice);
+        printf("[choice] ok=%d index=%d\n", ok ? 1 : 0, choice);
+        state.renderer().Shutdown();
+        return 0;
+    }
+
+    if (ParseFlag(L"--ui-rightclick-smoke")) {
+        // 点副图整块必定命中该副图指标（与 Windows 右键口径一致）
+        const int hit_y = state.sub_rects.empty()
+                              ? 300
+                              : (int)((state.sub_rects[0].top + state.sub_rects[0].bottom) * 0.5f);
+        plat::Event down;
+        down.type = plat::Event::MouseDown;
+        down.button = 1;
+        down.x = 300; down.y = hit_y;
+        down.native_hwnd = state.hwnd;
+        input_controller::HandleEvent(down);
+        plat::Event up = down;
+        up.type = plat::Event::MouseUp;
+        input_controller::HandleEvent(up);
+        // 模拟 macOS 重复投递抬起事件：菜单/缩放都只允许触发一次
+        input_controller::HandleEvent(up);
+        input_controller::HandleEvent(up);
+        state.renderer().Shutdown();
+        return 0;
+    }
+
+    // 自动化冒烟：在主图 MA 线上做一次右键，检查命中与视图是否被误缩放
+    if (ParseFlag(L"--ui-ma-rightclick-smoke")) {
+        int hit_catalog = -2;
+        float hx = 300.f, hy = 300.f;
+        if (!state.overlays.empty() && !state.overlays[0].result.lines.empty()) {
+            const auto& line = state.overlays[0].result.lines[0];
+            const int idx = (state.view().FirstVisibleIndex() + state.view().LastVisibleIndex()) / 2;
+            if (idx >= 0 && idx < (int)line.size() && IsValid(line[(size_t)idx])) {
+                hx = state.view().IndexToX((float)idx);
+                hy = state.view().PriceToY(line[(size_t)idx]);
+                hit_catalog = painter::HitTestIndicator(state, hx, hy);
+            }
+        }
+        const float before = state.view().LastVisibleIndex() - state.view().FirstVisibleIndex();
+        printf("[ma-hit] x=%.1f y=%.1f catalog=%d before=[%d,%d]\n", hx, hy, hit_catalog,
+               state.view().FirstVisibleIndex(), state.view().LastVisibleIndex());
+        plat::Event down;
+        down.type = plat::Event::MouseDown;
+        down.button = 1;
+        down.x = (int)hx; down.y = (int)hy;
+        down.native_hwnd = state.hwnd;
+        input_controller::HandleEvent(down);
+        plat::Event up = down;
+        up.type = plat::Event::MouseUp;
+        input_controller::HandleEvent(up);
+        const float after = state.view().LastVisibleIndex() - state.view().FirstVisibleIndex();
+        printf("[ma-click] visible before=%.0f after=%.0f  after=[%d,%d]\n", before, after,
+               state.view().FirstVisibleIndex(), state.view().LastVisibleIndex());
+        state.renderer().Shutdown();
+        return 0;
+    }
+
+
+    // 自动化冒烟：验证右键菜单 Delete 命令（不弹菜单）
+    if (ParseFlag(L"--ui-delete-smoke")) {
+        const int before = (int)state.overlays.size() + (int)state.sub_panes.size();
+        if (!state.overlays.empty() && !state.overlays[0].result.lines.empty()) {
+            const auto& line = state.overlays[0].result.lines[0];
+            const int idx = (state.view().FirstVisibleIndex() + state.view().LastVisibleIndex()) / 2;
+            if (idx >= 0 && idx < (int)line.size() && IsValid(line[(size_t)idx])) {
+                const float hx = state.view().IndexToX((float)idx);
+                const float hy = state.view().PriceToY(line[(size_t)idx]);
+                state.context_catalog = painter::HitTestIndicator(state, hx, hy);
+            }
+        }
+        input_controller::HandleMenuCommand(AppState::kIdDeleteIndicator);
+        const int after = (int)state.overlays.size() + (int)state.sub_panes.size();
+        printf("[delete] catalog=%d active %d -> %d\n", state.context_catalog, before, after);
+        state.renderer().Shutdown();
+        return 0;
+    }
+
+    if (ParseFlag(L"--ui-rightdrag-smoke")) {
+        const float before = state.view().LastVisibleIndex() - state.view().FirstVisibleIndex();
+        plat::Event down;
+        down.type = plat::Event::MouseDown;
+        down.button = 1;
+        down.x = 300; down.y = 300;
+        down.native_hwnd = state.hwnd;
+        input_controller::HandleEvent(down);
+        plat::Event move = down;
+        move.type = plat::Event::MouseMove;
+        move.x = 500;
+        input_controller::HandleEvent(move);
+        plat::Event up = move;
+        up.type = plat::Event::MouseUp;
+        input_controller::HandleEvent(up);
+        // 重复抬起不应再触发任何动作
+        input_controller::HandleEvent(up);
+        input_controller::HandleEvent(up);
+        const float after = state.view().LastVisibleIndex() - state.view().FirstVisibleIndex();
+        printf("[rightdrag] visible before=%.0f after=%.0f\n", before, after);
+        state.renderer().Shutdown();
+        return 0;
+    }
+
+
+    if (ParseFlag(L"--ui-smoke")) {
+        formula_manager::RunFormulaManager(state.hwnd, &state);
+        state.renderer().Shutdown();
+        return 0;
+    }
 
     // 主循环：平台无关事件入口（迁移期内部复用 Win32 消息逻辑）
     window->Run([](const plat::Event& e) -> intptr_t {
@@ -762,3 +1050,15 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     state.renderer().Shutdown();
     return 0;
 }
+
+#ifdef _WIN32
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+    return RunApp();
+}
+#else
+int main(int argc, char** argv) {
+    g_argc = argc;
+    g_argv = argv;
+    return RunApp();
+}
+#endif

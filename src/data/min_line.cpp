@@ -11,7 +11,7 @@ bool LoadLc1(const std::string& vipdoc_root, const std::string& code, KLineSerie
     out.clear();
     if (code.size() < 2 || vipdoc_root.empty()) return false;
     const std::string mkt  = code.substr(0, 2);
-    const std::string path = vipdoc_root + "\\" + mkt + "\\minline\\" + code + ".lc1";
+    const std::string path = vipdoc_root + "/" + mkt + "/minline/" + code + ".lc1";
 
     FILE* fp = fopen(path.c_str(), "rb");
     if (fp == nullptr) return false;

@@ -13,9 +13,7 @@
 //   Int / Float / Bool / Enum / PeriodList
 // 另有"条件显示"（visible_when_*，对齐前端 onMaTypeChange 的联动）。
 // ============================================================
-#include <windows.h>
 #include "platform/Types.h"
-#include <d2d1.h>
 #include <string>
 #include <vector>
 

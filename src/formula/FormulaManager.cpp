@@ -1,5 +1,7 @@
 // 公式管理器 / 编辑器（通达信式）—— 原生 Win32 控件模态对话框实现
 #include "FormulaManager.h"
+
+#include <algorithm>
 #include "platform/fs_util.h"
 
 #include <cstdio>
@@ -316,7 +318,7 @@ void SetEdit(HWND h, const std::string& u) { SetWindowTextW(h, U2W(ToCRLF(u)).c_
 // 公式库文件读写
 // ============================================================
 std::string FormulasDir() {
-    std::string dir = AppState::GetExeDir() + "\\formulas";
+    std::string dir = AppState::GetFormulaDir();
     CreateDirectoryA(dir.c_str(), nullptr);
     return dir;
 }
@@ -433,6 +435,9 @@ std::vector<FormulaDef> ListFormulas(FormulaType type) {
         FormulaDef d;
         if (LoadFormula(dir + "\\" + fn, d) && d.type == type) res.push_back(std::move(d));
     }
+    // 按名称排序：目录遍历顺序在 Windows/macOS 上不一致，排序后两端列表完全对齐
+    std::sort(res.begin(), res.end(),
+              [](const FormulaDef& a, const FormulaDef& b) { return a.name < b.name; });
     return res;
 }
 
@@ -521,7 +526,7 @@ void ApplyFormula(AppState* state, const FormulaDef& def) {   // 公开接口（
             existing = std::move(f);
             indicator_manager::RebuildFormula(*state);
             indicator_manager::LayoutPanes(*state, state->client_w, state->client_h);
-            if (state->hwnd) InvalidateRect(state->hwnd, nullptr, FALSE);
+            if (state->hwnd) InvalidateRect(static_cast<HWND>(state->hwnd), nullptr, FALSE);
             return;
         }
     }
@@ -533,7 +538,7 @@ void ApplyFormula(AppState* state, const FormulaDef& def) {   // 公开接口（
     // 也做了防御性 LayoutPanes，这里先算好，保证本帧即可正确分格。
     indicator_manager::LayoutPanes(*state, state->client_w, state->client_h);
     // 通知主窗口重绘（布局会按 formula.enabled 重新分配副图区）
-    if (state->hwnd) InvalidateRect(state->hwnd, nullptr, FALSE);
+    if (state->hwnd) InvalidateRect(static_cast<HWND>(state->hwnd), nullptr, FALSE);
 }
 
 // ============================================================
@@ -554,7 +559,7 @@ bool FindFormulaDef(const std::string& name, FormulaDef& out) {
     return false;
 }
 
-void EditCurrentFormula(HWND owner, AppState* state) {
+void EditCurrentFormula(plat::WindowHandle owner, AppState* state) {
     if (!state) return;
     const int idx = state->context_formula_index;
     if (idx < 0 || idx >= (int)state->formulas.size()) return;
@@ -566,7 +571,7 @@ void EditCurrentFormula(HWND owner, AppState* state) {
     }
     if (RunFormulaEditor(owner, state, d, false)) {
         // 编辑器「确定」内部已 SaveFormula + ApplyFormula；这里只需保证重绘
-        if (state->hwnd) InvalidateRect(state->hwnd, nullptr, FALSE);
+        if (state->hwnd) InvalidateRect(static_cast<HWND>(state->hwnd), nullptr, FALSE);
     }
 }
 
@@ -578,7 +583,7 @@ void RemoveCurrentFormula(AppState* state) {
     if (state->context_formula_index >= (int)state->formulas.size())
         state->context_formula_index = -1;
     indicator_manager::LayoutPanes(*state, state->client_w, state->client_h);
-    if (state->hwnd) InvalidateRect(state->hwnd, nullptr, FALSE);
+    if (state->hwnd) InvalidateRect(static_cast<HWND>(state->hwnd), nullptr, FALSE);
 }
 
 // ============================================================
@@ -637,7 +642,7 @@ int FindFormulaByName(const std::wstring& text) {
 void ApplyUserFormulaByIndex(AppState* state, int index) {
     if (!state || index < 0 || index >= (int)g_user_formulas.size()) return;
     ApplyFormula(state, g_user_formulas[(size_t)index]);
-    if (state->hwnd) InvalidateRect(state->hwnd, nullptr, FALSE);
+    if (state->hwnd) InvalidateRect(static_cast<HWND>(state->hwnd), nullptr, FALSE);
 }
 
 // ============================================================
@@ -769,16 +774,17 @@ LRESULT CALLBACK EditorProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return DefWindowProcW(h, m, w, l);
 }
 
-bool RunFormulaEditor(HWND owner, AppState* state, FormulaDef& def, bool is_new) {
+bool RunFormulaEditor(plat::WindowHandle owner, AppState* state, FormulaDef& def, bool is_new) {
+    HWND native_owner = static_cast<HWND>(owner);
     InitFont();
     RegisterEditorClass();
     HWND h = CreateWindowExW(WS_EX_CONTROLPARENT, g_editor_class, L"指标公式编辑器",
                              WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME,
-                             CW_USEDEFAULT, 0, 900, 620, owner, nullptr, GetInst(owner), nullptr);
+                             CW_USEDEFAULT, 0, 900, 620, native_owner, nullptr, GetInst(native_owner), nullptr);
     if (!h) return false;
 
     EditorCtx c;
-    c.state = state; c.def = &def; c.is_new = is_new; c.owner = owner;
+    c.state = state; c.def = &def; c.is_new = is_new; c.owner = native_owner;
 
     ClearCards(h);   // 每个对话框独占一份分区布局
 
@@ -829,7 +835,7 @@ bool RunFormulaEditor(HWND owner, AppState* state, FormulaDef& def, bool is_new)
     FillEditor(&c, def);
 
     // 居中到 owner
-    RECT r; GetWindowRect(owner, &r);
+    RECT r; GetWindowRect(native_owner, &r);
     int ox = r.left + (r.right - r.left - 900) / 2;
     int oy = r.top + (r.bottom - r.top - 620) / 2;
     SetWindowPos(h, nullptr, ox < 0 ? 50 : ox, oy < 0 ? 50 : oy, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
@@ -842,7 +848,7 @@ bool RunFormulaEditor(HWND owner, AppState* state, FormulaDef& def, bool is_new)
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
-    SetForegroundWindow(owner);
+    SetForegroundWindow(native_owner);
     return c.saved;
 }
 
@@ -1174,7 +1180,8 @@ LRESULT CALLBACK ManagerProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return DefWindowProcW(h, m, w, l);
 }
 
-void RunFormulaManager(HWND owner, AppState* state) {
+void RunFormulaManager(plat::WindowHandle owner, AppState* state) {
+    HWND native_owner = static_cast<HWND>(owner);
     InitFont();
     RegisterManagerClass();
     EnsureSample();
@@ -1182,11 +1189,11 @@ void RunFormulaManager(HWND owner, AppState* state) {
 
     HWND h = CreateWindowExW(WS_EX_CONTROLPARENT, g_manager_class, L"公式管理器",
                              WS_POPUP | WS_CAPTION | WS_SYSMENU,
-                             CW_USEDEFAULT, 0, 540, 420, owner, nullptr, GetInst(owner), nullptr);
+                             CW_USEDEFAULT, 0, 540, 420, native_owner, nullptr, GetInst(native_owner), nullptr);
     if (!h) return;
 
     ManagerCtx c;
-    c.state = state; c.owner = owner;
+    c.state = state; c.owner = native_owner;
 
     ClearCards(h);
     AddCard(h, 10, 8, 520, 32);          // 顶部：公式类别
@@ -1207,7 +1214,7 @@ void RunFormulaManager(HWND owner, AppState* state) {
     SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)&c);
     RefreshManagerList(&c);
 
-    RECT r; GetWindowRect(owner, &r);
+    RECT r; GetWindowRect(native_owner, &r);
     int ox = r.left + (r.right - r.left - 540) / 2;
     int oy = r.top + (r.bottom - r.top - 420) / 2;
     SetWindowPos(h, nullptr, ox < 0 ? 50 : ox, oy < 0 ? 50 : oy, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
@@ -1220,7 +1227,7 @@ void RunFormulaManager(HWND owner, AppState* state) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
-    SetForegroundWindow(owner);
+    SetForegroundWindow(native_owner);
 }
 
 // ============================================================

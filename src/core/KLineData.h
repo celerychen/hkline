@@ -8,6 +8,7 @@
 #include <string>
 #include <limits>
 #include <cstdio>
+#include <cmath>
 
 // 参考 C++ 指标库的数据帧（列式 SoA）。搬自 src/indicators/fiv_ts/ohlc.h。
 #include "indicators/fiv_ts/ohlc.h"
@@ -117,6 +118,15 @@ struct MACDResult {
     std::vector<float> macd;  // MACD = 2 * (DIF - DEA)
 };
 MACDResult CalcMACD(const KLineSeries& bars, int fast = 12, int slow = 26, int signal = 9);
+
+// cross —— 通用「上穿」判定（先做差再判符号，不直接比大小）。调用方保证 i >= 1。
+//   a 在 i 处上穿 b ⇔ (a-b) 由负转正，即上一根差 < 0 且当前根差 > 0。
+//   「取 2 位小数 + 严格不等号」等价于把差与 ±0.005 比较（round2(d)<0 ⇔ d<-0.005，
+//   round2(d)>0 ⇔ d>0.005），故省去 round/除法；纯 float，NaN 比较恒为 false 自动落空。
+//   死叉 = cross(b, a, i)（交换两条序列的位置）。
+inline bool cross(const std::vector<float>& a, const std::vector<float>& b, size_t i) {
+    return (a[i - 1] - b[i - 1]) < -0.005f && (a[i] - b[i]) > 0.005f;
+}
 
 struct KDJResult {
     std::vector<float> k, d, j;

@@ -4,12 +4,11 @@
 #include "platform/fs_util.h"
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include <unordered_map>
 #include <vector>
-
-#include <windows.h>
 
 #include "Blowfish.h"
 
@@ -362,8 +361,11 @@ bool WritePackFile(const std::string& path, std::string& error) {
             return false;
         }
     }
-    if (!MoveFileExA(tmp_path.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-        DeleteFileA(tmp_path.c_str());
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    std::filesystem::rename(tmp_path, path, ec);
+    if (ec) {
+        std::filesystem::remove(tmp_path, ec);
         error = "原子替换失败";
         return false;
     }
@@ -500,7 +502,7 @@ void Initialize(const std::string& database_dir, const std::string& gbbq_path) {
 
     // 1) 补录包（baostock 产出）：不参与指纹判断
     if (!database_dir.empty()) {
-        const std::string extra_path = database_dir + "\\capital_extra.bin";
+        const std::string extra_path = database_dir + "/capital_extra.bin";
         std::vector<uint8_t> raw;
         if (ReadAllBytes(extra_path, raw)) {
             int symbols = 0;
@@ -519,7 +521,7 @@ void Initialize(const std::string& database_dir, const std::string& gbbq_path) {
 
     // 2) 主包：先按指纹读；不匹配或读失败则立刻重建
     if (!database_dir.empty()) {
-        const std::string pack_path = database_dir + "\\capital.bin";
+        const std::string pack_path = database_dir + "/capital.bin";
         std::vector<uint8_t> raw;
         if (ReadAllBytes(pack_path, raw)) {
             int symbols = 0;
@@ -620,9 +622,10 @@ bool FlushIfDirty() {
     if (!state.dirty) return true;
     if (state.database_dir.empty() || state.main_series.empty()) return false;
 
-    CreateDirectoryA(state.database_dir.c_str(), nullptr);
+    std::error_code ec;
+    std::filesystem::create_directories(state.database_dir, ec);
     std::string error;
-    if (!WritePackFile(state.database_dir + "\\capital.bin", error)) return false;
+    if (!WritePackFile(state.database_dir + "/capital.bin", error)) return false;
     state.dirty = false;
     return true;
 }
@@ -633,7 +636,7 @@ std::string GbbqPathFromVipdoc(const std::string& vipdoc_root) {
     while (!root.empty() && (root.back() == '\\' || root.back() == '/')) root.pop_back();
     const size_t slash = root.find_last_of("\\/");
     if (slash == std::string::npos) return std::string();
-    return root.substr(0, slash) + "\\T0002\\hq_cache\\gbbq";
+    return root.substr(0, slash) + "/T0002/hq_cache/gbbq";
 }
 
 }  // namespace capital_store

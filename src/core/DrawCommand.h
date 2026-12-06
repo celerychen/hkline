@@ -13,9 +13,7 @@
 //   **按列表顺序回放的显示列表（display list）**，并把裁剪也做成指令（ClipPush/ClipPop），
 //   整个命令流就是一份可完整重放的绘制记录 —— 这样"迁移前后逐像素一致"可以被严格保证。
 //   z 字段保留为语义标注（Z_*），供后续做显隐/重排使用。
-#include <windows.h>
 #include "platform/Types.h"
-#include <d2d1.h>
 #include <vector>
 #include "KLineData.h"
 

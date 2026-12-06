@@ -25,6 +25,9 @@ bool LoadDayFile(const std::string& file_path, KLineSeries& out);
 // 校验：根目录下存在 sh/sz/bj 任一 lday 子目录（对齐 _is_vipdoc_root）。
 bool DetectVipdocRoot(std::string& out_root);
 
+// 根目录校验：<root>/<mkt>/lday 是否存在（sh/sz/bj 任一）。
+bool IsVipdocRoot(const std::string& root);
+
 // 解析"用户选择"的目录为标准 vipdoc 根：
 //   若该目录本身是 vipdoc 根 → 用它；否则再看 `<所选>/vipdoc`。
 // 都无效返回 false。

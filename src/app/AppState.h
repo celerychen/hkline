@@ -14,7 +14,6 @@
 //   * 交互状态（mtx_ 保护）当前仅 UI 线程访问；若将来后台线程需读取
 //     （例如 ML 读取"当前激活指标参数"），持 mtx_ 即可，不会数据竞争。
 // ============================================================
-#include <windows.h>
 #include "platform/Types.h"
 #include <atomic>
 #include <memory>
@@ -143,6 +142,11 @@ public:
     static constexpr int kHitFormula      = -2;
 
     static std::string GetExeDir();
+    // 数据目录（database/）与公式目录（formulas/）：从 exe 目录逐级向上找已存在的同名目录，
+    // 找不到就用 exe 目录下的同名目录。这样无论从哪个工作目录启动，
+    // 复权因子 / 股本库 / 公式库都落在同一份数据上。
+    static std::string GetDataDir();
+    static std::string GetFormulaDir();
 
     // ---- 渲染器 ----
     Renderer&       renderer()       { return *renderer_; }
@@ -256,11 +260,11 @@ public:
     std::vector<ActiveIndicator>  overlays;
     std::vector<ActiveIndicator>  sub_panes;    // 子图列表
 
-    HWND               hwnd = nullptr;
-    HMENU              menu = nullptr;              // 主菜单
-    HMENU              menu_indicator_root = nullptr;    // "指标"弹出菜单
-    std::vector<HMENU> menu_indicator_groups;           // 各指标组菜单（勾选状态同步用）
-    HMENU              menu_added = nullptr;              // "已显示指标 (N)" 弹出菜单
+    plat::WindowHandle hwnd = nullptr;
+    plat::MenuHandle   menu = nullptr;                       // 主菜单
+    plat::MenuHandle   menu_indicator_root = nullptr;        // "指标"弹出菜单
+    std::vector<plat::MenuHandle> menu_indicator_groups;     // 各指标组菜单（勾选状态同步用）
+    plat::MenuHandle   menu_added = nullptr;                 // "已显示指标 (N)" 弹出菜单
     int                menu_added_pos = -1;               // 该项在主菜单里的位置
 
     // 键盘命令面板（通达信"键盘精灵"）：候选既可以是"指标"，也可以是"标的"

@@ -27,7 +27,10 @@ struct Rect {
     float l = 0.f, t = 0.f, r = 0.f, b = 0.f;
 };
 
-// 原生窗口句柄：Windows=HWND，macOS=NSView*，SDL=SDL_Window*
-using WindowHandle = void*;
+// 原生句柄一律以不透明 void* 跨层传递；具体平台后端内部再转回原生类型。
+// Windows=HWND/HMENU/HINSTANCE，macOS=NSView*/NSMenu*/NSApplication*。
+using WindowHandle   = void*;
+using MenuHandle     = void*;
+using InstanceHandle = void*;
 
 }  // namespace plat

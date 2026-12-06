@@ -53,10 +53,10 @@ bool                 DeleteFormula(FormulaType type, const std::string& name);
 std::vector<FormulaDef> ListFormulas(FormulaType type);    // 扫描目录、按类型过滤
 
 // 编辑器：def 预填；返回 true 表示用户保存（def 已更新且已落盘）
-bool RunFormulaEditor(HWND owner, AppState* state, FormulaDef& def, bool is_new);
+bool RunFormulaEditor(plat::WindowHandle owner, AppState* state, FormulaDef& def, bool is_new);
 
 // 管理器：进入模态，内部处理 新建/修改/删除/应用；关闭后若应用过会触发重绘
-void RunFormulaManager(HWND owner, AppState* state);
+void RunFormulaManager(plat::WindowHandle owner, AppState* state);
 
 // 按名字在公式库里查找定义（大小写无关；先技术指标后条件选股）。
 // 右键「修改参数」需要它把当前图上挂的公式回读成可编辑的 FormulaDef。
@@ -69,7 +69,7 @@ void ApplyFormula(AppState* state, const FormulaDef& def);
 
 // 编辑（修改参数）：按 def_name 找到定义并打开编辑器，改完即保存 + 应用。
 // 找不到（例如公式已被删除）则退回打开公式管理器。
-void EditCurrentFormula(HWND owner, AppState* state);
+void EditCurrentFormula(plat::WindowHandle owner, AppState* state);
 
 // 从图上移除当前公式（公式文件保留，可在管理器里重新应用）
 void RemoveCurrentFormula(AppState* state);

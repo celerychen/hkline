@@ -49,6 +49,17 @@ public:
     void Invalidate() override { if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE); }
     void SetTitle(const std::wstring& title) override { if (hwnd_) SetWindowTextW(hwnd_, title.c_str()); }
     WindowHandle Handle() const override { return hwnd_; }
+
+    void SetRenderCallback(std::function<void()> fn) override { render_fn_ = std::move(fn); }
+
+    void GetContentSize(int& out_w, int& out_h) const override {
+        out_w = out_h = 0;
+        if (hwnd_ == nullptr) return;
+        RECT rc{};
+        GetClientRect(hwnd_, &rc);
+        out_w = rc.right - rc.left;
+        out_h = rc.bottom - rc.top;
+    }
     void* NativeInstance() const override { return hinst_; }
     int Run(const EventHandler& handler) override {
         handler_ = handler;
@@ -123,6 +134,21 @@ LRESULT CALLBACK WndProcThunk(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 // 注意：不能叫 CreateWindow——那是 Windows 的宏
 std::unique_ptr<IWindow> CreateAppWindow() {
     return std::unique_ptr<IWindow>(new Win32Window());
+}
+
+void RequestRepaint(WindowHandle handle) {
+    HWND hwnd = static_cast<HWND>(handle);
+    if (hwnd) InvalidateRect(hwnd, nullptr, FALSE);
+}
+
+void InvalidateWindow(WindowHandle handle) {
+    HWND hwnd = static_cast<HWND>(handle);
+    if (hwnd) InvalidateRect(hwnd, nullptr, FALSE);
+}
+
+void SetWindowTitle(WindowHandle handle, const std::wstring& title) {
+    HWND hwnd = static_cast<HWND>(handle);
+    if (hwnd) SetWindowTextW(hwnd, title.c_str());
 }
 
 }  // namespace plat

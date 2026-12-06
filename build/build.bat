@@ -28,7 +28,7 @@ set "VCRT=C:\Users\Administrator\miniconda3\Library\bin"
 
 rem 头文件搜索路径：/I src 覆盖 path-style include（chan/… platform/… formula/dsl/… 等），
 rem 其余 /I src\<模块> 覆盖跨模块 flat include（如 render 里 #include "AppState.h"）。
-set "INCS=/I src /I src\app /I src\core /I src\data /I src\render /I src\ui /I src\features /I src\indicators /I src\formula /I src\chan /I src\indicators\fiv_ts"
+set "INCS=/I src /I src\app /I src\core /I src\data /I src\render /I src\ui /I src\features /I src\indicators /I src\formula /I src\backtest /I src\chan /I src\indicators\fiv_ts"
 
 rem min_parquet.cpp 单独用 /std:c++20 编译（Arrow 23 头文件要求 C++20），
 rem 其余 TU 仍 C++17；两者均 /MD，obj 混合链接进同一 exe。
@@ -67,6 +67,7 @@ if errorlevel 1 (
    src\indicators\fiv_ts\fiv_ts_rsrs.cpp src\indicators\fiv_ts\fiv_ts_supertrend.cpp src\indicators\fiv_ts\fiv_ts_vol.cpp ^
    src\indicators\fiv_ts\fiv_ts_yz_volatility.cpp src\indicators\fiv_ts\fiv_ts_zigzag.cpp ^
    src\formula\host\FormulaHost.cpp src\formula\host\FormulaDepCache.cpp src\formula\FormulaManager.cpp ^
+   src\backtest\backtest.cpp src\backtest\metrics.cpp ^
    src\formula\dsl\Lexer.cpp src\formula\dsl\Parser.cpp src\formula\dsl\Binder.cpp src\formula\dsl\Evaluator.cpp src\formula\dsl\UserFormula.cpp ^
    src\indicators\fiv_ts\dsl\DslOps.cpp src\indicators\fiv_ts\dsl\DslCond.cpp src\indicators\fiv_ts\dsl\DslMath.cpp ^
    src\indicators\fiv_ts\dsl\DslTable.cpp src\indicators\fiv_ts\dsl\DslTrend.cpp ^

@@ -27,4 +27,10 @@ std::vector<std::string> ListFiles(const std::string& utf8_dir, const std::strin
 // 取消/失败返回 false。各平台实现：Win=IFileDialog，mac=NSOpenPanel。
 bool PickFolder(std::wstring& out_path, const std::wstring& title = L"");
 
+// 平台提示框（Windows=MessageBox；macOS=NSAlert）
+void ShowAlert(const std::wstring& title, const std::wstring& message);
+
+// 单选提示框：返回 true 表示用户选择，out_index 为选项下标。
+bool PickChoice(const std::wstring& title, const std::vector<std::wstring>& options, int& out_index);
+
 }  // namespace plat

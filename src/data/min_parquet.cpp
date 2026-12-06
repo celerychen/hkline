@@ -18,6 +18,10 @@
 #include <string>
 #include <vector>
 
+#ifndef _WIN32
+#define gmtime_s(tm, time) gmtime_r((time), (tm))
+#endif
+
 #include "platform/fs_util.h"
 
 namespace min_parquet {

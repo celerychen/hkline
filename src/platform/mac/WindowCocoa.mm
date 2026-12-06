@@ -1,0 +1,345 @@
+#include "platform/IWindow.h"
+#include "platform/fs_util.h"
+#include "MacViewBridge.h"
+
+#import <AppKit/AppKit.h>
+#import <CoreGraphics/CoreGraphics.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
+
+@interface KLineMacView : NSView {
+@public
+    plat::EventHandler* handler;
+    CGImageRef presentedImage;
+    NSTrackingArea* trackingArea;
+    std::function<void()>* renderFn;   // 一帧绘制回调（与 Windows WM_PAINT 同职责）
+    BOOL needsRender;                   // 有待绘制的请求
+    BOOL inDraw;                        // 正在 drawRect 中（避免 present 再触发一次绘制）
+}
+- (void)present:(CGImageRef)image;
+- (void)requestRender;
+@end
+
+@implementation KLineMacView
+
+// 视图必须接受第一响应者，否则方向键等按键事件不会送到 keyDown:
+- (BOOL)acceptFirstResponder { return YES; }
+- (BOOL)becomeFirstResponder { return YES; }
+
+- (instancetype)initWithFrame:(NSRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        handler = nullptr;
+        presentedImage = nullptr;
+        renderFn = nullptr;
+        needsRender = NO;
+        inDraw = NO;
+        trackingArea = [[NSTrackingArea alloc] initWithRect:frame
+                                                    options:(NSTrackingMouseMoved | NSTrackingActiveAlways)
+                                                      owner:self
+                                                   userInfo:nil];
+        [self addTrackingArea:trackingArea];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    if (presentedImage) CGImageRelease(presentedImage);
+    if (trackingArea) [self removeTrackingArea:trackingArea];
+    [super dealloc];
+}
+
+- (void)present:(CGImageRef)image {
+    if (presentedImage) CGImageRelease(presentedImage);
+    presentedImage = image ? CGImageRetain(image) : nullptr;
+    if (!inDraw) [self setNeedsDisplay:YES];
+}
+
+- (void)requestRender {
+    needsRender = YES;
+    [self setNeedsDisplay:YES];
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    [super drawRect:dirtyRect];
+    // 与 Windows 的 WM_PAINT 同构：真正绘制发生在绘制时机，
+    // 多次输入/鼠标事件只合并成一次绘制（打字/拖动不再卡）。
+    if (needsRender && renderFn != nullptr && *renderFn) {
+        needsRender = NO;
+        inDraw = YES;
+        (*renderFn)();
+        inDraw = NO;
+    }
+    if (!presentedImage) return;
+    CGContextRef ctx = [[NSGraphicsContext currentContext] CGContext];
+    CGContextSaveGState(ctx);
+    CGContextDrawImage(ctx, self.bounds, presentedImage);
+    CGContextRestoreGState(ctx);
+}
+
+static void Dispatch(plat::EventHandler* handler, const plat::Event& e) {
+    if (handler && *handler) (*handler)(e);
+}
+
+static NSPoint PointInView(NSEvent* event, NSView* view) {
+    NSPoint p = [view convertPoint:[event locationInWindow] fromView:nil];
+    p.y = view.bounds.size.height - p.y;
+    return p;
+}
+
+static void FillModifiers(plat::Event& e, NSEvent* event) {
+    const NSUInteger flags = event.modifierFlags;
+    e.ctrl  = (flags & NSEventModifierFlagControl) != 0;
+    e.shift = (flags & NSEventModifierFlagShift) != 0;
+    e.alt   = (flags & NSEventModifierFlagOption) != 0;
+}
+
+- (void)keyDown:(NSEvent*)event {
+    plat::Event e;
+    e.type = plat::Event::KeyDown;
+    e.key = (int)[event keyCode];
+    NSString* chars = event.characters;
+    if (chars.length == 1) {
+        plat::Event c;
+        c.type = plat::Event::Char;
+        unichar ch = [chars characterAtIndex:0];
+        // macOS 退格键给的是 DEL(0x7F)，Windows 是 BS(0x08)：统一成 0x08
+        if (ch == 0x7F) ch = 0x08;
+        c.key = (int)ch;
+        FillModifiers(c, event);
+        Dispatch(handler, c);
+    }
+    FillModifiers(e, event);
+    Dispatch(handler, e);
+}
+
+- (void)scrollWheel:(NSEvent*)event {
+    const CGFloat dy = [event scrollingDeltaY];
+    // 触控板「双指轻触=右键」会附带一次 deltaY=0 的 scrollWheel；0 不能当作向下滚动。
+    // 右键按住期间（含菜单弹出前后）的滚轮事件也一律忽略。
+    if (std::fabs(dy) < 0.5) return;
+    if ((event.buttonMask & (1u << 1)) != 0) return;
+    plat::Event e;
+    e.type = plat::Event::MouseWheel;
+    const NSPoint p = PointInView(event, self);
+    e.x = (int)p.x; e.y = (int)p.y;
+    e.wheel = (float)(dy / 120.0);
+    FillModifiers(e, event);
+    Dispatch(handler, e);
+}
+
+- (void)mouseDown:(NSEvent*)event {
+    plat::Event e;
+    e.type = event.clickCount >= 2 ? plat::Event::MouseDblClk : plat::Event::MouseDown;
+    const NSPoint p = PointInView(event, self);
+    e.x = (int)p.x; e.y = (int)p.y;
+    FillModifiers(e, event);
+    Dispatch(handler, e);
+}
+
+- (void)mouseUp:(NSEvent*)event {
+    plat::Event e;
+    e.type = plat::Event::MouseUp;
+    const NSPoint p = PointInView(event, self);
+    e.x = (int)p.x; e.y = (int)p.y;
+    FillModifiers(e, event);
+    Dispatch(handler, e);
+}
+
+// 右键：框选缩放 / 指标右键菜单（对齐 Windows 的 WM_RBUTTONDOWN/UP）
+- (void)rightMouseDown:(NSEvent*)event {
+    plat::Event e;
+    e.type = plat::Event::MouseDown;
+    e.button = 1;
+    const NSPoint p = PointInView(event, self);
+    e.x = (int)p.x; e.y = (int)p.y;
+    FillModifiers(e, event);
+    Dispatch(handler, e);
+}
+
+- (void)rightMouseUp:(NSEvent*)event {
+    plat::Event e;
+    e.type = plat::Event::MouseUp;
+    e.button = 1;
+    const NSPoint p = PointInView(event, self);
+    e.x = (int)p.x; e.y = (int)p.y;
+    FillModifiers(e, event);
+    Dispatch(handler, e);
+}
+
+- (void)rightMouseDragged:(NSEvent*)event {
+    plat::Event e;
+    e.type = plat::Event::MouseMove;
+    e.button = 1;
+    const NSPoint p = PointInView(event, self);
+    e.x = (int)p.x; e.y = (int)p.y;
+    FillModifiers(e, event);
+    Dispatch(handler, e);
+}
+
+- (void)mouseMoved:(NSEvent*)event {
+    // 对应 Windows WM_SETCURSOR：悬停右侧价格轴条带时显示上下缩放光标
+    const NSPoint local = [self convertPoint:[event locationInWindow] fromView:nil];
+    const CGFloat ax0 = self.bounds.size.width - 64.f;   // AppState::kAxisRight
+    if (local.x >= ax0 && local.x <= self.bounds.size.width) {
+        [[NSCursor resizeUpDownCursor] set];
+    } else {
+        [[NSCursor arrowCursor] set];
+    }
+    plat::Event e;
+    e.type = plat::Event::MouseMove;
+    const NSPoint p = PointInView(event, self);
+    e.x = (int)p.x; e.y = (int)p.y;
+    FillModifiers(e, event);
+    Dispatch(handler, e);
+}
+
+- (void)mouseDragged:(NSEvent*)event {
+    [self mouseMoved:event];
+}
+
+- (BOOL)acceptsFirstResponder { return YES; }
+@end
+
+@interface KLineWindowDelegate : NSObject <NSWindowDelegate>
+@property (nonatomic, assign) plat::EventHandler* handler;
+@end
+
+@implementation KLineWindowDelegate
+- (void)windowDidResize:(NSNotification*)notification {
+    NSWindow* window = notification.object;
+    const NSSize size = window.contentView.bounds.size;
+    plat::Event e;
+    e.type = plat::Event::Resize;
+    e.x = (int)size.width;
+    e.y = (int)size.height;
+    if (self.handler && *self.handler) (*self.handler)(e);
+}
+- (BOOL)windowShouldClose:(id)sender {
+    plat::Event e;
+    e.type = plat::Event::Close;
+    if (self.handler && *self.handler) (*self.handler)(e);
+    return YES;
+}
+@end
+
+void MacViewPresent(NSView* view, CGImageRef image) {
+    if ([view isKindOfClass:[KLineMacView class]]) {
+        [(KLineMacView*)view present:image];
+    }
+}
+
+namespace plat {
+
+class CocoaWindow : public IWindow {
+public:
+    bool Create(const std::wstring& title, int width, int height) override {
+        @autoreleasepool {
+            [NSApplication sharedApplication];
+            // 默认铺满屏幕可用区域（菜单栏/Dock 之外），保证图表一次看全；
+            // 请求尺寸小于屏幕时按请求值兜底。
+            NSRect frame = NSMakeRect(0, 0, width, height);
+            NSRect visible = [[NSScreen mainScreen] visibleFrame];
+            if (visible.size.width > 0 && visible.size.height > 0) {
+                const CGFloat margin = 12.0;
+                NSRect full = NSInsetRect(visible, margin, margin);
+                if (full.size.width >= width && full.size.height >= height) {
+                    frame = full;
+                }
+            }
+            NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                                      NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
+            window_ = [[NSWindow alloc] initWithContentRect:frame
+                                                  styleMask:style
+                                                    backing:NSBackingStoreBuffered
+                                                      defer:NO];
+            if (window_ == nil) return false;
+            window_.minSize = NSMakeSize(1024, 640);
+            NSString* nsTitle = [NSString stringWithUTF8String:WideToUtf8(title).c_str()];
+            window_.title = nsTitle;
+            view_ = [[KLineMacView alloc] initWithFrame:frame];
+            window_.contentView = view_;
+            window_.initialFirstResponder = view_;   // 方向键等按键直接进我们的视图
+            delegate_ = [[KLineWindowDelegate alloc] init];
+            window_.delegate = delegate_;
+            [window_ center];
+            // 调试用：KLINE_UI_SHOT=1 时打印主窗口号，便于 screencapture -l<id> 截图
+            if (std::getenv("KLINE_UI_SHOT") != nullptr) {
+                std::fprintf(stderr, "[ui] main window id=%d size=%.0fx%.0f\n",
+                             (int)window_.windowNumber,
+                             (double)window_.frame.size.width, (double)window_.frame.size.height);
+            }
+            return true;
+        }
+    }
+
+    void Show() override {
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        [window_ makeKeyAndOrderFront:nil];
+        [NSApp activateIgnoringOtherApps:YES];
+    }
+
+    void Invalidate() override { [view_ setNeedsDisplay:YES]; }
+
+    void SetTitle(const std::wstring& title) override {
+        window_.title = [NSString stringWithUTF8String:WideToUtf8(title).c_str()];
+    }
+
+    WindowHandle Handle() const override { return (__bridge void*)view_; }
+
+    void SetRenderCallback(std::function<void()> fn) override {
+        render_fn_ = std::move(fn);
+        view_->renderFn = &render_fn_;
+    }
+
+    void GetContentSize(int& out_w, int& out_h) const override {
+        out_w = out_h = 0;
+        if (view_ == nil) return;
+        const NSRect b = view_.bounds;
+        out_w = (int)b.size.width;
+        out_h = (int)b.size.height;
+    }
+    void* NativeInstance() const override { return (__bridge void*)NSApp; }
+
+    int Run(const EventHandler& handler) override {
+        handler_ = handler;
+        view_->handler = &handler_;
+        delegate_.handler = &handler_;
+        [NSApp run];
+        return 0;
+    }
+
+    void Quit() override { [NSApp terminate:nil]; }
+
+private:
+    NSWindow* window_ = nil;
+    KLineMacView* view_ = nil;
+    KLineWindowDelegate* delegate_ = nil;
+    EventHandler handler_;
+    std::function<void()> render_fn_;
+};
+
+std::unique_ptr<IWindow> CreateAppWindow() {
+    return std::unique_ptr<IWindow>(new CocoaWindow());
+}
+
+void RequestRepaint(WindowHandle handle) {
+    KLineMacView* view = (__bridge KLineMacView*)handle;
+    if (view != nil) [view requestRender];
+}
+
+void InvalidateWindow(WindowHandle handle) {
+    NSView* view = (__bridge NSView*)handle;
+    if (view != nil) [view setNeedsDisplay:YES];
+}
+
+void SetWindowTitle(WindowHandle handle, const std::wstring& title) {
+    NSView* view = (__bridge NSView*)handle;
+    if (view != nil && view.window != nil) {
+        view.window.title = [NSString stringWithUTF8String:WideToUtf8(title).c_str()];
+    }
+}
+
+} // namespace plat
