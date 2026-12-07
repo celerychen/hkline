@@ -24,6 +24,9 @@ cmake --build build/mac -j8
 启动即自动找通达信数据：`--vipdoc` → 环境变量 `KLINE_VIPDOC` → 遍历 `/Volumes/*`
 （Parallels/VMware 挂载的 Windows 盘）→ 上次成功的路径。平时不用带任何参数。
 
+没装通达信也能直接看到图：仓库自带 `database/sh000001_daily.csv`，默认标的即上证指数，
+找到通达信数据后会自动切过去。
+
 打包成可双击的 App（软链，编译后自动生效，不用重新打包）：
 
 ```bash
@@ -61,7 +64,7 @@ src/
     win/         Direct2D + Win32 后端
     mac/         Cocoa 窗口 + Core Graphics 渲染后端（含直绘路径与诊断探针）
 docs/            设计文档（编号 00–34 + 专题）
-database/        运行时数据：复权因子 / 股本库 / vipdoc 路径记忆
+database/        复权因子 / 兜底日线（sh000001）/ 股本库 / vipdoc 路径记忆
 formulas/        用户公式（*.txt）
 tools/           辅助脚本（含 make_app_bundle.sh）
 build/           构建目录与产物（build/bin/kline）
@@ -311,5 +314,6 @@ Y = plotTop + (priceMax - price) / (priceMax - priceMin) * plotHeight
 
 ## 数据来源声明
 
-行情数据来自用户本机安装的通达信客户端，仓库**不包含任何行情数据**。
+行情数据主要来自用户本机安装的通达信客户端，仓库**不包含完整行情数据**；
+仅自带一份上证指数日线 `database/sh000001_daily.csv` 作为开箱兜底（默认标的）。
 `reference_code/` 下是第三方参考实现，仅用于对照，非本项目代码。
