@@ -373,7 +373,9 @@ static int RunApp() {
         if (probe) archive_root = cand;
     }
     std::string symbol;
-    if (!ParseCode(symbol)) symbol = "sh600000";       // 默认：浦发银行（文档 §10 建议）
+    // 默认：上证指数。与仓库自带的兜底日线 database/sh000001_daily.csv 对应，
+    // 克隆下来编译即能看到 K 线（也符合通达信默认打开上证指数的习惯）。
+    if (!ParseCode(symbol)) symbol = "sh000001";
 
     // 复权因子表（baostock 口径 adjust_factors.json）：
     //   统一放在项目 database/ 目录下（与 CapitalStore 的 capital.bin 同目录）。
