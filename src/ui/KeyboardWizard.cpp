@@ -4,6 +4,7 @@
 #include "FormulaManager.h"
 #include "chan/chan_manager.h"
 #include "platform/IWindow.h"
+#include "platform/fs_util.h"
 #include <cwctype>
 
 namespace keyboard_wizard {
@@ -144,7 +145,7 @@ void PaletteConfirm(AppState& state) {
         state.palette_sel < (int)state.palette_matches.size()) {
         const PaletteEntry& picked = state.palette_matches[(size_t)state.palette_sel];
         if (picked.kind == 1) {
-            std::string code(picked.symbol.begin(), picked.symbol.end());
+            std::string code = plat::WideToUtf8(picked.symbol);
             indicator_manager::SwitchSymbol(state, code);
         } else if (picked.kind == 2) {
             formula_manager::ApplyUserFormulaByIndex(&state, picked.index);

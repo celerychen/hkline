@@ -121,6 +121,8 @@ private:
     HINSTANCE hinst_ = nullptr;
     HWND      hwnd_  = nullptr;
     EventHandler handler_;
+    // Windows 走 WM_PAINT 自绘，不消费该回调；保留以便与 macOS 共用 IWindow 契约。
+    std::function<void()> render_fn_;
 };
 
 namespace {

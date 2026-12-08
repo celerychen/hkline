@@ -875,4 +875,11 @@ intptr_t HandleEvent(const plat::Event& e) {
     return (intptr_t)HandleMessage(static_cast<HWND>(e.native_hwnd), e.raw_msg, e.raw_wp, e.raw_lp);
 }
 
+// 菜单命令入口（macOS 的 NSMenu 直接投递 id；Windows 走 WM_COMMAND）。
+// Windows 构建下合成一条 WM_COMMAND 复用既有分发，保持单一实现。
+void HandleMenuCommand(int id) {
+    AppState& state = AppState::Get();
+    HandleMessage(static_cast<HWND>(state.hwnd), WM_COMMAND, (WPARAM)(id & 0xFFFF), 0);
+}
+
 } // namespace input_controller

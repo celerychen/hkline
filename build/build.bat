@@ -52,13 +52,13 @@ if errorlevel 1 (
    src\core\ChartView.cpp src\core\DrawCommand.cpp src\core\kline_agg.cpp ^
    src\features\IndicatorManager.cpp src\features\CostDistribution.cpp ^
    src\indicators\IndicatorCatalog.cpp ^
-   src\data\LocalDataLoader.cpp src\data\AdjustFactorStore.cpp src\data\TdxDayLoader.cpp src\data\SymbolIndex.cpp src\data\Blowfish.cpp src\data\CapitalStore.cpp src\data\min_line.cpp src\data\min_cache.cpp ^
+   src\data\LocalDataLoader.cpp src\data\AdjustFactorStore.cpp src\data\TdxDayLoader.cpp src\data\SymbolIndex.cpp src\data\Blowfish.cpp src\data\CapitalStore.cpp src\data\min_line.cpp src\data\min_cache.cpp src\data\lc5_line.cpp ^
    src\platform\win\RendererD2D.cpp src\platform\win\BackendFactoryWin.cpp src\platform\win\WindowWin32.cpp src\platform\win\FsWin32.cpp ^
    src\chan\chan_common.cpp src\chan\chan_config.cpp src\chan\chan_klc.cpp src\chan\chan_bi.cpp ^
     src\chan\chan_bilist.cpp src\chan\chan_klinelist.cpp src\chan\chan.cpp src\chan\chan_render.cpp src\chan\chan_manager.cpp ^
    src\indicators\fiv_ts\csv.cpp src\indicators\fiv_ts\fiv_ts_indicator.cpp src\indicators\fiv_ts\fiv_ts_adapters.cpp ^
    src\indicators\fiv_ts\fiv_ts_atr.cpp src\indicators\fiv_ts\fiv_ts_boll.cpp src\indicators\fiv_ts\fiv_ts_chop.cpp ^
-   src\indicators\fiv_ts\fiv_ts_dmx.cpp src\indicators\fiv_ts\fiv_ts_donchian.cpp src\indicators\fiv_ts\fiv_ts_ema.cpp ^
+   src\indicators\fiv_ts\fiv_ts_dmi.cpp src\indicators\fiv_ts\fiv_ts_dmx.cpp src\indicators\fiv_ts\fiv_ts_donchian.cpp src\indicators\fiv_ts\fiv_ts_ema.cpp ^
    src\indicators\fiv_ts\fiv_ts_iir.cpp src\indicators\fiv_ts\fiv_ts_jma.cpp src\indicators\fiv_ts\fiv_ts_kdj.cpp ^
    src\indicators\fiv_ts\fiv_ts_ma.cpp src\indicators\fiv_ts\fiv_ts_ma_inverse.cpp src\indicators\fiv_ts\fiv_ts_ma_slope.cpp ^
    src\indicators\fiv_ts\fiv_ts_smoother.cpp ^

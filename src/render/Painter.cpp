@@ -14,6 +14,10 @@
 #include <algorithm>
 #include <deque>
 
+#ifdef _WIN32
+#include <objbase.h>   // CoInitializeEx / CoUninitialize（DumpFrame 离屏导出用）
+#endif
+
 #ifndef _WIN32
 #define localtime_s(tm, time) localtime_r((time), (tm))
 #define COINIT_APARTMENTTHREADED 0
