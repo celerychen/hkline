@@ -1,4 +1,5 @@
 #include "DslCond.h"
+#include "cross.h"   // 全仓唯一 CrossUp（与 formula/indicator 同一口径）
 
 namespace fivts_dsl {
 
@@ -6,20 +7,13 @@ namespace fivts_dsl {
 // D 类 · 条件/状态
 // ============================================================
 
-// CROSS(A,B)：A 上穿 B
+// CROSS(A,B)：A 上穿 B（判定唯一来自 cross.h 的 CrossUp）
 void CondCross(const DslCtx& ctx, const Arg* args, int argc, float* out, int n) {
-    FillNan(out, n);
     if (argc < 2 || n <= 0) return;
-    for (int i = 1; i < n; ++i) {
-        const float p0 = ctx.At(args[0], i - 1), p1 = ctx.At(args[0], i);
-        const float q0 = ctx.At(args[1], i - 1), q1 = ctx.At(args[1], i);
-        if (!IsValid(p0) || !IsValid(p1) || !IsValid(q0) || !IsValid(q1)) {
-            out[i] = 0.f;
-            continue;
-        }
-        out[i] = (p0 <= q0 && p1 > q1) ? 1.f : 0.f;
-    }
-    if (n > 0) out[0] = 0.f;
+    out[0] = 0.f;
+    for (int i = 1; i < n; ++i)
+        out[i] = CrossUp(ctx.At(args[0], i - 1), ctx.At(args[0], i),
+                         ctx.At(args[1], i - 1), ctx.At(args[1], i)) ? 1.f : 0.f;
 }
 
 // LONGCROSS(A,B,N)：前 N 根 A 都在 B 之下，本根 A 上穿 B

@@ -251,8 +251,9 @@ int main() {
         {
             bool ok = true;
             for (int i = 1; i < n; ++i) {
-                const bool expect = (td.y[(size_t)i-1] <= td.x[(size_t)i-1] &&
-                                     td.y[(size_t)i] > td.x[(size_t)i]) ? 1.f : 0.f;
+                // 与 cross.h 的 CrossUp 同口径：减法 + ±0.005 死区 + 严格不等号
+                const bool expect = ((td.y[(size_t)i-1] - td.x[(size_t)i-1]) < -0.005f &&
+                                     (td.y[(size_t)i]   - td.x[(size_t)i])   >  0.005f) ? 1.f : 0.f;
                 if (std::fabs(cross[(size_t)i] - expect) > 1e-6f) { ok = false; break; }
             }
             Check("CROSS 逐点正确", ok);

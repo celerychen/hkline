@@ -36,14 +36,10 @@ void IFC(const FnCtx& ctx, const Arg* a, int argc, float* out, int n) {
 }
 
 void CROSS(const FnCtx& ctx, const Arg* a, int, float* out, int n) {
-    FillNaN(out, n);
-    for (int i = 1; i < n; ++i) {
-        float p0 = ctx.At(a[0], i - 1), p1 = ctx.At(a[0], i);
-        float q0 = ctx.At(a[1], i - 1), q1 = ctx.At(a[1], i);
-        if (!IsValid(p0) || !IsValid(p1) || !IsValid(q0) || !IsValid(q1)) { out[i] = 0.f; continue; }
-        out[i] = (p0 <= q0 && p1 > q1) ? 1.f : 0.f;     // A 上穿 B
-    }
     if (n > 0) out[0] = 0.f;
+    for (int i = 1; i < n; ++i)
+        out[i] = CrossUp(ctx.At(a[0], i - 1), ctx.At(a[0], i),
+                         ctx.At(a[1], i - 1), ctx.At(a[1], i)) ? 1.f : 0.f;   // A 上穿 B
 }
 
 void LONGCROSS(const FnCtx& ctx, const Arg* a, int argc, float* out, int n) {
