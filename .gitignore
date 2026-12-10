@@ -85,5 +85,6 @@ src/chan_test/*.log
 **/__pycache__/
 src/reference_code/backend/core/tdx_cache/
 
-# ── RPS 全市场缓存（本地生成，可重建，不入库）──
+# 离线指标缓存（RPS 按需重建；情绪指标由 --upscore-build 生成）
 database/rps_cache/
+database/market_cache/

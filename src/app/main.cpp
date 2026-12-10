@@ -25,6 +25,7 @@
 #include "KeyboardWizard.h"
 #include "Painter.h"
 #include "RpsEngine.h"
+#include "MarketUpScore.h"
 #include "fiv_ts_dmi.h"
 #include "fiv_ts_smoother.h"
 #include "InputController.h"
@@ -1353,6 +1354,27 @@ static int RunApp() {
             state.renderer().Shutdown();
             return 0;
         }
+    }
+
+    // 离线构建全市场情绪指标（上涨得分比例）缓存，从 vipdoc 自行算，不读 Python 缓存
+    if (ParseFlag(L"--upscore-build")) {
+        std::string root;
+        if (!ParseAsciiArg(L"--vipdoc", root)) {
+            if (!tdx_day::DetectVipdocRoot(root)) root = state.vipdoc_root;
+        }
+        std::string adj;
+        if (!ParseAsciiArg(L"--adj", adj)) adj = AppState::GetDataDir() + "/adjust_factors.json";
+        const bool ok = market_up_score::Build(root, adj);
+        printf("[upscore-build] %s\n", ok ? "OK" : "FAILED");
+        state.renderer().Shutdown();
+        return ok ? 0 : 1;
+    }
+
+    // 诊断：打印情绪指标缓存末几日（headless，只读缓存）
+    if (ParseFlag(L"--upscore-probe")) {
+        market_up_score::Probe();
+        state.renderer().Shutdown();
+        return 0;
     }
 
     // 诊断：导出指标目录树（分类 -> 组 -> 指标），用于核对菜单结构而无需开窗口

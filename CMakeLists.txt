@@ -26,7 +26,7 @@ set(KLINE_COMMON_SOURCES
   src/data/Blowfish.cpp src/data/CapitalStore.cpp src/features/CostDistribution.cpp
   src/core/DrawCommand.cpp src/render/Renderer.cpp
   src/core/kline_agg.cpp src/data/min_line.cpp src/data/min_cache.cpp src/data/min_parquet.cpp src/data/lc5_line.cpp
-  src/data/RpsUniverse.cpp src/data/RpsEngine.cpp src/data/RpsCache.cpp src/indicators/fiv_ts/fiv_ts_rps.cpp
+  src/data/RpsUniverse.cpp src/data/RpsEngine.cpp src/data/RpsCache.cpp src/data/MarketUpScore.cpp src/indicators/fiv_ts/fiv_ts_rps.cpp
   src/chan/chan_common.cpp src/chan/chan_config.cpp src/chan/chan_klc.cpp src/chan/chan_bi.cpp
   src/chan/chan_bilist.cpp src/chan/chan_klinelist.cpp src/chan/chan.cpp
   src/chan/chan_render.cpp src/chan/chan_manager.cpp
