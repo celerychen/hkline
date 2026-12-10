@@ -305,7 +305,8 @@ bool ParseFormula(FormulaState& state, const std::string& src) {
 
 dsl::UserFormulaResolver* GetDepResolver() { return &g_dep_cache; }
 
-bool RebuildFormula(FormulaState& state, const Frame& frame) {
+bool RebuildFormula(FormulaState& state, const Frame& frame,
+                    const std::string& symbol, const std::string& name) {
     if (frame.close.empty()) {
         state.result = indicator_catalog::Result{};
         return false;
@@ -323,6 +324,7 @@ bool RebuildFormula(FormulaState& state, const Frame& frame) {
 
     dsl::Evaluator evaluator(frame, state.formula);
     evaluator.SetResolver(&g_dep_cache);   // 引用其他公式时按需查编译缓存
+    evaluator.SetSymbol(symbol, name);     // CODELIKE/NAMELIKE 的匹配对象
     for (const std::string& name : state.param_names) {
         std::string key = name;
         for (char& ch : key) if (ch >= 'a' && ch <= 'z') ch = (char)(ch - 32);

@@ -62,7 +62,10 @@ dsl::UserFormulaResolver* GetDepResolver();
 
 // 用当前行情 frame 重新求值，并把输出线映射成绘制层 Result（含 attrs -> 样式）。
 // 失败（求值错 / 未定义变量）返回 false，result 清空。
-bool RebuildFormula(FormulaState& state, const Frame& frame);
+// symbol/name：当前标的代码与名称，供 CODELIKE/NAMELIKE 使用（可为空）。
+bool RebuildFormula(FormulaState& state, const Frame& frame,
+                    const std::string& symbol = std::string(),
+                    const std::string& name = std::string());
 
 // 取参数的默认值（N/M/M1.. 等通达信通用默认值；未知参数回退 20）
 float DefaultParam(const std::string& name);

@@ -14,6 +14,7 @@
 #include <vector>
 #include <windows.h>
 
+#include "SymbolIndex.h"                 // symbol_index::NameOf（CODELIKE/NAMELIKE 的匹配对象）
 #include "formula/host/FormulaHost.h"   // formula_host::ParseFormula / FormulaState
 #include "formula/dsl/Evaluator.h"               // dsl::Evaluator / EvalResult / Formula
 #include "formula/dsl/Parser.h"                  // dsl::ParseSource（插入函数列表抽输出线）
@@ -475,6 +476,7 @@ void TestAndReport(AppState* state, const FormulaDef& def, std::wstring& out_msg
     }
     dsl::Evaluator ev(md->frame, tmp.formula);
     ev.SetResolver(formula_host::GetDepResolver());   // 引用其他用户公式（如 MADEG(P1)）必需，否则报「未知的函数」
+    ev.SetSymbol(state->data_symbol, plat::WideToUtf8(symbol_index::NameOf(state->data_symbol)));
     for (const auto& p : def.params) ev.SetParam(p.name, p.def);
     dsl::EvalResult res;
     if (!ev.Run(res)) {

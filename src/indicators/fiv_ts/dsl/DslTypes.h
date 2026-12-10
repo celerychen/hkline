@@ -47,6 +47,10 @@ struct Arg {
     const Series* s = nullptr;    // 形态 2
     const float*  p = nullptr;    // 形态 3（非拥有视图）
     int           len = 0;        // 形态 3 的长度
+    // 形态 4：字符串字面量（CODELIKE/NAMELIKE 的模式串）。
+    // 指向 Formula AST 里的 std::string，生命周期覆盖整个求值。
+    // 只在字符串类函数里读取；数值函数经 At/Materialize 读到的是 NaN，不参与运算。
+    const std::string* text = nullptr;
 
     static Arg C(float v) {
         Arg a; a.is_const = true;  a.c = v; a.s = nullptr; a.p = nullptr; a.len = 0; return a;
@@ -58,6 +62,10 @@ struct Arg {
     // 非拥有视图：指向外部连续内存（长度由调用方保证）
     static Arg V(const float* ptr, int length) {
         Arg a; a.is_const = false; a.c = 0.f; a.s = nullptr; a.p = ptr; a.len = length; return a;
+    }
+    // 字符串字面量：非拥有，指向 AST 节点的 text 字段
+    static Arg T(const std::string* str) {
+        Arg a; a.text = str; return a;
     }
 };
 
@@ -113,6 +121,13 @@ struct DslCtx {
     //   DATETODAY(见函数表)                   由函数处理
     // key 为大写名字，value 为与 bars 等长的序列。
     const std::map<std::string, Series>* extra = nullptr;
+
+    // ---- 当前标的信息（宿主注入）----
+    // CODELIKE('3') / NAMELIKE('ST') 用它们判断代码/名称是否匹配模式串。
+    // symbol 形如 "sh600000" / "sz000001"，name 是中文证券简称（UTF-8）。
+    // 指针可为空：未注入时匹配函数返回 0。
+    const std::string* symbol = nullptr;
+    const std::string* name   = nullptr;
 
     // 取第 i 根的值；常量直接返回，序列越界返回 NaN
     float At(const Arg& a, int i) const {
@@ -208,7 +223,7 @@ inline bool Truthy(float v) { return IsValid(v) && v != 0.f; }
 
 // 实参是否有效（求值失败时返回的 Arg 是"空"的：三种形态都没有内容）
 inline bool IsValidArg(const Arg& a) {
-    return a.is_const || a.p != nullptr || a.s != nullptr;
+    return a.is_const || a.p != nullptr || a.s != nullptr || a.text != nullptr;
 }
 
 // ---------------- 快路径辅助（复用 fiv_ts 内核） ----------------

@@ -137,12 +137,11 @@ Arg Evaluator::EvalNumber(const Expr* expr) {
     return Arg::S(&buf);
 }
 
-// ---- 字符串：整列广播（函数底座暂不支持字符串参数）----
+// ---- 字符串字面量：作为 Arg::T 传给 CODELIKE/NAMELIKE 等字符串函数 ----
+// 字符串内容在 Formula AST 的 Expr::text 里（生命周期覆盖求值），零拷贝传引用。
+// 若被误用于数值上下文，At/Materialize 读到 NaN，不会污染计算。
 Arg Evaluator::EvalString(const Expr* expr) {
-    Series& buf = scope_.Take();
-    buf.assign((size_t)(n_ > 0 ? n_ : 0), Nan());
-    (void)expr;
-    return Arg::S(&buf);
+    return Arg::T(&expr->text);
 }
 
 // ---- 变量引用 ----
@@ -510,6 +509,8 @@ Arg Evaluator::EvalFunction(const Expr* expr) {
     DslCtx ctx;
     ctx.n = n_;
     if (!extra_.empty()) ctx.extra = &extra_;
+    if (!symbol_.empty()) ctx.symbol = &symbol_;
+    if (!name_.empty())   ctx.name = &name_;
     out.resize((size_t)(n_ > 0 ? n_ : 0));
     scratch_.resize((size_t)(n_ > 0 ? n_ : 0));
     ctx.out_series = &out;         // 让快路径能就地写（省一次分配 + 一次拷贝）

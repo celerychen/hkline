@@ -672,6 +672,8 @@ static int RunApp() {
                 } else {
                     dsl::Evaluator ev(md->frame, tmp.formula);
                     ev.SetResolver(formula_host::GetDepResolver());
+                    ev.SetSymbol(state.data_symbol,
+                                 plat::WideToUtf8(symbol_index::NameOf(state.data_symbol)));
                     for (const auto& p : fdef.params) ev.SetParam(p.name, p.def);
                     dsl::EvalResult res;
                     if (!ev.Run(res)) {

@@ -3,6 +3,7 @@
 #include "TdxDayLoader.h"
 #include "AdjustFactorStore.h"
 #include "SymbolIndex.h"
+#include "platform/fs_util.h"
 #include "CostDistribution.h"
 #include "CapitalStore.h"
 #include "formula/host/FormulaHost.h"
@@ -144,9 +145,10 @@ void RebuildAllIndicators(AppState& state) {
 void RebuildFormula(AppState& state) {
     auto md = state.LockMarketData();
     if (!md || md->frame.close.empty()) return;
+    const std::string name = plat::WideToUtf8(symbol_index::NameOf(state.data_symbol));
     for (auto& f : state.formulas) {
         if (f.enabled && f.parsed_ok)
-            formula_host::RebuildFormula(f, md->frame);
+            formula_host::RebuildFormula(f, md->frame, state.data_symbol, name);
     }
 }
 

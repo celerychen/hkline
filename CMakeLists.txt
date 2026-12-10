@@ -48,7 +48,7 @@ set(KLINE_COMMON_SOURCES
   src/indicators/fiv_ts/fiv_ts_yz_volatility.cpp src/indicators/fiv_ts/fiv_ts_zigzag.cpp
   src/indicators/fiv_ts/dsl/DslOps.cpp src/indicators/fiv_ts/dsl/DslCond.cpp
   src/indicators/fiv_ts/dsl/DslMath.cpp src/indicators/fiv_ts/dsl/DslTable.cpp
-  src/indicators/fiv_ts/dsl/DslTrend.cpp
+  src/indicators/fiv_ts/dsl/DslSymbol.cpp src/indicators/fiv_ts/dsl/DslTrend.cpp
 )
 
 # ============================================================

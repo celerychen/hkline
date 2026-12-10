@@ -187,6 +187,12 @@ public:
     // 注入**用户公式解析器**：引用其他公式（USERFORMULA(...)）时按需查编译缓存。
     void SetResolver(UserFormulaResolver* r) { resolver_ = r; }
 
+    // 注入**当前标的信息**：CODELIKE/NAMELIKE 据此判断代码/名称是否匹配模式串。
+    // 字符串必须在本次 Run 期间保持有效（通常传 AppState 的成员）。
+    void SetSymbol(const std::string& code, const std::string& name) {
+        symbol_ = code; name_ = name;
+    }
+
     // 注入「序列型参数」：被引用公式的 P1.. 可接收外部序列（而非仅标量）。
     // 求值器在引用其他公式时，把外层实参（可能是序列表达式）按位置绑给子公式的参数名。
     void SetSeriesParam(const std::string& name, const fivts_dsl::Arg& a);
@@ -237,6 +243,8 @@ private:
     // ---- 公式参数与扩展数据（宿主注入）----
     std::map<std::string, float>  params_;              // 公式参数（标量）
     std::map<std::string, fivts_dsl::Series> extra_;   // 扩展数据（宿主注入）
+    std::string symbol_;                                // 当前标的代码（CODELIKE）
+    std::string name_;                                  // 当前标的名称（NAMELIKE）
 
     // ---- 效率：复用缓冲（避免每次求值重新分配）----
     EvalScope                 scope_;              // 中间序列池
