@@ -536,16 +536,22 @@ static int RunApp() {
         }
     }
 
-    // 默认：主图叠加 MA，子图 [VOL]
+    // 默认：主图叠加 MA，子图默认加载公式库里的 DBLVOL（成交量倍量）
     {
         ActiveIndicator ma_item;
         ma_item.catalog = indicator_catalog::FindByCode(L"MA");
         state.overlays.push_back(std::move(ma_item));
     }
     {
-        ActiveIndicator vol;
-        vol.catalog = indicator_catalog::FindByCode(L"VOL");
-        state.sub_panes.push_back(std::move(vol));
+        formula_manager::RefreshUserFormulas();
+        formula_manager::FormulaDef vol_def;
+        if (formula_manager::FindFormulaDef("DBLVOL", vol_def)) {
+            formula_manager::ApplyFormula(&state, vol_def);
+        } else {
+            ActiveIndicator vol;
+            vol.catalog = indicator_catalog::FindByCode(L"VOL");
+            state.sub_panes.push_back(std::move(vol));
+        }
     }
 
     // 初始化各指标默认参数（跨激活保持；键盘精灵也用它）

@@ -369,9 +369,12 @@ inline double ZtRate(const std::string& symbol, const std::string& name) {
     return 0.10;
 }
 
-// ZTPRICE(C, rate)：按分四舍五入的涨停价（与 DBLVFLAG 的 ZTPRICE 一致）
+// ZTPRICE(C, rate)：按分四舍五入的涨停价（与 ZTFLAG 的 ZTPRICE 一致）。
+// 全程只用当前这套复权数据：前复权回测就都用前复权，后复权就都用后复权。
+// 复权因子会把价格乘出小数尾巴（如 12.154648），基价与收盘都先对齐到分再套 ZTPRICE。
 inline double ZtPrice(double prev_close, double rate) {
-    return std::floor(prev_close * (1.0 + rate) * 100.0 + 0.5) / 100.0;
+    const double base = std::floor(prev_close * 100.0 + 0.5) / 100.0;
+    return std::floor(base * (1.0 + rate) * 100.0 + 0.5) / 100.0;
 }
 
 // 买5：当日倍量突破 —— 买入日就是倍量日，当日收盘价买。
@@ -403,10 +406,12 @@ struct VolumeBreakoutBuyRule {
         // 会把高开低走、实体为阴但仍上涨的 K 线误当信号。
         if (cc < static_cast<double>(cur.open)) return std::nullopt;
 
-        // DBLVFLAG 涨停价：ZTPRICE(C(t-1), rate)，收盘涨停或盘中摸板（炸板）都不买
+        // ZTFLAG 口径：涨停价 = ZTPRICE(昨收, 幅度)，按分四舍五入保留 2 位小数；
+        // 收盘也按分对齐（Bar 存 float，17.33f 实为 17.3299999，须对齐到分才能与 ZTPRICE 相等）。
+        // 收盘 == 涨停价即封板 -> 买不到 -> 排除；盘中摸板但收盘未封住的炸板票照常买。
         const double zt = ZtPrice(pc, ZtRate(ctx.symbol, ctx.name));
-        if (cc >= zt - 1e-9 || static_cast<double>(cur.high) >= zt - 1e-9)
-            return std::nullopt;
+        const double cc_cent = std::floor(cc * 100.0 + 0.5) / 100.0;
+        if (cc_cent >= zt - 1e-9) return std::nullopt;
 
         return Order{t, cc, 1.0, 0, false, ExitReason::Signal};
     }

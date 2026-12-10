@@ -290,8 +290,8 @@ int main() {
                            VolumeBreakoutBuyRule{}, NoRule{}).trades.empty(),
               "Q 当日收盘涨停 -> no buy");
         check(RunWithRules(make(1.5,10.4f,11.0f), {}, cfg,
-                           VolumeBreakoutBuyRule{}, NoRule{}).trades.empty(),
-              "Q 当日炸板 -> no buy");
+                           VolumeBreakoutBuyRule{}, NoRule{}).trades.size() == 1,
+              "Q 当日盘中摸板未封住（炸板）-> buy");
 
         // 判别性：高开低走的阴线，相对昨收涨幅仍满足阈值，但当日实体为阴 -> 不买
         auto yin = make(1.5, 10.4f, 10.6f);   // O=10.6 > C=10.4；high=10.6 未涨停
@@ -308,6 +308,21 @@ int main() {
               "Q 创业板 20% 涨停幅度按代码自动判定");
         check(RunWithRules(cyb_bars, {}, cfg, VolumeBreakoutBuyRule{}, NoRule{}).trades.empty(),
               "Q 同一组价格按主板 10% 判定则不买");
+
+        // 判别性：真实封板数据，收盘 == ZTPRICE(昨收,20%) -> no buy
+        // 网宿科技 2026-08-14：前收 14.44，ZTPRICE=17.33，收盘 17.33
+        auto seal814 = make(1.5, 17.33f, 17.33f); seal814[0].close = 14.44f;
+        check(RunWithRules(seal814, {}, cyb, VolumeBreakoutBuyRule{}, NoRule{}).trades.empty(),
+              "Q 08-14 收盘=ZTPRICE封板 -> no buy");
+        // 网宿科技 2026-07-08：原始前收 12.22 / 收盘 14.66，前复权因子 0.994652 后带小数尾巴
+        // 前收 12.154648、收盘 14.581598；基价对齐到分 12.15 -> ZTPRICE=14.58，收盘对齐=14.58 -> 封板
+        auto seal708 = make(1.5, 14.581598f, 14.581598f); seal708[0].close = 12.154648f;
+        check(RunWithRules(seal708, {}, cyb, VolumeBreakoutBuyRule{}, NoRule{}).trades.empty(),
+              "Q 07-08 前复权封板（基价带小数尾巴）-> no buy");
+        // 同样前收，盘中摸板但收盘未封住（17.20 < 17.33）-> 炸板可买
+        auto touch = make(1.5, 17.20f, 17.33f); touch[0].close = 14.44f;
+        check(RunWithRules(touch, {}, cyb, VolumeBreakoutBuyRule{}, NoRule{}).trades.size() == 1,
+              "Q 摸板但收盘未封住（炸板）-> buy");
     }
 
     // Case R：两日退出 —— 第2日未触发，第3日 high 触发 3% 止盈；否则尾盘无条件卖

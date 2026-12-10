@@ -50,13 +50,15 @@ NSString* W(const wchar_t* s) {
 
 - (void)menuWillOpen:(NSMenu*)menu {
     if (state == nullptr) return;
-    // 回测只对股票开放：指数没有涨停/倍量口径，加载时也已强制不复权。
+    // 回测只对股票开放：指数没有涨停/倍量口径，加载时也已强制不复权；
+    // 并且只在前复权/后复权数据上有效（不复权价格不满足倍量策略口径）。
     const bool stock = !state->data_symbol.empty() &&
                        !tdx_day::IsIndexCode(state->data_symbol);
+    const bool enabled = stock && state->adjust_mode != 0;
     NSMenuItem* parent = [menu itemWithTag:AppState::kIdBacktestVolumeParent];
-    if (parent) parent.enabled = stock;
+    if (parent) parent.enabled = enabled;
     NSMenuItem* mode = [menu itemWithTag:AppState::kIdBacktestVolumeMode];
-    if (mode) mode.enabled = stock;
+    if (mode) mode.enabled = enabled;
     NSMenuItem* sideways = [menu itemWithTag:AppState::kIdBacktestVolumeSideways];
     if (sideways) sideways.enabled = NO;   // 倍量横盘尚未实现
 }
@@ -328,6 +330,7 @@ void AddDialogRow(NSView* host, NSString* title, NSTextField** out, NSString* va
 
 bool RunBacktestVolume(AppState& state, long long start_date, long long end_date,
                        double gain_pct, double volume_ratio, double take_profit_pct) {
+    if (state.adjust_mode == 0) return false;   // 不复权不标注、不处理
     auto md = state.LockMarketData();
     if (!md || md->bars.empty()) return false;
     const KLineSeries& bars = md->bars;
@@ -366,6 +369,10 @@ bool RunBacktestVolumeDialog(AppState& state) {
     @autoreleasepool {
         if (state.data_symbol.empty() || tdx_day::IsIndexCode(state.data_symbol)) {
             plat::ShowAlert(L"策略回测", L"请先打开一只股票；指数不参与倍量回测。");
+            return false;
+        }
+        if (state.adjust_mode == 0) {
+            plat::ShowAlert(L"策略回测", L"倍量回测只在前复权/后复权数据上有效；请先切换到前复权或后复权。");
             return false;
         }
         auto md = state.LockMarketData();

@@ -146,6 +146,11 @@ void HandleToolbarClick(AppState& state, int x) {
         if (b.disabled) return;
         if (b.kind == 1) {
             state.adjust_mode = b.id - AppState::kAdjustIdBase;
+            // 倍量回测只在前/后复权有效：切回不复权时撤销旧标注
+            if (state.adjust_mode == 0) {
+                state.backtest_marks.enabled = false;
+                state.backtest_marks.trades.clear();
+            }
             indicator_manager::SwitchSymbol(state, state.data_symbol);
         } else {
             state.period = b.id;
@@ -259,12 +264,8 @@ void HandleMenuCommand(int id) {
     if (id >= AppState::kIdIndicatorBase &&
         id < AppState::kIdIndicatorBase + indicator_catalog::Count()) {
         const int catalog = id - AppState::kIdIndicatorBase;
-        const bool was_active = indicator_manager::IsActive(state, catalog);
         indicator_manager::ToggleIndicator(state, catalog);
-        if (!was_active && state.param_panel_catalog != catalog) {
-            state.param_panel_catalog = catalog;
-            state.param_panel_moved = false;
-        }
+        // 指标首次显示不再自动弹出参数面板；需要调整时走右键「修改指标参数」
         Render(state);
         return;
     }
