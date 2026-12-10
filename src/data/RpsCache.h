@@ -39,6 +39,10 @@ bool LoadGroup(const std::string& cache_dir, const std::string& kind,
                const std::string& group, const std::string& code,
                int n, Series& out);
 
+// 只读组文件的成员名单（不读 RPS 数组），用于按代码定位所属板块。
+bool LoadGroupMembers(const std::string& cache_dir, const std::string& kind,
+                      const std::string& group, std::vector<std::string>& members);
+
 // 离线生成缓存时落盘：values_by_n[ni][date] / values_by_n[ni][member][date]。
 bool SaveSeries(const std::string& cache_dir, const std::string& kind,
                 const std::string& code, const std::vector<int>& dates,

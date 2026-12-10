@@ -759,6 +759,51 @@ static int RunApp() {
         }
     }
 
+    // headless 验证：把 RPS 的排名范围改成 个股/行业/概念。
+    {
+        std::string rps_scope;
+        if (ParseAsciiArg(L"--rps-scope", rps_scope) && !rps_scope.empty()) {
+            const int idx = indicator_catalog::FindByCode(L"RPS");
+            if (idx >= 0) {
+                indicator_manager::EnsureParams(state);
+                auto& params = state.indicator_params[(size_t)idx];
+                if (params.slots.size() > 1) {
+                    params.slots[1].text = plat::Utf8ToWide(rps_scope);
+                    printf("[rps-scope] set=%s\n", rps_scope.c_str());
+                }
+            }
+        }
+    }
+
+    // headless 验证：直接构建 RPS，打印副图线条数与末值，确认范围切换生效。
+    if (ParseFlag(L"--probe-rps-scope")) {
+        const int idx = indicator_catalog::FindByCode(L"RPS");
+        indicator_manager::EnsureParams(state);
+        indicator_catalog::Result rps_result;
+        const auto market = state.LockMarketData();
+        if (!market) return 1;
+        const Frame& frame = market->frame;
+        indicator_catalog::BuildEnv benv;
+        benv.symbol = state.data_symbol;
+        benv.vipdoc_root = state.vipdoc_root;
+        const bool ok = indicator_catalog::Build(idx, frame,
+                                                 state.indicator_params[(size_t)idx],
+                                                 benv, rps_result);
+        printf("[probe-rps-scope] symbol=%s scope=%s ok=%d lines=%zu",
+               state.data_symbol.c_str(),
+               plat::WideToUtf8(state.indicator_params[(size_t)idx].slots[1].text).c_str(),
+               ok ? 1 : 0, rps_result.lines.size());
+        for (size_t li = 0; li < rps_result.lines.size(); ++li) {
+            const auto& v = rps_result.lines[li];
+            const char* nm = li < rps_result.column_names.size()
+                           ? rps_result.column_names[li].c_str() : "?";
+            printf(" | %s:%.4f", nm, v.empty() ? NAN : v.back());
+        }
+        printf("\n");
+        state.renderer().Shutdown();
+        return 0;
+    }
+
     if (has_keys) {                       // 自动化验证：按真实键盘路径回放按键    if (has_keys) {                       // 自动化验证：按真实键盘路径回放按键
         for (wchar_t ch : keys) keyboard_wizard::HandleCommandChar(state, ch);
         if (dump_mode) {

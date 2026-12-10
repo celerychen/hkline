@@ -44,6 +44,10 @@ public:
     Result Query(const std::string& code, const std::string& kind,
                  int n, const std::string& group = "");
 
+    // 找某标的所属的第一个行业 / 概念板块名；找不到返回空串。
+    // kind: industry_group / concept_group。
+    std::string FindGroup(const std::string& code, const std::string& kind);
+
     // 诊断输出（headless）。
     void Dump(const std::string& code = "sh600000");
 

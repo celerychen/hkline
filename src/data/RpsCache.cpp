@@ -76,6 +76,38 @@ bool LoadSeriesAll(const std::string& cache_dir, const std::string& kind,
     return true;
 }
 
+bool LoadGroupMembers(const std::string& cache_dir, const std::string& kind,
+                      const std::string& group, std::vector<std::string>& members) {
+    members.clear();
+    const std::string sub = SubDir(kind);
+    if (sub.empty()) return false;
+
+    std::ifstream in(cache_dir + "/" + sub + "/" + FileName(group), std::ios::binary);
+    if (!in) return false;
+
+    char magic[4];
+    uint32_t version = 0, n_n = 0, member_count = 0, day_count = 0;
+    in.read(magic, 4);
+    in.read((char*)&version, 4);
+    in.read((char*)&n_n, 4);
+    in.read((char*)&member_count, 4);
+    in.read((char*)&day_count, 4);
+    if (!in || std::memcmp(magic, "GRP1", 4) != 0) return false;
+
+    std::vector<int32_t> nlist;
+    if (!ReadVec(in, n_n, nlist)) return false;
+    std::vector<char> raw(member_count * 8);
+    in.read(raw.data(), (std::streamsize)raw.size());
+    if (!in) return false;
+    for (uint32_t k = 0; k < member_count; ++k) {
+        std::string code(raw.data() + k * 8, 8);
+        const size_t end = code.find(' ');
+        if (end != std::string::npos) code.resize(end);
+        if (!code.empty()) members.push_back(code);
+    }
+    return true;
+}
+
 bool LoadGroup(const std::string& cache_dir, const std::string& kind,
                const std::string& group, const std::string& code,
                int n, Series& out) {
@@ -168,12 +200,13 @@ bool SaveGroup(const std::string& cache_dir, const std::string& kind,
     const size_t day_count = dates.size();
     if (n_n != (size_t)fivts_rps::kNCount) return false;
 
+    // 与 Python rps_grouped_cache.py 及 LoadGroup 一致：rps[d][k][ni] 为 date-major。
     std::vector<float> flat;
     flat.resize(n_n * member_count * day_count);
-    for (size_t ni = 0; ni < n_n; ++ni)
+    for (size_t d = 0; d < day_count; ++d)
         for (size_t k = 0; k < member_count; ++k)
-            for (size_t d = 0; d < day_count; ++d)
-                flat[(ni * member_count + k) * day_count + d] = values_by_n[ni][k][d];
+            for (size_t ni = 0; ni < n_n; ++ni)
+                flat[(d * member_count + k) * n_n + ni] = values_by_n[ni][k][d];
 
     const std::string dir = cache_dir + "/" + sub;
     std::error_code ec;

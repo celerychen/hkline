@@ -158,6 +158,9 @@ std::vector<ParamSpec> MakeSchema(int index) {
         // RPS 的周期 = 横截面排名的回看交易日数（20/60/120），默认 3 条线。
         // 与 VOL 的均线参数同款交互：参数面板可增删，键盘精灵敲 RPS 直接激活。
         schema.push_back(MakePeriodList(L"周期", "periods", {20, 60, 120}, 10));
+        // 排名范围：个股=全市场；行业=仅在所属行业内比；概念=仅在所属概念内比。
+        schema.push_back(MakeEnum(L"范围", "universe",
+                                  {L"个股", L"行业", L"概念"}, L"个股"));
     } else if (code == L"VOL" || code == L"HSL" || code == L"AMO") {
         // VOL / HSL / AMO 都是「柱状副图 + 均线」的同构指标，默认只要 3 根（5 / 60 / 120）：
         // 原来 5 根会把副图挤满，且 10/20/30 与 5/60 的区间高度重叠，信息冗余。
@@ -614,7 +617,8 @@ std::vector<float> SmaSkipNan(const std::vector<float>& values, int period) {
 //   逐日股本来自 capital_store（主包 → baostock 补录包）；查不到就整列 NaN。
 //   **内部一律存比例而不是百分数** —— Painter 的 AxisFormat::Percent 会 ×100 显示。
 //   样式完全复用 StyleKind::Vol：首列涨红跌绿柱 + 其余列走成交量调色板的均线。
-// RPS 横截面指标：从 RpsEngine 取 (当前标的, 全市场宇宙, N) 的 RPS 序列。
+// RPS 横截面指标：从 RpsEngine 取 (当前标的, 指定宇宙, N) 的 RPS 序列。
+// 范围=个股：全市场排名；=行业：仅所属行业成员内排名；=概念：仅所属概念成员内排名。
 // 缓存有效时引擎按标的按需读盘；缓存缺失、后台重算期间返回空线。
 bool BuildRps(const Frame& frame, const BuildEnv& env, const ParamSet& set, Result& out) {
     const size_t count = frame.close.size();
@@ -629,6 +633,16 @@ bool BuildRps(const Frame& frame, const BuildEnv& env, const ParamSet& set, Resu
             days[i] = y * 10000 + m * 100 + d;
     }
 
+    // 第 0 槽 = 周期列表，第 1 槽 = 范围枚举（个股 / 行业 / 概念）。
+    const std::wstring scope = set.slots.size() > 1 ? set.slots[1].text : L"个股";
+    std::string kind = "stock";
+    std::string group;
+    if (scope == L"行业" || scope == L"概念") {
+        kind = (scope == L"行业") ? "industry_group" : "concept_group";
+        group = rps_engine::Engine::Instance().FindGroup(env.symbol, kind);
+        if (group.empty()) return false;   // 该股不属于任何行业 / 概念板块
+    }
+
     out.style_kind = StyleKind::Ma;
     out.fixed_range = true;
     out.range_min = 0.f;
@@ -636,7 +650,7 @@ bool BuildRps(const Frame& frame, const BuildEnv& env, const ParamSet& set, Resu
 
     for (int period : set.slots[0].list) {
         if (period <= 0) continue;
-        const auto r = rps_engine::Engine::Instance().Query(env.symbol, "stock", period);
+        const auto r = rps_engine::Engine::Instance().Query(env.symbol, kind, period, group);
         if (!r.ok) continue;
         std::vector<float> line(count, (float)NAN);
         size_t j = 0;
@@ -650,7 +664,8 @@ bool BuildRps(const Frame& frame, const BuildEnv& env, const ParamSet& set, Resu
         out.lines.push_back(std::move(line));
         out.colors.push_back(color);
         out.styles.push_back(line_style);
-        out.column_names.push_back("RPS" + std::to_string(period));
+        const char* tag = (kind == "stock") ? "" : (kind == "industry_group") ? "H" : "C";
+        out.column_names.push_back(std::string("RPS") + tag + std::to_string(period));
     }
     return !out.lines.empty();
 }
@@ -1088,6 +1103,7 @@ std::string SelfCheck() {
         { "DMI",           "beta",          "0.05" },
         { "DMI",           "phase",         "0" },
         { "RPS",           "periods",       "20,60,120" },
+        { "RPS",           "universe",      "个股" },
         { "MACD",          "fast",          "12" },
         { "MACD",          "slow",          "26" },
         { "MACD",          "signal",        "9" },

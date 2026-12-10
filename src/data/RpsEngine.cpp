@@ -34,12 +34,22 @@ struct SeriesKey {
 
 // 三套横截面宇宙集中一处定义，缓存校验与落盘共用。
 static const char* kCrossSections[] = { "stock", "industry_index", "concept_index" };
+// 两套组内宇宙：每只个股只与同板块成员排名。
+static const char* kGroups[] = { "industry_group", "concept_group" };
 
 struct Engine::Impl {
     std::string root;
     std::string cache_dir;
     std::map<SeriesKey, Result> cache;   // 按需读盘后驻留的序列
     std::map<std::string, int> counts;   // kind -> 标的数量（诊断）
+
+    // 组内宇宙重算时按板块暂存 (成员, 日期轴, 各档 RPS)，随后写 GRP1。
+    struct GroupData {
+        std::vector<std::string> members;
+        std::vector<int> dates;
+        std::vector<std::vector<std::vector<float>>> by_n;
+    };
+    std::map<std::string, GroupData> groups;   // key = kind + "|" + 板块名
 };
 
 namespace {
@@ -121,6 +131,17 @@ void BuildUniverse(Engine::Impl& impl, const std::string& kind,
         }
     }
 
+    // 组内宇宙需要按 (成员, 日期) 组织成 GRP1，先暂存一份原始排名结果。
+    Engine::Impl::GroupData* group_data = nullptr;
+    if (!group.empty()) {
+        group_data = &impl.groups[kind + "|" + group];
+        group_data->members = codes;
+        group_data->dates = days;
+        group_data->by_n.assign(fivts_rps::kNCount,
+                                std::vector<std::vector<float>>(
+                                    codes.size(), std::vector<float>(days.size(), NAN)));
+    }
+
     // 每档 N 独立做一次横截面排名（Python: for ni in range(N_COUNT)）。
     for (int ni = 0; ni < fivts_rps::kNCount; ++ni) {
         const int n = fivts_rps::kNList[ni];
@@ -137,15 +158,15 @@ void BuildUniverse(Engine::Impl& impl, const std::string& kind,
             for (size_t r = 0; r < days.size(); ++r)
                 result.values[r] = ranked[r][s];
             result.ok = true;
+            if (group_data) group_data->by_n[(size_t)ni][s] = result.values;
             impl.cache[MakeKey(kind, group, codes[s], n)] = std::move(result);
         }
     }
     impl.counts[kind] += (int)codes.size();
 }
 
-// 三套横截面宇宙的内存结果落盘为 RPS1；组内宇宙保留内存结果供当次查询。
-void SaveCrossSectionCaches(Engine::Impl& impl, const std::string& cache_dir,
-                            int end_date) {
+// 三套横截面落盘为 RPS1，两套组内落盘为 GRP1。
+void SaveAllCaches(Engine::Impl& impl, const std::string& cache_dir, int end_date) {
     int total = 0;
     for (const char* kind : kCrossSections) {
         std::map<std::string, int> codes;
@@ -168,11 +189,37 @@ void SaveCrossSectionCaches(Engine::Impl& impl, const std::string& cache_dir,
             if (rps_cache::SaveSeries(cache_dir, kind, code, dates, by_n)) ++total;
         }
     }
+    int group_files = 0;
+    for (const auto& entry : impl.groups) {
+        const Engine::Impl::GroupData& data = entry.second;
+        if (data.members.empty() || data.dates.empty()) continue;
+        const size_t bar = entry.first.find('|');
+        const std::string kind = entry.first.substr(0, bar);
+        const std::string name = entry.first.substr(bar + 1);
+        if (rps_cache::SaveGroup(cache_dir, kind, name, data.members,
+                                 data.dates, data.by_n)) {
+            ++group_files;
+            total += (int)data.members.size();
+        }
+    }
     rps_cache::Meta meta;
     meta.end_date = end_date;
     meta.count = total;
     rps_cache::WriteMeta(cache_dir, meta);
-    printf("[rps] 已缓存 %d 条序列到 %s（覆盖至 %d）\n", total, cache_dir.c_str(), end_date);
+    printf("[rps] 已缓存 %d 条序列（含 %d 个板块组）到 %s，覆盖至 %d\n",
+           total, group_files, cache_dir.c_str(), end_date);
+}
+
+int CountBinFiles(const std::string& dir) {
+    int count = 0;
+    std::error_code ec;
+    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+        if (ec) break;
+        const std::string name = entry.path().filename().string();
+        if (name.size() > 4 && name.compare(name.size() - 4, 4, ".bin") == 0)
+            ++count;
+    }
+    return count;
 }
 
 // 缓存有效时只做校验并统计文件数，不读任何序列内容。
@@ -183,15 +230,14 @@ bool TryUseCache(Engine::Impl& impl, const std::string& cache_dir, int vipdoc_en
     if (vipdoc_end != 0 && meta.end_date < vipdoc_end) return false;
 
     for (const char* kind : kCrossSections) {
-        const std::string dir = cache_dir + "/" + rps_cache::SubDir(kind);
-        int count = 0;
-        std::error_code ec;
-        for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
-            if (ec) break;
-            const std::string name = entry.path().filename().string();
-            if (name.size() > 4 && name.compare(name.size() - 4, 4, ".bin") == 0)
-                ++count;
-        }
+        const int count = CountBinFiles(cache_dir + "/" + rps_cache::SubDir(kind));
+        if (count == 0) return false;
+        impl.counts[kind] = count;
+    }
+    // 组内宇宙缺一不可：缺任一目录就重算，避免组内查询恒空。
+    for (const char* kind : kGroups) {
+        const int count = CountBinFiles(cache_dir + "/" + rps_cache::SubDir(kind));
+        if (count == 0) return false;
         impl.counts[kind] = count;
     }
     impl.cache_dir = cache_dir;
@@ -220,7 +266,7 @@ bool RebuildFromVipdoc(Engine::Impl& impl, const std::string& root,
     for (const auto& g : universe.concept_groups)
         BuildUniverse(impl, "concept_group", g.name, g.members, true);
 
-    SaveCrossSectionCaches(impl, cache_dir, vipdoc_end);
+    SaveAllCaches(impl, cache_dir, vipdoc_end);
     return true;
 }
 
@@ -309,19 +355,57 @@ Result Engine::Query(const std::string& code, const std::string& kind,
     return hit == impl_->cache.end() ? Result{} : hit->second;
 }
 
+std::string Engine::FindGroup(const std::string& code, const std::string& kind) {
+    if (impl_->cache_dir.empty()) return "";
+    const std::string dir = impl_->cache_dir + "/" + rps_cache::SubDir(kind);
+    std::error_code ec;
+    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+        if (ec) break;
+        std::string name = entry.path().filename().string();
+        if (name.size() <= 4 || name.compare(name.size() - 4, 4, ".bin") != 0) continue;
+        name.resize(name.size() - 4);
+        std::vector<std::string> members;
+        if (!rps_cache::LoadGroupMembers(impl_->cache_dir, kind, name, members)) continue;
+        if (std::find(members.begin(), members.end(), code) != members.end())
+            return name;
+    }
+    return "";
+}
+
 void Engine::Dump(const std::string& code) {
     printf("[rps] ready=%d root=%s\n", ready_.load() ? 1 : 0, impl_->root.c_str());
     for (const auto& kv : impl_->counts)
         printf("[rps] %-16s %d 个标的\n", kv.first.c_str(), kv.second);
-    for (const char* kind : {"stock", "industry_group", "concept_group"}) {
-        const std::string group = (std::string(kind) == "industry_group") ? "银行"
-                                : (std::string(kind) == "concept_group") ? "通达信88" : "";
-        const Result r = Query(code, kind, 20, group);
-        if (!r.ok) continue;
-        printf("[rps] %s %s N=20 %zu 日 末值=", kind, code.c_str(), r.dates.size());
-        for (size_t i = r.dates.size() > 3 ? r.dates.size() - 3 : 0; i < r.dates.size(); ++i)
-            printf("%d:%.2f ", r.dates[i], r.values[i]);
+    const Result stock = Query(code, "stock", 20);
+    if (stock.ok) {
+        printf("[rps] stock %s N=20 %zu 日 末值=", code.c_str(), stock.dates.size());
+        for (size_t i = stock.dates.size() > 3 ? stock.dates.size() - 3 : 0;
+             i < stock.dates.size(); ++i)
+            printf("%d:%.2f ", stock.dates[i], stock.values[i]);
         printf("\n");
+    }
+    // 组内宇宙：找到该股票所属的第一个行业 / 概念板块。
+    for (const char* kind : kGroups) {
+        const std::string dir = impl_->cache_dir + "/" + rps_cache::SubDir(kind);
+        std::error_code ec;
+        for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+            if (ec) break;
+            std::string name = entry.path().filename().string();
+            if (name.size() <= 4 || name.compare(name.size() - 4, 4, ".bin") != 0) continue;
+            name.resize(name.size() - 4);
+            std::vector<std::string> members;
+            if (!rps_cache::LoadGroupMembers(impl_->cache_dir, kind, name, members)) continue;
+            if (std::find(members.begin(), members.end(), code) == members.end()) continue;
+            const Result r = Query(code, kind, 20, name);
+            if (!r.ok) break;
+            printf("[rps] %s[%s] %s N=20 %zu 日 末值=", kind, name.c_str(),
+                   code.c_str(), r.dates.size());
+            for (size_t i = r.dates.size() > 3 ? r.dates.size() - 3 : 0;
+                 i < r.dates.size(); ++i)
+                printf("%d:%.2f ", r.dates[i], r.values[i]);
+            printf("\n");
+            break;
+        }
     }
 }
 
