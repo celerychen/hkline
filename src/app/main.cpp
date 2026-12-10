@@ -24,6 +24,7 @@
 #include "IndicatorManager.h"
 #include "KeyboardWizard.h"
 #include "Painter.h"
+#include "RpsEngine.h"
 #include "fiv_ts_dmi.h"
 #include "fiv_ts_smoother.h"
 #include "InputController.h"
@@ -1167,6 +1168,56 @@ static int RunApp() {
         printf("[dmi-params] 标题: %s\n",
                plat::WideToUtf8(indicator_catalog::ParamTitle(
                    idx, state.indicator_params[(size_t)idx])).c_str());
+        state.renderer().Shutdown();
+        return 0;
+    }
+
+    // 诊断：RPS 五套宇宙（headless，读真实通达信数据；界面不接入）
+    if (ParseFlag(L"--probe-rps")) {
+        std::string root;
+        {
+            std::string arg;
+            if (ParseAsciiArg(L"--vipdoc", arg)) root = arg;
+            else if (!tdx_day::DetectVipdocRoot(root)) {
+                printf("[rps] 未找到 vipdoc 根目录\n");
+                state.renderer().Shutdown();
+                return 1;
+            }
+        }
+        adjust_factor_store::Init(AppState::GetDataDir() + "/adjust_factors.json");
+        rps_engine::Engine::Instance().Build(root);
+        std::string cmp;
+        if (ParseAsciiArg(L"--rps-compare", cmp)) {
+            // cmp = kind[,group]，配合 --code / --rps-n / --rps-date 输出精确值供 Python 对齐
+            std::string group;
+            const size_t comma = cmp.find(',');
+            if (comma != std::string::npos) {
+                group = cmp.substr(comma + 1);
+                cmp = cmp.substr(0, comma);
+            }
+            std::string code;
+            ParseAsciiArg(L"--code", code);
+            int n = 20, date = 0;
+            ParseIntArg(L"--rps-n", n);
+            ParseIntArg(L"--rps-date", date);
+            const auto r = rps_engine::Engine::Instance().Query(code, cmp, n, group);
+            if (!r.ok) {
+                printf("[rps-compare] NOT FOUND %s %s %s N=%d\n",
+                       cmp.c_str(), group.c_str(), code.c_str(), n);
+            } else {
+                size_t at = r.dates.size() ? r.dates.size() - 1 : 0;
+                if (date) {
+                    const auto it = std::lower_bound(r.dates.begin(), r.dates.end(), date);
+                    if (it != r.dates.end() && *it == date) at = (size_t)(it - r.dates.begin());
+                }
+                printf("[rps-compare] %s %s %s N=%d date=%d val=%.6f rows=%zu\n",
+                       cmp.c_str(), group.c_str(), code.c_str(), n,
+                       at < r.dates.size() ? r.dates[at] : 0,
+                       at < r.values.size() ? r.values[at] : NAN, r.dates.size());
+            }
+        } else {
+            rps_engine::Engine::Instance().Dump();
+        }
         state.renderer().Shutdown();
         return 0;
     }
