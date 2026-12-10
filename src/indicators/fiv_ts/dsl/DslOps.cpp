@@ -696,4 +696,15 @@ void OpsStickline(const DslCtx& ctx, const Arg* args, int argc, float* out, int 
     }
 }
 
+// DRAWICON(COND, PRICE[, TYPE])：条件成立处在 PRICE 位置画标记。
+// 复用柱状绘制通路：条件成立输出 PRICE，否则 NaN（该根不画）。
+void OpsDrawIcon(const DslCtx& ctx, const Arg* args, int argc, float* out, int n) {
+    FillNan(out, n);
+    if (argc < 2 || n <= 0) return;
+    for (int i = 0; i < n; ++i) {
+        const float cond = ctx.At(args[0], i);
+        if (cond == cond && cond != 0.f) out[i] = ctx.At(args[1], i);
+    }
+}
+
 }  // namespace fivts_dsl

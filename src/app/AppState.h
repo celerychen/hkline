@@ -23,6 +23,7 @@
 #include <deque>
 
 #include "KLineData.h"
+#include "backtest/backtest.h"
 #include "ChartView.h"
 #include "Renderer.h"
 #include "DrawCommand.h"
@@ -138,6 +139,9 @@ public:
     static constexpr int kIdModifyParam   = 2002;   // 指标右键菜单：修改指标参数
     static constexpr int kIdDeleteIndicator = 2003; // 指标右键菜单：删除指标
     static constexpr int kIdFormulaManager = 2004;  // 公式：公式管理器
+    static constexpr int kIdBacktestVolumeParent = 2005;   // 策略回测→倍量（父项，仅用于动态启用）
+    static constexpr int kIdBacktestVolumeMode   = 2006;   // 策略回测→倍量→倍量模式
+    static constexpr int kIdBacktestVolumeSideways = 2007; // 策略回测→倍量→倍量横盘（占位）
     // 右键命中结果里表示「用户公式」的哨兵值（指标目录索引恒 >= 0，故用负值区分）
     static constexpr int kHitFormula      = -2;
 
@@ -312,6 +316,13 @@ public:
     // 改为 vector：每条"自编公式"各自占用一个独立副图（或主图叠加位），
     // 互不覆盖（任务 #80）。同名公式重应用会原地更新，不重复开副图。
     std::vector<formula_host::FormulaState> formulas;
+
+    // 回测买卖点主图标注（headless --backtest 生成，供人工核对成交时点/价格）
+    struct BacktestMarkState {
+        bool enabled = false;
+        std::vector<backtest::Trade> trades;
+    };
+    BacktestMarkState backtest_marks;
 
     // 右键框选缩放
     bool               sel_dragging = false;

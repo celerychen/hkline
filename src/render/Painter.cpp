@@ -1148,6 +1148,23 @@ static void BuildFrame(AppState& state, const MarketData& md,
         candle.style.hollow = true;
         commands.push_back(candle);
     }
+
+    // 回测买卖点：B 画在最低价下方、S 画在最高价上方（红买绿卖，A股口径）
+    if (state.backtest_marks.enabled) {
+        for (const backtest::Trade& tr : state.backtest_marks.trades) {
+            auto mark = [&](int idx, const wchar_t* text, plat::Color color, bool below) {
+                if (idx < 0 || idx >= static_cast<int>(md.bars.size())) return;
+                const Bar& b = md.bars[idx];
+                const float y = view.PriceToY(below ? b.low : b.high) + (below ? 13.f : -13.f);
+                const float x = view.IndexToX(static_cast<float>(idx)) - 5.f;
+                text_pool.emplace_back(text);
+                commands.push_back(MakeText(x, y, text_pool.back().c_str(), color, drawcmd::Z_OVERLAY));
+            };
+            mark(tr.entry_index, L"B", AppState::kUp,   true);
+            mark(tr.exit_index,  L"S", AppState::kDown, false);
+        }
+    }
+
     for (const ActiveIndicator& ov : state.overlays) {     // 主图可叠加多组指标
         if (ov.result.style_kind == indicator_catalog::StyleKind::Supertrend) {
             DrawSupertrend(state, ov, md, commands);       // 阶梯虚线 + 半透明填充带
@@ -1363,15 +1380,21 @@ static void BuildFrame(AppState& state, const MarketData& md,
         const int index = view.CrossIndex();
         if (index >= 0 && index < (int)md.bars.size()) {
             const Bar& bar = md.bars[(size_t)index];
+            // 涨幅基准取前一根收盘价（首根用自身开盘价），价格后括号内为相对涨幅
+            const float base = (index > 0) ? md.bars[(size_t)index - 1].close : bar.open;
+            const auto pct = [base](float price) -> float {
+                return (base > 0.f) ? (price / base - 1.f) * 100.f : 0.f;
+            };
             wchar_t buffer[256];
-            swprintf_s(buffer, L"Date %lld   O %.2f   H %.2f   L %.2f   C %.2f   V %.0f",
-                       (long long)bar.time, bar.open, bar.high, bar.low, bar.close, bar.volume);
+            swprintf_s(buffer, L"Date %lld  O %.2f(%+.1f%%)  H %.2f(%+.1f%%)  L %.2f(%+.1f%%)  C %.2f(%+.1f%%)",
+                       (long long)bar.time,
+                       bar.open,  pct(bar.open),
+                       bar.high,  pct(bar.high),
+                       bar.low,   pct(bar.low),
+                       bar.close, pct(bar.close));
             text_pool.emplace_back(buffer);
-            // 移到工具栏右侧空白处（与按钮同高），右对齐到名称左侧，避免遮挡 K 线
-            const float date_text_w = (float)wcslen(buffer) * 7.0f;
-            float date_x = w - 8.f - date_text_w - symbol_label_w - 12.f;  // 让出右侧名称
-            const float min_x = toolbar_right + 8.f;     // 不压到工具栏按钮组（周期+复权）
-            if (date_x < min_x) date_x = min_x;
+            // 左移到工具栏按钮右侧，不再顶到右边股票名称处
+            const float date_x = toolbar_right + 8.f;
             commands.push_back(MakeText(date_x, AppState::kTopBand * 0.5f - 6.f,
                                        text_pool.back().c_str(), AppState::kText, drawcmd::Z_CURSOR));
         }
@@ -1648,6 +1671,19 @@ static void DrawFormulaSubPane(AppState& state,
             if ((pass == 1) != is_line) continue;
 
             const std::vector<float>& values = result.lines[line];
+            // DRAWICON：数据坐标箭头（条件成立的根上画↑），不按柱绘制。
+            if (line < result.column_names.size() && result.column_names[line] == "DRAWICON") {
+                const plat::Color col = (line < result.colors.size()) ? result.colors[line] : AppState::kUp;
+                for (int i = first; i <= last && i < (int)values.size(); ++i) {
+                    if (!IsValid(values[i])) continue;
+                    const float x = mapping.IndexToX((float)i);
+                    const float y = mapping.ValueToY(values[i]);
+                    commands.push_back(MakeLineSeg(x, y + 7.f, x, y - 6.f, col, drawcmd::Z_SERIES));
+                    commands.push_back(MakeLineSeg(x, y - 6.f, x - 4.f, y + 1.f, col, drawcmd::Z_SERIES));
+                    commands.push_back(MakeLineSeg(x, y - 6.f, x + 4.f, y + 1.f, col, drawcmd::Z_SERIES));
+                }
+                continue;
+            }
             if (is_line) {
                 drawcmd::DrawCommand cmd;
                 cmd.prim = drawcmd::Prim::Line;

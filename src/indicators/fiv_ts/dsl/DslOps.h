@@ -120,6 +120,7 @@ void OpsMema(const DslCtx& ctx, const Arg* args, int argc, float* out, int n);  
 void OpsRoc(const DslCtx& ctx, const Arg* args, int argc, float* out, int n);   // ROC(X,N)
 void OpsCci(const DslCtx& ctx, const Arg* args, int argc, float* out, int n);   // CCI(X,N)
 void OpsStickline(const DslCtx& ctx, const Arg* args, int argc, float* out, int n);  // STICKLINE(COND,P1,P2,WIDTH,EMPTY)
+void OpsDrawIcon(const DslCtx& ctx, const Arg* args, int argc, float* out, int n);   // DRAWICON(COND,PRICE[,TYPE])
 void OpsPsy(const DslCtx& ctx, const Arg* args, int argc, float* out, int n);   // PSY(X,N)
 void OpsBarsNext(const DslCtx& ctx, const Arg* args, int argc, float* out, int n);  // BARSNEXT(C)
 void OpsExpMema(const DslCtx& ctx, const Arg* args, int argc, float* out, int n);   // EXPMEMA(X,N)

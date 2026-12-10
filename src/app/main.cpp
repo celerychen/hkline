@@ -21,6 +21,7 @@
 #include <fstream>
 
 #include "AppState.h"
+#include "backtest/backtest.h"
 #include "IndicatorManager.h"
 #include "KeyboardWizard.h"
 #include "Painter.h"
@@ -286,6 +287,8 @@ static int RunApp() {
     const bool has_keys      = ParseKeys(keys);
     int cursor_override = -1;
     const bool has_cursor    = ParseIntArg(L"--cursor", cursor_override);
+    int focus_index = -1;     // headless：把指定索引居中铺满可视区（解决默认只显示末段导致局部图定位错）
+    const bool has_focus     = ParseIntArg(L"--focus", focus_index);
     int zoom_steps = 0;
     const bool has_zoom      = ParseIntArg(L"--zoom", zoom_steps);
     int zoomback_steps = 0;   // headless：先缩小 N 步后放大 M 步（验证自动聚合还原）
@@ -354,6 +357,10 @@ static int RunApp() {
     const bool has_sweights = ParseAsciiArg(L"--sweights", sweights_list);
     // headless 回归：--cyq 开启筹码分布（CYQ）面板，用于复现/验证 K 线与筹码区重叠问题
     const bool has_cyq = ParseFlag(L"--cyq");
+    // headless：用「放量突破买 + 两日退出卖」跑回测，把买卖点标注到 K 线上
+    const bool has_backtest = ParseFlag(L"--backtest");
+    // headless：模拟菜单「倍量模式」默认参数（3.4% / 1.4 倍 / 止盈 3%）跑回测
+    const bool has_ui_smoke_backtest = ParseFlag(L"--ui-smoke-backtest");
     // headless 回归：--chan 开启缠论主图标注（笔 / 线段 / 中枢 / 买卖点）
     const bool has_chan = ParseFlag(L"--chan");
     // headless 回归：--zscombine zs|peak 设置中枢合并模式
@@ -674,6 +681,10 @@ static int RunApp() {
                     ev.SetResolver(formula_host::GetDepResolver());
                     ev.SetSymbol(state.data_symbol,
                                  plat::WideToUtf8(symbol_index::NameOf(state.data_symbol)));
+                    // 与 RebuildFormula 同口径：解析器扫到的参数先给默认值，
+                    // 再用 #PARAM 覆盖。否则编辑器「测试公式」会对未声明的变量报错。
+                    for (const auto& pn : tmp.param_names)
+                        ev.SetParam(pn, formula_host::DefaultParam(pn));
                     for (const auto& p : fdef.params) ev.SetParam(p.name, p.def);
                     dsl::EvalResult res;
                     if (!ev.Run(res)) {
@@ -849,6 +860,24 @@ static int RunApp() {
             if (dump_mode) printf("[cursor] %d / %d\n", idx, bar_count);
         }
         indicator_manager::RebuildCost(state);
+    }
+
+    if (has_focus) {
+        auto md_focus = state.LockMarketData();
+        const int bar_count = md_focus ? (int)md_focus->bars.size() : 0;
+        if (bar_count > 0) {
+            int idx = focus_index;
+            if (idx < 0) idx = 0;
+            if (idx > bar_count - 1) idx = bar_count - 1;
+            const int half = 20;
+            state.view().ZoomToIndexRange((float)std::max(0, idx - half),
+                                          (float)std::min(bar_count - 1, idx + half));
+            state.cursor_index = idx;
+            state.view().SetCrosshair(state.view().IndexToX((float)idx), state.cursor_y);
+            indicator_manager::RebuildCost(state);
+            if (dump_mode) printf("[focus] %d / %d, visible=%d..%d\n", idx, bar_count,
+                                  state.view().FirstVisibleIndex(), state.view().LastVisibleIndex());
+        }
     }
 
     if (has_zoom) {                       // 自动化验证：定位光标后再缩放，核对"光标仍停在同一根 K 线"
@@ -1108,6 +1137,45 @@ static int RunApp() {
         return 0;
     }
 
+#ifdef __APPLE__
+    if (has_ui_smoke_backtest && !has_backtest) {
+        auto md = state.LockMarketData();
+        if (md && !md->bars.empty() && !tdx_day::IsIndexCode(state.data_symbol)) {
+            const bool ok = app_menu::RunBacktestVolume(state, md->bars.front().time,
+                                                        md->bars.back().time, 3.4, 1.4, 3.0);
+            printf("[menu-backtest] ok=%d trades=%zu\n",
+                   ok ? 1 : 0, state.backtest_marks.trades.size());
+            for (const auto& tr : state.backtest_marks.trades) {
+                printf("[menu-trade] B %lld @ %.2f (%d) -> S %lld @ %.2f (%d)\n",
+                       (long long)tr.entry_time, tr.entry_price, tr.entry_index,
+                       (long long)tr.exit_time, tr.exit_price, tr.exit_index);
+            }
+        }
+    }
+#endif
+
+    if (has_backtest) {
+        auto md = state.LockMarketData();
+        if (md && !md->bars.empty()) {
+            backtest::BacktestConfig bcfg;
+            bcfg.symbol = state.data_symbol;
+            bcfg.name = plat::WideToUtf8(symbol_index::NameOf(state.data_symbol));
+            auto rr = backtest::RunWithRules(md->bars, {}, bcfg,
+                                             backtest::VolumeBreakoutBuyRule{},
+                                             backtest::TwoDayTakeProfitExitRule{});
+            state.backtest_marks.trades = rr.trades;
+            state.backtest_marks.enabled = true;
+            printf("[backtest] ok=%d trades=%zu terminal_nav=%.4f error=%s\n",
+                   rr.ok ? 1 : 0, rr.trades.size(), rr.perf.terminal_nav, rr.error.c_str());
+            for (const auto& tr : rr.trades) {
+                printf("[trade] B %lld @ %.2f (%d) -> S %lld @ %.2f (%d) ret=%.4f reason=%d\n",
+                       (long long)tr.entry_time, tr.entry_price, tr.entry_index,
+                       (long long)tr.exit_time, tr.exit_price, tr.exit_index,
+                       tr.net_ret, (int)tr.exit_reason);
+            }
+        }
+    }
+
     if (dump_mode) {
         const auto t0 = std::chrono::steady_clock::now();
         const int rc = painter::DumpFrame(state, dump_path);
@@ -1198,6 +1266,12 @@ static int RunApp() {
 
     // 菜单栏：数据 / 指标 / AI模型（指标项勾选状态随指标增删自动同步）
     app_menu::Build(state, window->NativeInstance(), state.hwnd);
+
+    // 自动化冒烟：只构建菜单后退出（配 KLINE_DUMP_MENU=1 打印菜单树），不显示窗口。
+    if (ParseFlag(L"--ui-smoke-menu")) {
+        state.renderer().Shutdown();
+        return 0;
+    }
 
 #ifdef __APPLE__
     {

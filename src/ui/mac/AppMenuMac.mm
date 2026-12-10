@@ -4,9 +4,13 @@
 
 #include "IndicatorManager.h"
 #include "InputController.h"
+#include "TdxDayLoader.h"
+#include "SymbolIndex.h"
+#include "backtest/backtest.h"
 #include "formula/host/FormulaHost.h"
 #include "platform/fs_util.h"
 
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -23,12 +27,13 @@ NSString* W(const wchar_t* s) {
 
 } // namespace
 
-@interface KLineMenuTarget : NSObject {
+@interface KLineMenuTarget : NSObject <NSMenuDelegate> {
 @public
     AppState* state;
     plat::WindowHandle window;
 }
 - (void)onMenu:(NSMenuItem*)item;
+- (void)menuWillOpen:(NSMenu*)menu;
 @end
 
 @implementation KLineMenuTarget
@@ -41,6 +46,19 @@ NSString* W(const wchar_t* s) {
     if (state->hwnd) {
         app_menu::Build(*state, nullptr, state->hwnd);
     }
+}
+
+- (void)menuWillOpen:(NSMenu*)menu {
+    if (state == nullptr) return;
+    // 回测只对股票开放：指数没有涨停/倍量口径，加载时也已强制不复权。
+    const bool stock = !state->data_symbol.empty() &&
+                       !tdx_day::IsIndexCode(state->data_symbol);
+    NSMenuItem* parent = [menu itemWithTag:AppState::kIdBacktestVolumeParent];
+    if (parent) parent.enabled = stock;
+    NSMenuItem* mode = [menu itemWithTag:AppState::kIdBacktestVolumeMode];
+    if (mode) mode.enabled = stock;
+    NSMenuItem* sideways = [menu itemWithTag:AppState::kIdBacktestVolumeSideways];
+    if (sideways) sideways.enabled = NO;   // 倍量横盘尚未实现
 }
 
 @end
@@ -177,8 +195,24 @@ plat::MenuHandle Build(AppState& state, plat::InstanceHandle, plat::WindowHandle
         AddItem(formulaMenu, @"公式管理器...", AppState::kIdFormulaManager);
         AddSubmenu(mainMenu, @"公式", formulaMenu);
 
+        // 策略回测 → 倍量 → 倍量模式 / 倍量横盘（指数禁用）
+        const bool bt_stock = !state.data_symbol.empty() &&
+                              !tdx_day::IsIndexCode(state.data_symbol);
+        NSMenu* backtestMenu = NewMenu(@"策略回测");
+        NSMenu* volumeMenu = NewMenu(@"倍量");
+        AddItem(volumeMenu, @"倍量模式", AppState::kIdBacktestVolumeMode, bt_stock ? YES : NO);
+        AddItem(volumeMenu, @"倍量横盘", AppState::kIdBacktestVolumeSideways, NO);
+        NSMenuItem* volumeParent = AddSubmenu(backtestMenu, @"倍量", volumeMenu);
+        volumeParent.tag = AppState::kIdBacktestVolumeParent;
+        volumeParent.enabled = bt_stock ? YES : NO;
+        [backtestMenu setDelegate:g_target];
+        [volumeMenu setDelegate:g_target];
+        AddSubmenu(mainMenu, @"策略回测", backtestMenu);
+
         // 调试：打印菜单树，便于和 Windows 端逐项比对
         if (std::getenv("KLINE_DUMP_MENU") != nullptr) {
+            printf("[menu] 策略回测: 倍量(enabled=%d) [倍量模式, 倍量横盘(未实现)]\n",
+                   bt_stock ? 1 : 0);
             for (int ci = 0; ci < indicator_catalog::CategoryCount(); ++ci) {
                 const auto& category = indicator_catalog::CategoryAt(ci);
                 printf("[menu] 分类 %s\n", plat::WideToUtf8(category.title).c_str());
@@ -257,6 +291,124 @@ bool ShowIndicatorContextMenu(AppState& state, plat::WindowHandle hwnd, int cata
         }
         [menu popUpMenuPositioningItem:nil atLocation:screen inView:nil];
         [menu release];
+        return true;
+    }
+}
+
+namespace {
+
+long long ParseDateField(NSTextField* field) {
+    std::string s = field.stringValue.UTF8String ? field.stringValue.UTF8String : "";
+    std::string digits;
+    for (char ch : s) if (std::isdigit((unsigned char)ch)) digits.push_back(ch);
+    return digits.empty() ? 0 : std::strtoll(digits.c_str(), nullptr, 10);
+}
+
+double ParseDoubleField(NSTextField* field, double fallback) {
+    std::string s = field.stringValue.UTF8String ? field.stringValue.UTF8String : "";
+    if (s.empty()) return fallback;
+    char* end = nullptr;
+    double v = std::strtod(s.c_str(), &end);
+    return (end && end != s.c_str()) ? v : fallback;
+}
+
+void AddDialogRow(NSView* host, NSString* title, NSTextField** out, NSString* value, int row) {
+    const CGFloat y = 128 - row * 28;
+    NSTextField* label = [NSTextField labelWithString:title];
+    label.frame = NSMakeRect(12, y, 92, 20);
+    [host addSubview:label];
+    NSTextField* field = [[NSTextField alloc] initWithFrame:NSMakeRect(110, y - 2, 170, 22)];
+    field.stringValue = value;
+    [host addSubview:field];
+    *out = field;
+    [field release];
+}
+
+} // namespace
+
+bool RunBacktestVolume(AppState& state, long long start_date, long long end_date,
+                       double gain_pct, double volume_ratio, double take_profit_pct) {
+    auto md = state.LockMarketData();
+    if (!md || md->bars.empty()) return false;
+    const KLineSeries& bars = md->bars;
+
+    const double gain = gain_pct / 100.0;
+    const double tp = take_profit_pct / 100.0;
+    if (start_date <= 0 || end_date <= 0 || start_date > end_date ||
+        gain <= 0.0 || volume_ratio <= 0.0 || tp <= 0.0) return false;
+
+    int first = -1, last = -1;
+    for (int i = 0; i < (int)bars.size(); ++i) {
+        if (first < 0 && bars[i].time >= start_date) first = i;
+        if (bars[i].time <= end_date) last = i;
+    }
+    if (first < 0 || last < first) return false;
+
+    KLineSeries slice(bars.begin() + first, bars.begin() + last + 1);
+    backtest::BacktestConfig cfg;
+    cfg.symbol = state.data_symbol;
+    cfg.name = plat::WideToUtf8(symbol_index::NameOf(state.data_symbol));
+    auto rr = backtest::RunWithRules(slice, {}, cfg,
+                                     backtest::VolumeBreakoutBuyRule{gain, volume_ratio, 12.0},
+                                     backtest::TwoDayTakeProfitExitRule{tp, 0.001});
+
+    state.backtest_marks.trades.clear();
+    for (auto tr : rr.trades) {
+        tr.entry_index += first;
+        tr.exit_index += first;
+        state.backtest_marks.trades.push_back(tr);
+    }
+    state.backtest_marks.enabled = true;
+    return true;
+}
+
+bool RunBacktestVolumeDialog(AppState& state) {
+    @autoreleasepool {
+        if (state.data_symbol.empty() || tdx_day::IsIndexCode(state.data_symbol)) {
+            plat::ShowAlert(L"策略回测", L"请先打开一只股票；指数不参与倍量回测。");
+            return false;
+        }
+        auto md = state.LockMarketData();
+        if (!md || md->bars.empty()) {
+            plat::ShowAlert(L"策略回测", L"当前没有可用的 K 线数据。");
+            return false;
+        }
+        const KLineSeries& bars = md->bars;
+
+        NSAlert* alert = [[NSAlert alloc] init];
+        alert.messageText = @"倍量模式回测";
+        alert.informativeText = @"仅对当前股票回测；买卖点将标注在主图，暂不展示绩效指标。";
+        [alert addButtonWithTitle:@"开始回测"];
+        [alert addButtonWithTitle:@"取消"];
+
+        NSView* acc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 300, 150)];
+        NSTextField* fStart = nil, *fEnd = nil, *fGain = nil, *fVol = nil, *fTp = nil;
+        AddDialogRow(acc, @"开始日期", &fStart,
+                     [NSString stringWithFormat:@"%lld", (long long)bars.front().time], 0);
+        AddDialogRow(acc, @"结束日期", &fEnd,
+                     [NSString stringWithFormat:@"%lld", (long long)bars.back().time], 1);
+        AddDialogRow(acc, @"涨幅阈值(%)", &fGain, @"3.4", 2);
+        AddDialogRow(acc, @"成交量倍量", &fVol, @"1.4", 3);
+        AddDialogRow(acc, @"止盈(%)", &fTp, @"3", 4);
+        alert.accessoryView = acc;
+        [acc release];
+
+        const NSInteger response = [alert runModal];
+        if (response != NSAlertFirstButtonReturn) {
+            [alert release];
+            return false;
+        }
+        const long long start = ParseDateField(fStart);
+        const long long end = ParseDateField(fEnd);
+        const double gain = ParseDoubleField(fGain, 3.4);
+        const double vol = ParseDoubleField(fVol, 1.4);
+        const double tp = ParseDoubleField(fTp, 3.0);
+        [alert release];
+
+        if (!RunBacktestVolume(state, start, end, gain, vol, tp)) {
+            plat::ShowAlert(L"策略回测", L"参数无效或该区间内没有 K 线数据。");
+            return false;
+        }
         return true;
     }
 }

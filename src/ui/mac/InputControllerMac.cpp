@@ -301,6 +301,12 @@ void HandleMenuCommand(int id) {
         formula_manager::RunFormulaManager(state.hwnd, &state);
         Render(state);
         break;
+    case AppState::kIdBacktestVolumeMode:
+        if (app_menu::RunBacktestVolumeDialog(state)) Render(state);
+        break;
+    case AppState::kIdBacktestVolumeSideways:
+        plat::ShowAlert(L"策略回测", L"倍量横盘尚未实现。");
+        break;
     default:
         break;
     }

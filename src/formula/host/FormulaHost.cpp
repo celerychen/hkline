@@ -193,7 +193,7 @@ void BuildResult(FormulaState& state, const dsl::EvalResult& out) {
         // 绘图语句（STICKLINE/DRAWTEXT/DRAWICON 等）：是绘图指令，要画到界面，
         // 但不属于"数值输出线"——不进图例/数值标签（legend_flags=0）。
         // STICKLINE 额外按柱状画（自带 COLORxxx，走单色兜底），与通达信一致。
-        const bool is_draw_func = (slot.name == "STICKLINE");
+        const bool is_draw_func = (slot.name == "STICKLINE" || slot.name == "DRAWICON");
         StyleInfo si = MapAttrs(slot.attrs, color_idx);
         if (is_draw_func) { si.draw = true; si.style = LineStyle::BarBySign; }
         // NODRAW 的输出线仍是数值输出线（进图例显示数值），只是不画线。

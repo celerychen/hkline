@@ -42,6 +42,7 @@ const DslEntry kTable[] = {
     { "DEVSQ",    OpsDevsq, 2, 2 },   // B 窗口统计
     { "DMA",       OpsDma, 2, 2 },
     { "DOWNNDAY", CondDownNDay, 2, 2 },   // D 条件/状态
+    { "DRAWICON", OpsDrawIcon, 2, 3 },   // G 绘图（条件标记）
     { "DRAWNULL", PosDrawNull, 0, 0 },   // E 常量/位置
     { "EMA",      OpsEma, 2, 2 },   // B 窗口统计
     { "EVERY",    CondEvery, 2, 2 },   // D 条件/状态
@@ -109,7 +110,7 @@ constexpr const char* kNames[] = {
     "BACKSET", "BARSCOUNT", "BARSLAST", "BARSLASTCOUNT", "BARSNEXT", "BARSSINCE",
     "BARSSINCEN", "BETWEEN", "CCI", "CEILING", "CODELIKE", "CONST", "COS",
     "COUNT", "CROSS", "CURRBARSCOUNT", "DEVSQ", "DMA", "DOWNNDAY",
-    "DRAWNULL", "EMA", "EVERY", "EXIST", "EXP", "EXPMEMA",
+    "DRAWICON", "DRAWNULL", "EMA", "EVERY", "EXIST", "EXP", "EXPMEMA",
     "FILTER", "FLOOR", "FORCAST", "HHV", "IF", "IFC", "INTPART",
     "ISLASTBAR", "LAST", "LLV", "LOG", "LONGCROSS", "MA",
     "MAX", "MEMA", "MIN", "MOD", "NAMELIKE", "NDAY", "NOT",

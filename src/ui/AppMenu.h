@@ -17,4 +17,12 @@ bool ShowIndicatorContextMenu(AppState& state, plat::WindowHandle hwnd, int cata
 // 指标显示状态变化后刷新勾选/已显示指标(N)。Windows 只改 HMENU；macOS 重建 NSMenu。
 void Refresh(AppState& state);
 
+// 策略回测→倍量→倍量模式：对当前股票指定区间跑倍量模式，
+// 把买卖点写入 state.backtest_marks（不计算绩效）。
+bool RunBacktestVolume(AppState& state, long long start_date, long long end_date,
+                       double gain_pct, double volume_ratio, double take_profit_pct);
+
+// Mac：弹出参数面板（区间/涨幅/量比/止盈）后调用 RunBacktestVolume。
+bool RunBacktestVolumeDialog(AppState& state);
+
 } // namespace app_menu
