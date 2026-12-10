@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <map>
 #include <mutex>
 #include <set>
@@ -12,6 +13,7 @@
 
 #include "AdjustFactorStore.h"
 #include "RpsUniverse.h"
+#include "RpsCache.h"
 #include "TdxDayLoader.h"
 #include "fiv_ts_rps.h"
 
@@ -19,6 +21,7 @@ namespace rps_engine {
 
 struct Engine::Impl {
     std::string root;
+    std::string cache_dir;
     std::map<std::string, Result> cache;   // key = kind|group|code|N
     std::map<std::string, int> counts;     // kind -> 标的数量（诊断）
 };
@@ -99,6 +102,51 @@ void BuildUniverse(Engine::Impl& impl, const std::string& kind, const std::strin
     impl.counts[kind] += (int)codes.size();
 }
 
+// 把内存里的五套宇宙结果写成 RPS1/GRP1 缓存。
+void SaveAllCaches(const std::string& cache_dir, int end_date,
+                   const std::map<std::string, Result>& cache) {
+    // 横截面三套：每个标的的 10 档序列组装成 (N, date) 矩阵
+    static const char* kKindDirs[] = {
+        "stock|stocks", "industry_index|industries", "concept_index|concepts"
+    };
+    int total = 0;
+    for (const char* spec : kKindDirs) {
+        const std::string ss(spec);
+        const size_t bar = ss.find('|');
+        const std::string kind = ss.substr(0, bar);
+        const std::string prefix = kind + "||";
+        // 收集该宇宙的 code 与公共日期
+        std::map<std::string, std::vector<int>> code_dates;
+        for (const auto& kv : cache) {
+            if (kv.first.rfind(prefix, 0) != 0) continue;
+            const std::string rest = kv.first.substr(prefix.size());
+            const size_t p = rest.find('|');
+            if (p == std::string::npos) continue;
+            code_dates[rest.substr(0, p)].clear();
+        }
+        for (const auto& kv : code_dates) {
+            const std::string& code = kv.first;
+            std::vector<int> dates;
+            std::vector<std::vector<float>> by_n(fivts_rps::kNCount);
+            bool first = true;
+            for (int ni = 0; ni < fivts_rps::kNCount; ++ni) {
+                const int N = fivts_rps::kNList[ni];
+                const auto it = cache.find(Key(kind, "", code, N));
+                if (it == cache.end()) continue;
+                if (first) { dates = it->second.dates; first = false; }
+                by_n[(size_t)ni] = it->second.values;
+            }
+            if (first) continue;
+            if (rps_cache::SaveSeries(cache_dir, kind, code, dates, by_n)) ++total;
+        }
+    }
+    rps_cache::Meta m;
+    m.end_date = end_date;
+    m.count = total;
+    rps_cache::WriteMeta(cache_dir, m);
+    printf("[rps] 已缓存 %d 条序列到 %s（覆盖至 %d）\n", total, cache_dir.c_str(), end_date);
+}
+
 }  // namespace
 
 Engine::Engine() : impl_(new Impl) {}
@@ -111,30 +159,73 @@ Engine& Engine::Instance() {
 bool Engine::Build(const std::string& vipdoc_root) {
     if (ready_) return true;
 
-    std::string root = vipdoc_root;
-    if (root.empty()) {
-        if (!tdx_day::DetectVipdocRoot(root)) return false;
-    }
-    impl_->root = root;
     impl_->cache.clear();
+    impl_->counts.clear();
+    const std::string cache_dir = rps_cache::CacheDir();
 
-    // 复权因子：与行情共用同一份（路径推导同 AppState）
+    // ① 优先读本项目自己算好并落盘的缓存（~1.7s）
+    //    有效性判据：meta 存在 + 覆盖到 vipdoc 最新交易日（数据更新后自动失效重算）
+    int vipdoc_end = 0;
     {
-        std::string adjust = root;
-        const size_t slash = adjust.find_last_of("/\\");
-        if (slash != std::string::npos) adjust = adjust.substr(0, slash);
-        adjust += "/database/adjust_factors.json";
-        // 尝试 exe/cwd 工程根下的 database（由调用方已 Init 过则跳过）
-        if (!adjust_factor_store::Ready())
-            adjust_factor_store::Init(adjust);
+        std::string root = vipdoc_root;
+        if (root.empty()) tdx_day::DetectVipdocRoot(root);
+        KLineSeries probe;
+        if (tdx_day::LoadByCode(root, "sh600000", probe) && !probe.empty())
+            vipdoc_end = (int)probe.back().time;
+    }
+    rps_cache::Meta meta;
+    if (rps_cache::ReadMeta(cache_dir, meta) &&
+        (vipdoc_end == 0 || meta.end_date >= vipdoc_end)) {
+        static const char* kKindDirs[] = {
+            "stock|stocks", "industry_index|industries", "concept_index|concepts"
+        };
+        int loaded = 0;
+        for (const char* spec : kKindDirs) {
+            const std::string ss(spec);
+            const size_t bar = ss.find('|');
+            const std::string kind = ss.substr(0, bar);
+            const std::string dir = cache_dir + "/" + ss.substr(bar + 1);
+            std::vector<std::string> files;
+            std::error_code ec;
+            for (const auto& e : std::filesystem::directory_iterator(dir, ec)) {
+                if (ec) break;
+                const std::string name = e.path().filename().string();
+                if (name.size() > 4 && name.compare(name.size() - 4, 4, ".bin") == 0)
+                    files.push_back(name.substr(0, name.size() - 4));
+            }
+            for (const auto& code : files) {
+                for (int ni = 0; ni < fivts_rps::kNCount; ++ni) {
+                    const int N = fivts_rps::kNList[ni];
+                    rps_cache::Series se;
+                    if (!rps_cache::LoadSeries(cache_dir, kind, code, N, se)) continue;
+                    Result r;
+                    r.dates = std::move(se.dates);
+                    r.values = std::move(se.values);
+                    r.ok = true;
+                    impl_->cache[Key(kind, "", code, N)] = std::move(r);
+                    ++loaded;
+                }
+            }
+            impl_->counts[kind] = (int)files.size();
+        }
+        if (loaded > 0) {
+            impl_->cache_dir = cache_dir;
+            ready_ = true;
+            loaded_.store(true);
+            just_loaded_.store(true);
+            printf("[rps] 从本项目缓存加载 %d 条序列，覆盖至 %d\n", loaded, meta.end_date);
+            return true;
+        }
     }
 
+    // ② 缓存缺失/过期：从 vipdoc 全市场重算（后台线程执行，不阻塞 UI）
+    std::string root = vipdoc_root;
+    if (root.empty() && !tdx_day::DetectVipdocRoot(root)) return false;
+    impl_->root = root;
     const auto u = rps_universe::LoadAll(root);
+    if (u.stocks.empty()) return false;
 
-    // 1) 全市场个股（后复权）
     BuildUniverse(*impl_, "stock", "", u.stocks, true);
-
-    // 2) 行业指数 / 3) 概念指数：同宇宙所有 880 指数一起排名（不是逐个自比）
     {
         std::vector<std::string> codes;
         for (const auto& g : u.industry_indexes) codes.push_back(g.index_code);
@@ -145,17 +236,19 @@ bool Engine::Build(const std::string& vipdoc_root) {
         for (const auto& g : u.concept_indexes) codes.push_back(g.index_code);
         BuildUniverse(*impl_, "concept_index", "", codes, false);
     }
-
-    // 4) 行业内个股 / 5) 概念内个股（组内横截面，后复权）
     for (const auto& g : u.industry_groups)
         BuildUniverse(*impl_, "industry_group", g.name, g.members, true);
     for (const auto& g : u.concept_groups)
         BuildUniverse(*impl_, "concept_group", g.name, g.members, true);
 
-    ready_ = !u.stocks.empty();
-    loaded_.store(ready_);
-    just_loaded_.store(ready_);
-    return ready_;
+    // ③ 落盘到本项目缓存，下次启动秒开
+    SaveAllCaches(cache_dir, vipdoc_end, impl_->cache);
+
+    ready_ = true;
+    impl_->cache_dir = cache_dir;
+    loaded_.store(true);
+    just_loaded_.store(true);
+    return true;
 }
 
 void Engine::EnsureLoadedAsync(const std::string& vipdoc_root) {
@@ -173,8 +266,24 @@ bool Engine::ConsumeJustLoaded() {
 
 Result Engine::Query(const std::string& code, const std::string& kind,
                      int n, const std::string& group) const {
-    const auto it = impl_->cache.find(Key(kind, group, code, n));
-    return it == impl_->cache.end() ? Result{} : it->second;
+    const std::string key = Key(kind, group, code, n);
+    const auto it = impl_->cache.find(key);
+    if (it != impl_->cache.end()) return it->second;
+
+    // 组内缓存懒加载（首次查询某板块成员时才读该文件）
+    if (!impl_->cache_dir.empty() && !group.empty() &&
+        (kind == "industry_group" || kind == "concept_group")) {
+        rps_cache::Series se;
+        if (rps_cache::LoadGroup(impl_->cache_dir, kind, group, code, n, se)) {
+            Result r;
+            r.dates = std::move(se.dates);
+            r.values = std::move(se.values);
+            r.ok = true;
+            impl_->cache[key] = r;
+            return impl_->cache[key];
+        }
+    }
+    return Result{};
 }
 
 void Engine::Dump(const std::string& code) const {

@@ -84,3 +84,6 @@ src/chan_test/*.log
 # ── Python 缓存 / 参考实现的数据缓存 ──
 **/__pycache__/
 src/reference_code/backend/core/tdx_cache/
+
+# ── RPS 全市场缓存（本地生成，可重建，不入库）──
+database/rps_cache/
