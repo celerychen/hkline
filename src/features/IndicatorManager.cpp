@@ -10,6 +10,7 @@
 #include "kline_agg.h"
 #include "min_cache.h"
 #include "platform/IWindow.h"
+#include "RpsEngine.h"
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -90,9 +91,18 @@ void RebuildIndicator(AppState& state, ActiveIndicator& target, const MarketData
     EnsureParams(state);   // 防御：参数表未初始化时按目录补齐默认值
 
     indicator_catalog::Result result;
-    // 上下文：HSL 需要知道当前标的才能查逐日流通股本（Frame 里没有代码）
+    // 上下文：HSL 需要股本；RPS 需要全市场日线根目录。
     indicator_catalog::BuildEnv env;
     env.symbol = state.data_symbol;
+    env.vipdoc_root = state.vipdoc_root;
+
+    // RPS 首次加载全市场要几十秒：后台线程加载，加载中不阻塞 UI；
+    // 加载完成后由窗口轮询 ConsumeJustLoaded() 触发一次重绘（见 main.cpp 绘制回调）。
+    if (indicator_catalog::At(target.catalog).code == L"RPS" &&
+        !rps_engine::Engine::Instance().IsLoaded()) {
+        rps_engine::Engine::Instance().EnsureLoadedAsync(state.vipdoc_root);
+    }
+
     if (!indicator_catalog::Build(target.catalog, md.frame,
                                   state.indicator_params[(size_t)target.catalog],
                                   env, result)) return;

@@ -8,6 +8,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <thread>
 
 #include "AdjustFactorStore.h"
 #include "RpsUniverse.h"
@@ -152,7 +153,22 @@ bool Engine::Build(const std::string& vipdoc_root) {
         BuildUniverse(*impl_, "concept_group", g.name, g.members, true);
 
     ready_ = !u.stocks.empty();
+    loaded_.store(ready_);
+    just_loaded_.store(ready_);
     return ready_;
+}
+
+void Engine::EnsureLoadedAsync(const std::string& vipdoc_root) {
+    if (loaded_.load() || loading_.exchange(true)) return;
+    std::thread([this, vipdoc_root]() {
+        Build(vipdoc_root);
+        loading_.store(false);
+    }).detach();
+}
+
+bool Engine::ConsumeJustLoaded() {
+    bool expected = true;
+    return just_loaded_.compare_exchange_strong(expected, false);
 }
 
 Result Engine::Query(const std::string& code, const std::string& kind,

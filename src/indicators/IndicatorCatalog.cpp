@@ -6,6 +6,7 @@
 //   * Build 走 fivts::Registry，Table -> Result
 // ============================================================
 #include "IndicatorCatalog.h"
+#include "RpsEngine.h"
 #include "platform/fs_util.h"
 #include "platform/Types.h"
 
@@ -102,6 +103,10 @@ const Entry kEntries[] = {
 
     // DMI 动向指标：+DI / -DI / ADX / ADXR 四条线，固定 0~100 量程（追加，不重排已有索引）
     { L"DMI",        L"DMI动向指标",           Placement::SubPane, StyleKind::Ma },
+
+    // RPS 相对强弱：横截面百分位排名（0~100），默认 3 条线（20/60/120）。
+    // 不走 fivts::Registry（需全市场数据），由 Build() 特判从 RpsEngine 取值。
+    { L"RPS",        L"RPS相对强弱",           Placement::SubPane, StyleKind::Ma },
 };
 const int kEntryCount = (int)(sizeof(kEntries) / sizeof(kEntries[0]));
 
@@ -126,6 +131,7 @@ const Group kGroups[] = {
     { L"SAR",           L"SAR抛物转向",        { 21 } },
     { L"AMO",           L"成交额AMO",          { 22 } },
     { L"DMI",           L"DMI动向指标",        { 23 } },
+    { L"RPS",           L"RPS相对强弱",        { 24 } },
 };
 const int kGroupCount = (int)(sizeof(kGroups) / sizeof(kGroups[0]));
 
@@ -137,7 +143,7 @@ const Category kCategories[] = {
     // 注意：这里原来写的是 { 12, 13, 14, 22 }，而 Group 只有 0..18 ——
     // 22 越界后被 GroupAt() 静默夹到最后一个组，导致最后追加的那个指标在菜单里出现两次
     // （DMI 就是被这样重复挂到"形态与统计类"下的）。越界索引不许再出现。
-    { L"pattern",  L"形态与统计类", { 12, 13, 14 } },
+    { L"pattern",  L"形态与统计类", { 12, 13, 14, 19 } },   // 19=RPS 相对强弱
 };
 const int kCategoryCount = (int)(sizeof(kCategories) / sizeof(kCategories[0]));
 
@@ -148,7 +154,11 @@ std::vector<ParamSpec> MakeSchema(int index) {
     const std::wstring code = kEntries[index].code;
     std::vector<ParamSpec> schema;
 
-    if (code == L"VOL" || code == L"HSL" || code == L"AMO") {
+    if (code == L"RPS") {
+        // RPS 的周期 = 横截面排名的回看交易日数（20/60/120），默认 3 条线。
+        // 与 VOL 的均线参数同款交互：参数面板可增删，键盘精灵敲 RPS 直接激活。
+        schema.push_back(MakePeriodList(L"周期", "periods", {20, 60, 120}, 10));
+    } else if (code == L"VOL" || code == L"HSL" || code == L"AMO") {
         // VOL / HSL / AMO 都是「柱状副图 + 均线」的同构指标，默认只要 3 根（5 / 60 / 120）：
         // 原来 5 根会把副图挤满，且 10/20/30 与 5/60 的区间高度重叠，信息冗余。
         schema.push_back(MakePeriodList(L"周期", "periods", {5, 60, 120}, 10));
@@ -604,6 +614,47 @@ std::vector<float> SmaSkipNan(const std::vector<float>& values, int period) {
 //   逐日股本来自 capital_store（主包 → baostock 补录包）；查不到就整列 NaN。
 //   **内部一律存比例而不是百分数** —— Painter 的 AxisFormat::Percent 会 ×100 显示。
 //   样式完全复用 StyleKind::Vol：首列涨红跌绿柱 + 其余列走成交量调色板的均线。
+// RPS 横截面指标：从 RpsEngine 取 (当前标的, 全市场宇宙, N) 的 RPS 序列。
+// 引擎首次加载需读全市场日线，由 UI 层后台预热；这里只读缓存，加载中返回空线。
+bool BuildRps(const Frame& frame, const BuildEnv& env, const ParamSet& set, Result& out) {
+    const size_t count = frame.close.size();
+    if (count == 0 || set.slots.empty() || !rps_engine::Engine::Instance().IsLoaded())
+        return false;
+
+    // frame.date 是 "YYYY-MM-DD"
+    std::vector<int> days(count, 0);
+    for (size_t i = 0; i < count; ++i) {
+        int y = 0, m = 0, d = 0;
+        if (std::sscanf(frame.date[i].c_str(), "%d-%d-%d", &y, &m, &d) == 3)
+            days[i] = y * 10000 + m * 100 + d;
+    }
+
+    out.style_kind = StyleKind::Ma;
+    out.fixed_range = true;
+    out.range_min = 0.f;
+    out.range_max = 100.f;                     // RPS 固定 0~100
+
+    for (int period : set.slots[0].list) {
+        if (period <= 0) continue;
+        const auto r = rps_engine::Engine::Instance().Query(env.symbol, "stock", period);
+        if (!r.ok) continue;
+        std::vector<float> line(count, (float)NAN);
+        size_t j = 0;
+        for (size_t i = 0; i < count; ++i) {
+            while (j < r.dates.size() && r.dates[j] < days[i]) ++j;
+            if (j < r.dates.size() && r.dates[j] == days[i]) line[i] = r.values[j];
+        }
+        plat::Color color = kCyan;
+        LineStyle line_style = LineStyle::Line;
+        ApplyStyle(StyleKind::Ma, out.lines.size(), color, line_style);
+        out.lines.push_back(std::move(line));
+        out.colors.push_back(color);
+        out.styles.push_back(line_style);
+        out.column_names.push_back("RPS" + std::to_string(period));
+    }
+    return !out.lines.empty();
+}
+
 bool BuildHsl(const Frame& frame, const BuildEnv& env, const ParamSet& set, Result& out) {
     const size_t count = frame.close.size();
     if (count == 0) return false;
@@ -883,6 +934,12 @@ bool Build(int index, const Frame& frame, const ParamSet& set,
         return true;
     }
 
+    // RPS 特判：横截面指标，需全市场数据，不走 fivts::Registry
+    if (code == L"RPS") {
+        if (!BuildRps(frame, env, set, out)) return false;
+        return true;
+    }
+
     // HSL 特判：需要逐日流通股本，fivts 的 Frame 里没有
     if (code == L"HSL") {
         if (!BuildHsl(frame, env, set, out)) return false;
@@ -1030,6 +1087,7 @@ std::string SelfCheck() {
         { "DMI",           "smooth_type",   "MA" },
         { "DMI",           "beta",          "0.05" },
         { "DMI",           "phase",         "0" },
+        { "RPS",           "periods",       "20,60,120" },
         { "MACD",          "fast",          "12" },
         { "MACD",          "slow",          "26" },
         { "MACD",          "signal",        "9" },

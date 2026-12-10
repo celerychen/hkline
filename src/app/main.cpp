@@ -723,7 +723,43 @@ static int RunApp() {
     state.param_panel_catalog = !state.overlays.empty() ? state.overlays[0].catalog
                               : (state.sub_panes.empty() ? -1 : state.sub_panes[0].catalog);
 
-    if (has_keys) {                       // 自动化验证：按真实键盘路径回放按键
+    // headless 出图用：同步预加载 RPS 全市场数据（UI 下走后台线程，这里为 --dump 服务）
+    if (ParseFlag(L"--rps-preload")) {
+        std::string root;
+        if (!ParseAsciiArg(L"--vipdoc", root)) {
+            if (!tdx_day::DetectVipdocRoot(root)) root = state.vipdoc_root;
+        }
+        adjust_factor_store::Init(AppState::GetDataDir() + "/adjust_factors.json");
+        rps_engine::Engine::Instance().Build(root);
+        printf("[rps-preload] loaded=%d root=%s\n",
+               rps_engine::Engine::Instance().IsLoaded() ? 1 : 0, root.c_str());
+    }
+
+    // headless 验证：把 RPS 的周期列表改成指定值（逗号分隔），检查参数面板交互是否生效
+    {
+        std::string rps_periods;
+        if (ParseAsciiArg(L"--rps-periods", rps_periods) && !rps_periods.empty()) {
+            const int idx = indicator_catalog::FindByCode(L"RPS");
+            if (idx >= 0) {
+                indicator_manager::EnsureParams(state);
+                std::vector<int> vals;
+                size_t pos = 0;
+                while (pos <= rps_periods.size()) {
+                    const size_t comma = rps_periods.find(',', pos);
+                    const std::string tok = rps_periods.substr(
+                        pos, comma == std::string::npos ? std::string::npos : comma - pos);
+                    if (!tok.empty()) vals.push_back(std::atoi(tok.c_str()));
+                    if (comma == std::string::npos) break;
+                    pos = comma + 1;
+                }
+                auto& slot = state.indicator_params[(size_t)idx].slots[0];
+                slot.list = vals;
+                printf("[rps-periods] set=%s count=%zu\n", rps_periods.c_str(), slot.list.size());
+            }
+        }
+    }
+
+    if (has_keys) {                       // 自动化验证：按真实键盘路径回放按键    if (has_keys) {                       // 自动化验证：按真实键盘路径回放按键
         for (wchar_t ch : keys) keyboard_wizard::HandleCommandChar(state, ch);
         if (dump_mode) {
             printf("[palette] active=%d text=%s matches=%d sel=%d\n",
@@ -1093,6 +1129,17 @@ static int RunApp() {
     // 一帧绘制回调：macOS 由视图在 drawRect 时调用（延迟绘制 + 合并重绘请求）；
     // Windows 走 WM_PAINT，不使用该回调。
     window->SetRenderCallback([&state]() {
+#ifdef __APPLE__
+        // RPS 后台加载完成：在此调度一次延迟重算（不能在 drawRect 内改 result），
+        // 随后重绘副图，用户无需手动刷新就能看到三条 RPS 线。
+        if (rps_engine::Engine::Instance().ConsumeJustLoaded()) {
+            extern void MacRunAfter(std::function<void()> fn, double seconds);
+            MacRunAfter([&state]() {
+                indicator_manager::RebuildAllIndicators(state);
+                plat::InvalidateWindow(state.hwnd);
+            }, 0.05);
+        }
+#endif
         state.renderer().Begin();
         painter::DrawChart(state);
         state.renderer().End();

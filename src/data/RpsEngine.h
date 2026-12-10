@@ -8,6 +8,7 @@
 // 一次性加载 vipdoc 全市场日线并算好五套宇宙，之后按 (代码, 宇宙, N) 查询。
 // 界面暂不接入；只暴露查询接口给指标适配器和诊断探针。
 // ============================================================
+#include <atomic>
 #include <map>
 #include <memory>
 #include <string>
@@ -30,6 +31,12 @@ public:
 
     bool Ready() const { return ready_; }
 
+    // 后台懒加载（Mac UI 用）：首次调用启动线程，之后立即返回。
+    void EnsureLoadedAsync(const std::string& vipdoc_root);
+    bool IsLoaded() const { return loaded_.load(); }
+    // 返回自上次查询以来是否刚加载完成（用于触发一次重绘）
+    bool ConsumeJustLoaded();
+
     // kind: stock / industry_index / concept_index / industry_group / concept_group
     // group: 组内宇宙的板块名；指数/个股宇宙传空。n: 排名周期（须在 kNList 中）。
     Result Query(const std::string& code, const std::string& kind,
@@ -43,6 +50,9 @@ private:
     Engine();
     std::unique_ptr<Impl> impl_;
     bool ready_ = false;
+    std::atomic<bool> loaded_{false};
+    std::atomic<bool> just_loaded_{false};
+    std::atomic<bool> loading_{false};
 };
 
 }  // namespace rps_engine

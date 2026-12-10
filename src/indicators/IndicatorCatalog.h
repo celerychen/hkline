@@ -175,7 +175,8 @@ bool                           ParamVisible(int index, const ParamSet& set, size
 // 计算上下文：Frame 里没有标的代码，而 HSL 这类指标要去查该标的的逐日流通股本。
 // 只有 Build 需要它；调用点唯一（IndicatorManager::RebuildIndicator）。
 struct BuildEnv {
-    std::string symbol;   // "sh600000"；为空时 HSL 整列为 NaN
+    std::string symbol;       // "sh600000"；为空时 HSL 整列为 NaN
+    std::string vipdoc_root;  // RPS 用：全市场日线根目录（为空则自动探测）
 };
 
 // 计算某个指标；失败返回 false
