@@ -18,9 +18,9 @@ namespace fivts_rps {
 extern const int kNList[];
 extern const int kNCount;
 
-// 由一条收盘价序列算 N 日涨幅矩阵：out[n][symbol_i]??? 不是——
-// 返回 (rows, kNCount)，第 i 行第 k 列 = ret_{N_k}[i]，前 N_k 根 NaN。
-// 空输入返回空矩阵。
+// 由一条收盘价序列算 N 日涨幅矩阵，返回形状 (rows, kNCount)：
+// 第 i 行第 k 列 = close[i] / close[i - N_k] - 1，前 N_k 根为 NaN。
+// 空输入或历史不足时返回空矩阵 / 全 NaN 列。
 std::vector<std::vector<double>> ComputeReturns(const std::vector<float>& closes);
 
 // 逐行横截面 average 百分位 ×100。输入 M[date][symbol]（NaN=该标的当日无数据），

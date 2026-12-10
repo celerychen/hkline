@@ -615,7 +615,7 @@ std::vector<float> SmaSkipNan(const std::vector<float>& values, int period) {
 //   **内部一律存比例而不是百分数** —— Painter 的 AxisFormat::Percent 会 ×100 显示。
 //   样式完全复用 StyleKind::Vol：首列涨红跌绿柱 + 其余列走成交量调色板的均线。
 // RPS 横截面指标：从 RpsEngine 取 (当前标的, 全市场宇宙, N) 的 RPS 序列。
-// 引擎首次加载需读全市场日线，由 UI 层后台预热；这里只读缓存，加载中返回空线。
+// 缓存有效时引擎按标的按需读盘；缓存缺失、后台重算期间返回空线。
 bool BuildRps(const Frame& frame, const BuildEnv& env, const ParamSet& set, Result& out) {
     const size_t count = frame.close.size();
     if (count == 0 || set.slots.empty() || !rps_engine::Engine::Instance().IsLoaded())

@@ -96,9 +96,9 @@ void RebuildIndicator(AppState& state, ActiveIndicator& target, const MarketData
     env.symbol = state.data_symbol;
     env.vipdoc_root = state.vipdoc_root;
 
-    // RPS 首次加载全市场要几十秒：后台线程加载，加载中不阻塞 UI；
-    // 加载完成后由窗口轮询 ConsumeJustLoaded() 触发一次重绘（见 main.cpp 绘制回调）。
-    if (indicator_catalog::At(target.catalog).code == L"RPS" &&
+    // RPS 缓存缺失时需全市场重算，后台预热；缓存有效时查询按标的读盘。
+    // 预热完成后由窗口轮询 ConsumeJustLoaded() 触发一次重绘（见 main.cpp 绘制回调）。
+    if (std::wstring(indicator_catalog::At(target.catalog).code) == L"RPS" &&
         !rps_engine::Engine::Instance().IsLoaded()) {
         rps_engine::Engine::Instance().EnsureLoadedAsync(state.vipdoc_root);
     }
