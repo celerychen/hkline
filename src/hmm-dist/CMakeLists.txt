@@ -1,0 +1,52 @@
+cmake_minimum_required(VERSION 3.14)
+project(hmm CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+# Library target (header-only)
+add_library(hmm INTERFACE)
+target_include_directories(hmm INTERFACE
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include>
+)
+
+# Compile options for consumers
+target_compile_features(hmm INTERFACE cxx_std_17)
+
+# Tests
+option(HMM_BUILD_TESTS "Build tests" ON)
+if(HMM_BUILD_TESTS)
+    add_executable(test_hmm tests/test_hmm.cpp)
+    target_link_libraries(test_hmm PRIVATE hmm)
+    add_executable(test_hhmm tests/test_hhmm.cpp)
+    target_link_libraries(test_hhmm PRIVATE hmm)
+    add_executable(test_fit tests/test_fit.cpp)
+    target_link_libraries(test_fit PRIVATE hmm)
+    add_executable(test_gsoc17_bridge tests/test_gsoc17_bridge.cpp)
+    target_link_libraries(test_gsoc17_bridge PRIVATE hmm)
+    add_executable(test_custom_emission tests/test_custom_emission.cpp)
+    target_link_libraries(test_custom_emission PRIVATE hmm)
+    add_executable(test_hsmm tests/test_hsmm.cpp)
+    target_link_libraries(test_hsmm PRIVATE hmm)
+    add_executable(test_laplace tests/test_laplace.cpp)
+    target_link_libraries(test_laplace PRIVATE hmm)
+    if(MSVC)
+        target_compile_options(test_hmm PRIVATE /W4)
+        target_compile_options(test_hhmm PRIVATE /W4)
+        target_compile_options(test_fit PRIVATE /W4)
+        target_compile_options(test_gsoc17_bridge PRIVATE /W4)
+        target_compile_options(test_custom_emission PRIVATE /W4)
+        target_compile_options(test_hsmm PRIVATE /W4)
+        target_compile_options(test_laplace PRIVATE /W4)
+    else()
+        target_compile_options(test_hmm PRIVATE -Wall -Wextra)
+        target_compile_options(test_hhmm PRIVATE -Wall -Wextra)
+        target_compile_options(test_fit PRIVATE -Wall -Wextra)
+        target_compile_options(test_gsoc17_bridge PRIVATE -Wall -Wextra)
+        target_compile_options(test_custom_emission PRIVATE -Wall -Wextra)
+        target_compile_options(test_hsmm PRIVATE -Wall -Wextra)
+        target_compile_options(test_laplace PRIVATE -Wall -Wextra)
+    endif()
+endif()
