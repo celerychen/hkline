@@ -21,7 +21,10 @@ endif()
 # ============================================================
 set(KLINE_COMMON_SOURCES
   src/app/main.cpp src/app/AppState.cpp src/core/ChartView.cpp src/indicators/IndicatorCatalog.cpp
-  src/features/IndicatorManager.cpp src/ui/KeyboardWizard.cpp src/render/Painter.cpp
+  src/features/IndicatorManager.cpp
+  src/features/BacktestController.cpp
+  src/backtest/BacktestView.cpp
+  src/render/BacktestPanes.cpp src/ui/KeyboardWizard.cpp src/render/Painter.cpp
   src/data/AdjustFactorStore.cpp src/data/LocalDataLoader.cpp
   src/data/Blowfish.cpp src/data/CapitalStore.cpp src/features/CostDistribution.cpp
   src/core/DrawCommand.cpp src/render/Renderer.cpp
@@ -62,6 +65,7 @@ if(WIN32)
     src/platform/win/FsWin32.cpp
     src/ui/InputController.cpp
     src/ui/AppMenu.cpp
+    src/ui/win/PerfPanelWin.cpp
     src/formula/FormulaManager.cpp
     src/data/TdxDayLoader.cpp
     src/data/SymbolIndex.cpp
@@ -76,6 +80,7 @@ elseif(APPLE)
     src/platform/mac/MacRenderProbe.mm
     src/ui/mac/InputControllerMac.cpp
     src/ui/mac/AppMenuMac.mm
+    src/ui/mac/PerfPanelMac.mm
     src/formula/mac/FormulaManagerMac.mm
     src/data/mac/TdxDayLoaderMac.cpp
     src/data/mac/SymbolIndexMac.cpp)

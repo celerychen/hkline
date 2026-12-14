@@ -12,6 +12,8 @@
 #include "min_cache.h"
 #include "platform/IWindow.h"
 #include "RpsEngine.h"
+#include "BacktestController.h"     // 换股/切周期后回测编排
+#include "render/BacktestPanes.h"   // 回测副图槽数
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -253,6 +255,8 @@ void LayoutPanes(AppState& state, int w, int h) {
     // 用户公式：每条「非主图叠加」公式各占一个子图位（与指标子图共用布局/裁剪/图例）
     for (const auto& f : state.formulas)
         if (f.enabled && !f.placement_main) ++sub_count;
+    // 回测：净值 + 回撤两个副图，排在现有副图之后（模块化：槽数由 BacktestPanes 决定）
+    sub_count += backtest_panes::ExtraPaneCount(state);
 
     // 副图权重数组与数量对齐（新增/移除副图时按需扩展或截断，尽量保留已有比例；
     // 权重恒归一化为和=1，这样高度 = sub_total * weight，便于分隔条拖拽只重分配相邻两格）
@@ -306,6 +310,7 @@ void LayoutPanes(AppState& state, int w, int h) {
             top = state.sub_rects[(size_t)i].bottom;
         }
     }
+    backtest_panes::AssignSlots(state);   // 登记回测净值/回撤两槽下标
 
     // 绘图区右界随窗口宽度与筹码开关自适应（修复：不能把筹码区当成"永远预留"的绝对像素）：
     //  - 价格轴始终占最右 kAxisRight(64px)；

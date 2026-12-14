@@ -24,6 +24,7 @@
 
 #include "KLineData.h"
 #include "backtest/backtest.h"
+#include "backtest/BacktestView.h"
 #include "ChartView.h"
 #include "Renderer.h"
 #include "DrawCommand.h"
@@ -175,7 +176,12 @@ public:
 
     int                client_w = 1280, client_h = 720;
     PaneRect           main_pane;
-    std::vector<PaneRect> sub_rects;          // 与 sub_panes + 非主图公式副图一一对应
+    std::vector<PaneRect> sub_rects;          // 与 sub_panes + 非主图公式副图 + 回测(净值/回撤)一一对应
+
+    // 回测额外副图在 sub_rects 中的槽位（LayoutPanes 分配；-1 表示未启用回测）。
+    // 净值槽 = backtest_nav_slot，回撤槽 = backtest_dd_slot（=nav_slot+1）。
+    int                backtest_nav_slot = -1;
+    int                backtest_dd_slot  = -1;
 
     // 副图高度可拖拽缩放（任务 #82）
     std::vector<float> sub_weights;           // 副图相对权重，与 sub_rects 同序，权重和恒为 1
@@ -317,12 +323,13 @@ public:
     // 互不覆盖（任务 #80）。同名公式重应用会原地更新，不重复开副图。
     std::vector<formula_host::FormulaState> formulas;
 
-    // 回测买卖点主图标注（headless --backtest 生成，供人工核对成交时点/价格）
-    struct BacktestMarkState {
-        bool enabled = false;
-        std::vector<backtest::Trade> trades;
-    };
-    BacktestMarkState backtest_marks;
+    // 回测表现层（数据/算法在 backtest/BacktestView 模块）：
+    //   config —— 菜单设定的参数，持久化供键盘精灵换股自动重跑复用
+    //   view   —— 与全量 bars 对齐的 nav/drawdown + 绩效 + 买卖点
+    //   原 backtest_marks 合并进 view.trades，避免买卖点数据两处存放。
+    backtest_view::Config   backtest_config;
+    backtest_view::ViewData backtest_view;
+    // 兼容旧引用：买卖点标注读写 view.trades，enabled 读写 view.enabled
 
     // 右键框选缩放
     bool               sel_dragging = false;

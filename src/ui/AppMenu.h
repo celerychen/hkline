@@ -18,7 +18,7 @@ bool ShowIndicatorContextMenu(AppState& state, plat::WindowHandle hwnd, int cata
 void Refresh(AppState& state);
 
 // 策略回测→倍量→倍量模式：对当前股票指定区间跑倍量模式，
-// 把买卖点写入 state.backtest_marks（不计算绩效）。
+// 通过编排层写入 state.backtest_view（买卖点 + 绩效 + 净值/回撤）。
 bool RunBacktestVolume(AppState& state, long long start_date, long long end_date,
                        double gain_pct, double volume_ratio, double take_profit_pct);
 

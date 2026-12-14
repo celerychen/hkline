@@ -6,6 +6,7 @@
 #include "FormulaManager.h"
 #include "IndicatorManager.h"
 #include "KeyboardWizard.h"
+#include "features/BacktestController.h"   // 切周期/复权后回测编排
 #include "kline_agg.h"
 #include "LocalDataLoader.h"
 #include "Painter.h"
@@ -146,17 +147,16 @@ void HandleToolbarClick(AppState& state, int x) {
         if (b.disabled) return;
         if (b.kind == 1) {
             state.adjust_mode = b.id - AppState::kAdjustIdBase;
-            // 倍量回测只在前/后复权有效：切回不复权时撤销旧标注
-            if (state.adjust_mode == 0) {
-                state.backtest_marks.enabled = false;
-                state.backtest_marks.trades.clear();
-            }
             indicator_manager::SwitchSymbol(state, state.data_symbol);
+            // 切回不复权 → 清理；切到前/后复权且启用过 → 用同样参数重跑
+            backtest_controller::OnSymbolChanged(state);
         } else {
             state.period = b.id;
             state.zoom_base_period = b.id;
             state.auto_zoomed = false;
             indicator_manager::ReloadPeriod(state, b.id);
+            // 周期变了 bars 也变：启用过回测则按新周期重跑
+            backtest_controller::OnSymbolChanged(state);
         }
         Render(state);
         return;

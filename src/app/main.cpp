@@ -22,6 +22,7 @@
 
 #include "AppState.h"
 #include "backtest/backtest.h"
+#include "features/BacktestController.h"
 #include "IndicatorManager.h"
 #include "KeyboardWizard.h"
 #include "Painter.h"
@@ -1150,8 +1151,8 @@ static int RunApp() {
             const bool ok = app_menu::RunBacktestVolume(state, md->bars.front().time,
                                                         md->bars.back().time, 3.4, 1.4, 3.0);
             printf("[menu-backtest] ok=%d trades=%zu\n",
-                   ok ? 1 : 0, state.backtest_marks.trades.size());
-            for (const auto& tr : state.backtest_marks.trades) {
+                   ok ? 1 : 0, state.backtest_view.trades.size());
+            for (const auto& tr : state.backtest_view.trades) {
                 printf("[menu-trade] B %lld @ %.2f (%d) -> S %lld @ %.2f (%d)\n",
                        (long long)tr.entry_time, tr.entry_price, tr.entry_index,
                        (long long)tr.exit_time, tr.exit_price, tr.exit_index);
@@ -1169,8 +1170,9 @@ static int RunApp() {
             auto rr = backtest::RunWithRules(md->bars, {}, bcfg,
                                              backtest::VolumeBreakoutBuyRule{},
                                              backtest::TwoDayTakeProfitExitRule{});
-            state.backtest_marks.trades = rr.trades;
-            state.backtest_marks.enabled = true;
+            state.backtest_view = backtest_view::FromResult(
+                md->bars, state.data_symbol, state.adjust_mode, 0,
+                (int)md->bars.size() - 1, rr);
             printf("[backtest] ok=%d trades=%zu terminal_nav=%.4f error=%s\n",
                    rr.ok ? 1 : 0, rr.trades.size(), rr.perf.terminal_nav, rr.error.c_str());
             for (const auto& tr : rr.trades) {
@@ -1625,6 +1627,7 @@ static int RunApp() {
         state.renderer().Shutdown();
         return 0;
     }
+
 
     // 主循环：平台无关事件入口（迁移期内部复用 Win32 消息逻辑）
     window->Run([](const plat::Event& e) -> intptr_t {

@@ -7,6 +7,7 @@
 #include "formula/host/FormulaHost.h"   // formula_host::FormulaState（用户公式 DSL 渲染）
 #include "FormulaManager.h"             // 键盘精灵候选里的用户公式显示
 #include "IndicatorManager.h"           // indicator_manager::LayoutPanes（每帧保证子图矩形与面板组成一致）
+#include "render/BacktestPanes.h"       // 回测净值/回撤副图
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -1032,7 +1033,7 @@ static void BuildFrame(AppState& state, const MarketData& md,
     int   formula_sub = 0;
     for (const auto& f : state.formulas)
         if (f.enabled && !f.placement_main) ++formula_sub;
-    const int   sub_count = regular_sub + formula_sub;
+    const int   sub_count = regular_sub + formula_sub + backtest_panes::ExtraPaneCount(state);
     constexpr float kGridDash = 4.f;        // 网格虚线节距（像素）
 
     // ---- pane 映射 ----
@@ -1100,6 +1101,22 @@ static void BuildFrame(AppState& state, const MarketData& md,
         }
     }
 
+    // 回测两槽（净值/回撤）：填基础几何 + 自动量程（模块化：由 BacktestPanes 负责）
+    {
+        const int nav_slot = state.backtest_nav_slot;
+        const int dd_slot  = state.backtest_dd_slot;
+        if (nav_slot >= 0 && dd_slot >= 0) {
+            for (int s : {nav_slot, dd_slot}) {
+                drawcmd::PaneMapping& mapping = state.pane_maps[(size_t)s + 1];
+                mapping.x_origin    = view.IndexToX(0.f);
+                mapping.bar_spacing = bar_w;
+                mapping.top         = state.sub_rects[(size_t)s].top;
+                mapping.bottom      = state.sub_rects[(size_t)s].bottom;
+            }
+            backtest_panes::FillMappings(state, first, last);
+        }
+    }
+
     // 副图手动垂直量程（任务 #83）：用户拖拽副图价格轴后覆盖自动量程
     for (int i = 0; i < sub_count; ++i) {
         if ((size_t)i < state.sub_zoomed.size() && state.sub_zoomed[(size_t)i]) {
@@ -1150,8 +1167,8 @@ static void BuildFrame(AppState& state, const MarketData& md,
     }
 
     // 回测买卖点：B 画在最低价下方、S 画在最高价上方（红买绿卖，A股口径）
-    if (state.backtest_marks.enabled) {
-        for (const backtest::Trade& tr : state.backtest_marks.trades) {
+    if (state.backtest_view.enabled) {
+        for (const backtest::Trade& tr : state.backtest_view.trades) {
             auto mark = [&](int idx, const wchar_t* text, plat::Color color, bool below) {
                 if (idx < 0 || idx >= static_cast<int>(md.bars.size())) return;
                 const Bar& b = md.bars[idx];
@@ -1323,6 +1340,9 @@ static void BuildFrame(AppState& state, const MarketData& md,
             ++slot;
         }
     }
+
+    // 回测副图（净值/回撤）：独立模块绘制
+    backtest_panes::Draw(state, md.bars, commands, text_pool, plot_right, bar_w);
 
     // ---- pane 分隔线 ----
     for (int s = 0; s < sub_count; ++s) {

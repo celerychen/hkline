@@ -7,6 +7,7 @@
 #include "TdxDayLoader.h"
 #include "SymbolIndex.h"
 #include "backtest/backtest.h"
+#include "features/BacktestController.h"
 #include "formula/host/FormulaHost.h"
 #include "platform/fs_util.h"
 
@@ -330,39 +331,15 @@ void AddDialogRow(NSView* host, NSString* title, NSTextField** out, NSString* va
 
 bool RunBacktestVolume(AppState& state, long long start_date, long long end_date,
                        double gain_pct, double volume_ratio, double take_profit_pct) {
-    if (state.adjust_mode == 0) return false;   // 不复权不标注、不处理
-    auto md = state.LockMarketData();
-    if (!md || md->bars.empty()) return false;
-    const KLineSeries& bars = md->bars;
-
-    const double gain = gain_pct / 100.0;
-    const double tp = take_profit_pct / 100.0;
-    if (start_date <= 0 || end_date <= 0 || start_date > end_date ||
-        gain <= 0.0 || volume_ratio <= 0.0 || tp <= 0.0) return false;
-
-    int first = -1, last = -1;
-    for (int i = 0; i < (int)bars.size(); ++i) {
-        if (first < 0 && bars[i].time >= start_date) first = i;
-        if (bars[i].time <= end_date) last = i;
-    }
-    if (first < 0 || last < first) return false;
-
-    KLineSeries slice(bars.begin() + first, bars.begin() + last + 1);
-    backtest::BacktestConfig cfg;
-    cfg.symbol = state.data_symbol;
-    cfg.name = plat::WideToUtf8(symbol_index::NameOf(state.data_symbol));
-    auto rr = backtest::RunWithRules(slice, {}, cfg,
-                                     backtest::VolumeBreakoutBuyRule{gain, volume_ratio, 12.0},
-                                     backtest::TwoDayTakeProfitExitRule{tp, 0.001});
-
-    state.backtest_marks.trades.clear();
-    for (auto tr : rr.trades) {
-        tr.entry_index += first;
-        tr.exit_index += first;
-        state.backtest_marks.trades.push_back(tr);
-    }
-    state.backtest_marks.enabled = true;
-    return true;
+    // 编排层统一执行：计算委托 backtest_view::Build，结果写入 state，
+    // 并刷新绩效面板与净值/回撤副图（不复权/指数/无区间均在此拒绝）。
+    backtest_view::Config cfg;
+    cfg.start = start_date;
+    cfg.end = end_date;
+    cfg.gain_pct = gain_pct;
+    cfg.volume_ratio = volume_ratio;
+    cfg.take_profit_pct = take_profit_pct;
+    return backtest_controller::Run(state, cfg);
 }
 
 bool RunBacktestVolumeDialog(AppState& state) {
@@ -384,7 +361,7 @@ bool RunBacktestVolumeDialog(AppState& state) {
 
         NSAlert* alert = [[NSAlert alloc] init];
         alert.messageText = @"倍量模式回测";
-        alert.informativeText = @"仅对当前股票回测；买卖点将标注在主图，暂不展示绩效指标。";
+        alert.informativeText = @"仅对当前股票回测；买卖点标注在主图，净值/回撤在副图，绩效指标以浮动窗展示。此后键盘精灵换股会自动重跑。";
         [alert addButtonWithTitle:@"开始回测"];
         [alert addButtonWithTitle:@"取消"];
 

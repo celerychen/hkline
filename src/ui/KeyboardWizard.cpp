@@ -3,6 +3,7 @@
 #include "SymbolIndex.h"
 #include "FormulaManager.h"
 #include "chan/chan_manager.h"
+#include "features/BacktestController.h"   // 换股后自动重跑回测
 #include "platform/IWindow.h"
 #include "platform/fs_util.h"
 #include <cwctype>
@@ -147,6 +148,8 @@ void PaletteConfirm(AppState& state) {
         if (picked.kind == 1) {
             std::string code = plat::WideToUtf8(picked.symbol);
             indicator_manager::SwitchSymbol(state, code);
+            // 用户启用过回测 → 对新标的用同样参数自动重跑并刷新绩效/副图
+            backtest_controller::OnSymbolChanged(state);
         } else if (picked.kind == 2) {
             formula_manager::ApplyUserFormulaByIndex(&state, picked.index);
         } else {
