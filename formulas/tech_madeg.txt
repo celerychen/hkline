@@ -1,0 +1,13 @@
+#TYPE: TECH
+#NAME: madeg
+#PLACE: SUB
+#DESC: 均线角度
+#PARAM: p,1,500,5
+
+A1  := MA(C, P);
+
+A1S := (A1 - REF(A1, 2)) / REF(A1, 2) * 100;
+
+CC := 180/3.1415927;
+
+A1D : ATAN(A1S) * CC;

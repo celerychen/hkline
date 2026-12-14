@@ -11,8 +11,9 @@ v_*.png
 t[0-9]*.png
 build_err.log
 
-# 本地公式库（用户自己的公式，不入库）
-formulas/
+# 本地公式库：自编公式脚本(.txt)入库，其余本地文件忽略
+formulas/*
+!formulas/*.txt
 
 # 从通达信二进制里提取的内置公式语料（来源受限，不入库）
 corpus_tdx/

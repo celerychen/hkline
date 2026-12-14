@@ -1,0 +1,57 @@
+#TYPE: TECH
+#NAME: mmadeg
+#PLACE: SUB
+#DESC: 多周期均线角度
+#PARAM: P1,1,500,5
+#PARAM: P2,1,500,10
+#PARAM: P3,1,500,20
+#PARAM: P4,1,500,30
+
+D1 : MADEG(P1), NODRAW;
+
+D2 : MADEG(P2), NODRAW;
+
+D3 : MADEG(P3), NODRAW;
+
+D4 : MADEG(P4), NODRAW;
+
+
+STICKLINE(D1 > 0, 0, D1, 2, 0), COLORRED;
+
+STICKLINE(D1 > 0 AND D1 < REF(D1, 1), 0, D1, 2, 1), COLORRED;
+
+STICKLINE(D1 < 0, 0, D1, 2, 0), COLORGREEN;
+
+STICKLINE(D1 < 0 AND D1 > REF(D1, 1), 0, D1, 2, 1), COLORGREEN;
+
+
+
+STEP := 180;
+
+
+STICKLINE(D2 > 0                    , STEP + 0, STEP + D2, 2, 0), COLORRED;
+
+STICKLINE(D2 > 0 AND D2 < REF(D2, 1), STEP + 0, STEP + D2, 2, 1), COLORRED;
+
+STICKLINE(D2 < 0                    , STEP + 0, STEP + D2, 2, 0), COLORGREEN;
+
+STICKLINE(D2 < 0 AND D2 > REF(D2, 1), STEP + 0, STEP + D2, 2, 1), COLORGREEN;
+
+
+
+STICKLINE(D3 > 0                    , STEP * 2 + 0, STEP * 2 + D3, 2, 0), COLORRED;
+
+STICKLINE(D3 > 0 AND D3 < REF(D3, 1), STEP * 2 + 0, STEP * 2 + D3, 2, 1), COLORRED;
+
+STICKLINE(D3 < 0                    , STEP * 2 + 0, STEP * 2 + D3, 2, 0), COLORGREEN;
+
+STICKLINE(D3 < 0 AND D3 > REF(D3, 1), STEP * 2 + 0, STEP * 2 + D3, 2, 1), COLORGREEN;
+
+
+STICKLINE(D4 > 0                    , STEP * 3 + 0, STEP * 3 + D4, 2, 0), COLORRED;
+
+STICKLINE(D4 > 0 AND D4 < REF(D4, 1), STEP * 3 + 0, STEP * 3 + D4, 2, 1), COLORRED;
+
+STICKLINE(D4 < 0                    , STEP * 3 + 0, STEP * 3 + D4, 2, 0), COLORGREEN;
+
+STICKLINE(D4 < 0 AND D4 > REF(D4, 1), STEP * 3 + 0, STEP * 3 + D4, 2, 1), COLORGREEN;
